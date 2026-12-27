@@ -144,6 +144,22 @@ fn build_midgame_controller() -> AppController {
             ..RootInfo::default()
         });
     }
+    // The PARENT gets a prediction whose top move matches the played Q16, so
+    // the info card reads "推荐最佳选点 Q16" instead of the pass fallback.
+    if let Some(&parent) = nodes.iter().rev().nth(1) {
+        let node = ctrl.game.tree.node_mut(parent);
+        node.analysis.moves.insert(
+            "Q16".to_string(),
+            MoveInfo {
+                move_gtp: "Q16".to_string(),
+                order: 0,
+                visits: 610,
+                prior: 0.42,
+                pv: vec!["Q16".to_string(), "C3".to_string(), "E5".to_string()],
+                ..MoveInfo::default()
+            },
+        );
+    }
     // Current node = last mainline node, with candidates, ownership, policy.
     let current = *nodes.last().unwrap_or(&ctrl.game.tree.root);
     ctrl.game.current = current;
