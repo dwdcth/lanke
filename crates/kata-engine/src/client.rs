@@ -1,58 +1,645 @@
-use kata_core::{EngineConfig, GameTree, NodeId};
+//! Unified KataGo analysis-protocol driver over any [`EngineTransport`].
+//!
+//! Faithful port of the bookkeeping half of `.ref/katrain/katrain/core/engine.py`
+//! (`KataGoEngine`: writer thread, analysis read thread, ponder dedup, terminate/restart,
+//! new-game generation bump) and `remote_engine.py` (`_resend_outstanding`).
+//!
+//! Lock model (deadlock-free by construction):
+//! * a single `state: Mutex<ClientState>` guards the query registry / ponder id / status;
+//! * `query_counter`, `query_generation`, `base_priority`, `running` are atomics;
+//! * the writer thread NEVER touches `state` — it only reads atomics and calls the blocking
+//!   `transport.send_line` with no lock held;
+//! * the reader thread takes `state` only for short registry updates and never holds it across
+//!   `transport` calls or `on_event` callbacks;
+//! * events are always emitted with NO lock held (sinks may call back into the engine).
+
+use kata_core::{AnalysisResponse, EngineConfig, GameTree, Move, NodeId, RegionOfInterest};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::error::EngineError;
-use crate::events::{EngineEventSink, EngineStatus, ProtocolCapabilities};
-use crate::protocol::{QueryId, QueryOptions};
+use crate::events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
+use crate::protocol::{
+    AnalysisQuery, PONDER_MAX_VISITS, PONDERING_REPORT_DT, QueryId, QueryOptions,
+    build_analysis_query, ponder_signature, terminate_query_json,
+};
 use crate::traits::AnalysisEngine;
-use crate::transport::EngineTransport;
+use crate::transport::{EngineTransport, TransportEvent};
+
+/// Poll interval for the writer / reader threads (matches upstream's 0.1s queue timeout).
+const THREAD_POLL: Duration = Duration::from_millis(100);
+
+/// Everything the reader thread needs to know about an outstanding query.
+#[derive(Debug, Clone)]
+struct QueryContext {
+    node_id: NodeId,
+    generation: u64,
+    refine_move: Option<Move>,
+    find_alternatives: bool,
+    region_of_interest: Option<RegionOfInterest>,
+    ai_request_id: Option<u64>,
+    /// Serialized query, kept for automatic resend after a transport reconnect.
+    payload: String,
+}
+
+struct ClientState {
+    queries: HashMap<String, QueryContext>,
+    ponder_id: Option<String>,
+    status: EngineStatus,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self {
+            queries: HashMap::new(),
+            ponder_id: None,
+            status: EngineStatus::Stopped,
+        }
+    }
+}
+
+/// Command for the dedicated writer thread.
+#[derive(Debug)]
+struct WriteCommand {
+    line: String,
+    generation: u64,
+}
+
+struct Inner {
+    config: EngineConfig,
+    transport: Box<dyn EngineTransport>,
+    on_event: EngineEventSink,
+    state: Mutex<ClientState>,
+    query_counter: AtomicU64,
+    query_generation: AtomicU64,
+    base_priority: AtomicI32,
+    running: AtomicBool,
+    /// Outstanding commands not yet picked up by the writer thread.
+    pending_writes: Mutex<u64>,
+    write_tx: Mutex<Option<Sender<WriteCommand>>>,
+    /// Sender kept so `restart()` can hand a fresh copy to the transport; the reader thread
+    /// owns the matching receiver for the whole client lifetime.
+    transport_tx: Sender<TransportEvent>,
+    writer_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    reader_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Inner {
+    fn emit(&self, event: EngineEvent) {
+        (self.on_event)(event);
+    }
+
+    fn generation(&self) -> u64 {
+        self.query_generation.load(Ordering::Acquire)
+    }
+
+    /// Enqueue a line for the writer thread (never blocks: unbounded channel).
+    fn enqueue_line(&self, line: String, generation: u64) {
+        if !self.running.load(Ordering::Acquire) {
+            return;
+        }
+        let sent = {
+            let guard = self.write_tx.lock().expect("engine write channel poisoned");
+            match guard.as_ref() {
+                Some(tx) => tx.send(WriteCommand { line, generation }).is_ok(),
+                None => false,
+            }
+        };
+        if sent {
+            let mut pending = self
+                .pending_writes
+                .lock()
+                .expect("engine pending lock poisoned");
+            *pending += 1;
+        }
+    }
+}
 
 /// Unified KataGo analysis protocol driver over any `EngineTransport`.
 pub struct AnalysisClient {
-    config: EngineConfig,
-    transport: Box<dyn EngineTransport>,
-    _on_event: EngineEventSink,
+    inner: Arc<Inner>,
 }
 
 impl AnalysisClient {
+    /// Build the client, start the transport and spawn the writer / reader threads.
     pub fn start(
         config: EngineConfig,
         transport: Box<dyn EngineTransport>,
         on_event: EngineEventSink,
     ) -> Result<Self, EngineError> {
-        Ok(Self {
-            config,
+        let (transport_tx, transport_rx) = std::sync::mpsc::channel::<TransportEvent>();
+        let (write_tx, write_rx) = std::sync::mpsc::channel::<WriteCommand>();
+
+        let inner = Arc::new(Inner {
+            config: config.clone(),
             transport,
-            _on_event: on_event,
-        })
+            on_event,
+            state: Mutex::new(ClientState {
+                status: EngineStatus::Starting,
+                ..ClientState::default()
+            }),
+            query_counter: AtomicU64::new(0),
+            query_generation: AtomicU64::new(0),
+            base_priority: AtomicI32::new(0),
+            running: AtomicBool::new(true),
+            pending_writes: Mutex::new(0),
+            write_tx: Mutex::new(Some(write_tx)),
+            transport_tx,
+            writer_handle: Mutex::new(None),
+            reader_handle: Mutex::new(None),
+        });
+
+        let writer = std::thread::Builder::new()
+            .name("kata-engine-writer".into())
+            .spawn({
+                let inner = Arc::clone(&inner);
+                move || writer_loop(inner, write_rx)
+            })
+            .map_err(|e| EngineError::Transport(format!("failed to spawn writer thread: {e}")))?;
+        let reader = std::thread::Builder::new()
+            .name("kata-engine-reader".into())
+            .spawn({
+                let inner = Arc::clone(&inner);
+                move || reader_loop(inner, transport_rx)
+            })
+            .map_err(|e| EngineError::Transport(format!("failed to spawn reader thread: {e}")))?;
+        *inner.writer_handle.lock().expect("writer handle lock") = Some(writer);
+        *inner.reader_handle.lock().expect("reader handle lock") = Some(reader);
+
+        // Hand a sender to the transport last so late events still reach the reader thread.
+        inner
+            .transport
+            .start(inner.transport_tx.clone())
+            .inspect_err(|_| {
+                inner.running.store(false, Ordering::Release);
+            })?;
+
+        Ok(Self { inner })
+    }
+
+    /// Terminate a query but KEEP it registered so already-computed partial results still
+    /// arrive (upstream `stop_pondering` uses `ignore_further_results=False`).
+    fn terminate_keep_results(&self, id: &str) {
+        self.inner
+            .enqueue_line(terminate_query_json(id), self.inner.generation());
+    }
+
+    /// Terminate a query and forget it (upstream `terminate_query` default).
+    fn terminate_and_forget(&self, id: &str) -> Vec<EngineEvent> {
+        let mut events = Vec::new();
+        {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            if state.queries.remove(id).is_some() {
+                events.push(EngineEvent::QueriesRemaining(state.queries.len()));
+            }
+            if state.ponder_id.as_deref() == Some(id) {
+                state.ponder_id = None;
+            }
+        }
+        self.inner
+            .enqueue_line(terminate_query_json(id), self.inner.generation());
+        events
     }
 }
 
 impl AnalysisEngine for AnalysisClient {
     fn request_analysis(
         &self,
-        _tree: &GameTree,
-        _node_id: NodeId,
-        _opts: QueryOptions,
-        _ai_request_id: Option<u64>,
+        tree: &GameTree,
+        node_id: NodeId,
+        opts: QueryOptions,
+        ai_request_id: Option<u64>,
     ) -> Result<QueryId, EngineError> {
-        Err(EngineError::NotRunning)
+        if !self.inner.running.load(Ordering::Acquire) {
+            return Err(EngineError::NotRunning);
+        }
+        let generation = self.inner.generation();
+        let base_priority = self.inner.base_priority.load(Ordering::Acquire);
+        let counter = self.inner.query_counter.fetch_add(1, Ordering::AcqRel) + 1;
+        let id = format!("QUERY:{counter}");
+
+        let mut query: AnalysisQuery = build_analysis_query(
+            id.clone(),
+            tree,
+            node_id,
+            &self.inner.config,
+            base_priority,
+            &opts,
+        )?;
+
+        // Ponder dedup (`engine.py:409-424`): replace the active pondering query only when its
+        // position or settings actually changed.
+        if opts.ponder {
+            let signature = ponder_signature(&query);
+            let existing = {
+                let state = self.inner.state.lock().expect("engine state poisoned");
+                match state.ponder_id.as_ref() {
+                    Some(pid) => state
+                        .queries
+                        .get(pid)
+                        .map(|ctx| (pid.clone(), ctx.payload.clone())),
+                    None => None,
+                }
+            };
+            if let Some((pid, payload)) = existing {
+                let same = serde_json::from_str::<AnalysisQuery>(&payload)
+                    .map(|prev| ponder_signature(&prev) == signature)
+                    .unwrap_or(false);
+                if same {
+                    return Ok(QueryId(pid));
+                }
+            }
+            query.max_visits = PONDER_MAX_VISITS;
+            query.report_during_search_every = Some(PONDERING_REPORT_DT);
+        }
+
+        let payload = serde_json::to_string(&query)?;
+
+        let events_to_emit = {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            // A new game or restart may have started while this query was being built: its
+            // results could never be matched, so drop it silently (upstream discards such
+            // queries in the writer thread for the same reason).
+            if self.inner.query_generation.load(Ordering::Acquire) != generation {
+                return Ok(QueryId(id));
+            }
+            if opts.ponder {
+                if let Some(old) = state.ponder_id.take() {
+                    if old != id {
+                        // Stop the old ponder query but keep receiving its results.
+                        self.terminate_keep_results(&old);
+                    }
+                }
+                state.ponder_id = Some(id.clone());
+            }
+            state.queries.insert(
+                id.clone(),
+                QueryContext {
+                    node_id,
+                    generation,
+                    refine_move: opts.next_move,
+                    find_alternatives: opts.find_alternatives,
+                    region_of_interest: opts.region_of_interest,
+                    ai_request_id,
+                    payload: payload.clone(),
+                },
+            );
+            vec![EngineEvent::QueriesRemaining(state.queries.len())]
+        };
+        self.inner.enqueue_line(payload, generation);
+        for ev in events_to_emit {
+            self.inner.emit(ev);
+        }
+        Ok(QueryId(id))
     }
 
-    fn terminate_query(&self, _id: &QueryId) {}
-    fn terminate_node_queries(&self, _node_id: NodeId) {}
-    fn stop_pondering(&self) {}
-    fn on_new_game(&self) {}
-    fn restart(&self) -> Result<(), EngineError> { Ok(()) }
-    fn shutdown(&self) { self.transport.stop(); }
-    fn is_idle(&self) -> bool { true }
-    fn queries_remaining(&self) -> usize { 0 }
-    fn capabilities(&self) -> ProtocolCapabilities {
-        ProtocolCapabilities {
-            backend_kind: self.transport.engine_type().to_string(),
-            human_model_configured: self.transport.human_model_configured(),
-            ownership_enabled: self.config.enable_ownership,
+    fn terminate_query(&self, id: &QueryId) {
+        for ev in self.terminate_and_forget(&id.0) {
+            self.inner.emit(ev);
         }
     }
-    fn status(&self) -> EngineStatus { EngineStatus::Stopped }
-    fn generation(&self) -> u64 { 0 }
+
+    fn terminate_node_queries(&self, node_id: NodeId) {
+        let ids: Vec<String> = {
+            let state = self.inner.state.lock().expect("engine state poisoned");
+            state
+                .queries
+                .iter()
+                .filter(|(_, ctx)| ctx.node_id == node_id)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in ids {
+            for ev in self.terminate_and_forget(&id) {
+                self.inner.emit(ev);
+            }
+        }
+    }
+
+    fn stop_pondering(&self) {
+        let ponder = {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            state.ponder_id.take()
+        };
+        if let Some(id) = ponder {
+            self.terminate_keep_results(&id);
+        }
+    }
+
+    fn on_new_game(&self) {
+        let ids: Vec<String> = {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            self.inner.base_priority.fetch_add(1, Ordering::AcqRel);
+            // The generation bump also drains every command still waiting in the write queue:
+            // the writer thread discards commands from an older generation (upstream
+            // `_drain_write_queue`).
+            self.inner.query_generation.fetch_add(1, Ordering::AcqRel);
+            state.ponder_id = None;
+            let ids = state.queries.keys().cloned().collect::<Vec<_>>();
+            state.queries.clear();
+            ids
+        };
+        // Terminate the still-running queries on the (already bumped) new generation so the
+        // writer thread does not discard the terminate commands as stale.
+        for id in &ids {
+            self.terminate_keep_results(id);
+        }
+        self.inner.emit(EngineEvent::QueriesRemaining(0));
+    }
+
+    fn restart(&self) -> Result<(), EngineError> {
+        {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            // Generation bump = queue drain (see `on_new_game`).
+            self.inner.query_generation.fetch_add(1, Ordering::AcqRel);
+            state.ponder_id = None;
+            state.queries.clear();
+            state.status = EngineStatus::Starting;
+        }
+        self.inner.transport.stop();
+        self.inner
+            .transport
+            .start(self.inner.transport_tx.clone())?;
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        shutdown_inner(&self.inner);
+    }
+
+    fn is_idle(&self) -> bool {
+        let state = self.inner.state.lock().expect("engine state poisoned");
+        let pending = *self
+            .inner
+            .pending_writes
+            .lock()
+            .expect("engine pending lock poisoned");
+        state.queries.is_empty() && state.ponder_id.is_none() && pending == 0
+    }
+
+    fn queries_remaining(&self) -> usize {
+        let state = self.inner.state.lock().expect("engine state poisoned");
+        let pending = *self
+            .inner
+            .pending_writes
+            .lock()
+            .expect("engine pending lock poisoned");
+        state.queries.len() + pending as usize
+    }
+
+    fn capabilities(&self) -> ProtocolCapabilities {
+        ProtocolCapabilities {
+            backend_kind: self.inner.transport.engine_type().to_string(),
+            human_model_configured: self.inner.transport.human_model_configured(),
+            ownership_enabled: self.inner.config.enable_ownership,
+        }
+    }
+
+    fn status(&self) -> EngineStatus {
+        self.inner
+            .state
+            .lock()
+            .expect("engine state poisoned")
+            .status
+            .clone()
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+}
+
+impl Drop for AnalysisClient {
+    fn drop(&mut self) {
+        shutdown_inner(&self.inner);
+    }
+}
+
+fn shutdown_inner(inner: &Inner) {
+    if !inner
+        .running
+        .swap(false, std::sync::atomic::Ordering::AcqRel)
+    {
+        return; // already shut down
+    }
+    // Close the write channel so the writer exits promptly.
+    *inner
+        .write_tx
+        .lock()
+        .expect("engine write channel poisoned") = None;
+    inner.transport.stop();
+    let writer = inner
+        .writer_handle
+        .lock()
+        .expect("writer handle lock")
+        .take();
+    let reader = inner
+        .reader_handle
+        .lock()
+        .expect("reader handle lock")
+        .take();
+    if let Some(h) = writer {
+        let _ = h.join();
+    }
+    if let Some(h) = reader {
+        let _ = h.join();
+    }
+}
+
+/// Dedicated writer thread (`engine.py:_write_stdin_thread`): performs the blocking
+/// `transport.send_line` with no state lock held, discarding stale-generation commands.
+fn writer_loop(inner: Arc<Inner>, rx: Receiver<WriteCommand>) {
+    while inner.running.load(Ordering::Acquire) {
+        match rx.recv_timeout(THREAD_POLL) {
+            Ok(cmd) => {
+                {
+                    let mut pending = inner.pending_writes.lock().expect("engine pending lock");
+                    *pending = pending.saturating_sub(1);
+                }
+                if !inner.running.load(Ordering::Acquire) {
+                    break;
+                }
+                if cmd.generation != inner.generation() {
+                    continue; // stale: new game or restart happened after enqueueing
+                }
+                if let Err(e) = inner.transport.send_line(&cmd.line) {
+                    // The transport's own threads report death via TransportEvent::Disconnected;
+                    // here we only surface the send failure.
+                    inner.emit(EngineEvent::StderrLine(format!(
+                        "failed to send query to engine: {e}"
+                    )));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// Dedicated event reader loop (`engine.py:_analysis_read_thread` / remote
+/// `_dispatch_response_line`): parses response JSON, maintains the query registry and emits
+/// `EngineEvent`s.
+fn reader_loop(inner: Arc<Inner>, rx: Receiver<TransportEvent>) {
+    while inner.running.load(Ordering::Acquire) {
+        match rx.recv_timeout(THREAD_POLL) {
+            Ok(event) => handle_transport_event(&inner, event),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn handle_transport_event(inner: &Arc<Inner>, event: TransportEvent) {
+    match event {
+        TransportEvent::JsonLine(line) => process_json_line(inner, &line),
+        TransportEvent::StderrLine(line) => inner.emit(EngineEvent::StderrLine(line)),
+        TransportEvent::StatusChanged { status, message } => {
+            {
+                let mut state = inner.state.lock().expect("engine state poisoned");
+                state.status = status.clone();
+            }
+            inner.emit(EngineEvent::StatusChanged { status, message });
+        }
+        TransportEvent::Disconnected {
+            reason,
+            code,
+            allow_recovery,
+        } => {
+            {
+                let mut state = inner.state.lock().expect("engine state poisoned");
+                state.status = EngineStatus::Error(reason.clone());
+            }
+            inner.emit(EngineEvent::StatusChanged {
+                status: EngineStatus::Error(reason.clone()),
+                message: reason.clone(),
+            });
+            inner.emit(EngineEvent::EngineError {
+                message: reason,
+                code,
+                engine_type: inner.transport.engine_type().to_string(),
+                allow_recovery: allow_recovery && inner.config.allow_recovery,
+            });
+        }
+        TransportEvent::Reconnected => {
+            {
+                let mut state = inner.state.lock().expect("engine state poisoned");
+                state.status = EngineStatus::Ready;
+            }
+            inner.emit(EngineEvent::StatusChanged {
+                status: EngineStatus::Ready,
+                message: "engine reconnected".to_string(),
+            });
+            // `_resend_outstanding` (remote_engine.py:221-241): resume registered queries.
+            let outstanding: Vec<QueryContext> = {
+                let state = inner.state.lock().expect("engine state poisoned");
+                state.queries.values().cloned().collect()
+            };
+            for ctx in outstanding {
+                inner.enqueue_line(ctx.payload, ctx.generation);
+            }
+        }
+    }
+}
+
+fn process_json_line(inner: &Arc<Inner>, line: &str) {
+    let value: serde_json::Value = match serde_json::from_str(line.trim()) {
+        Ok(v) => v,
+        Err(e) => {
+            let head: String = line.trim().chars().take(200).collect();
+            inner.emit(EngineEvent::StderrLine(format!(
+                "bad JSON from engine: {e} (line: {head:?})"
+            )));
+            return;
+        }
+    };
+    let Some(id) = value.get("id").and_then(|v| v.as_str()) else {
+        inner.emit(EngineEvent::StderrLine(
+            "response without id received from engine, discarded".to_string(),
+        ));
+        return;
+    };
+    let id = id.to_string();
+    let response: AnalysisResponse = match serde_json::from_value(value) {
+        Ok(r) => r,
+        Err(e) => {
+            inner.emit(EngineEvent::StderrLine(format!(
+                "unparsable response for query {id}: {e}"
+            )));
+            return;
+        }
+    };
+
+    let ctx: Option<QueryContext> = {
+        let state = inner.state.lock().expect("engine state poisoned");
+        state.queries.get(&id).cloned()
+    };
+    let Some(ctx) = ctx else {
+        // Discarded: recent new game, node reset, or a terminate ack (`action == terminate`).
+        return;
+    };
+    if ctx.generation != inner.generation() {
+        return;
+    }
+
+    // `remote_engine.py:460-511`: warnings are surfaced but do not stop further processing.
+    if let Some(warning) = response.warning.clone() {
+        inner.emit(EngineEvent::StderrLine(format!(
+            "engine warning for query {id}: {warning}"
+        )));
+    }
+
+    if let Some(error) = response.error {
+        let remaining_event = {
+            let mut state = inner.state.lock().expect("engine state poisoned");
+            let removed = state.queries.remove(&id).is_some();
+            if state.ponder_id.as_deref() == Some(&id) {
+                state.ponder_id = None;
+            }
+            removed.then(|| EngineEvent::QueriesRemaining(state.queries.len()))
+        };
+        inner.emit(EngineEvent::QueryError {
+            query_id: QueryId(id),
+            node_id: ctx.node_id,
+            generation: ctx.generation,
+            message: error,
+            ai_request_id: ctx.ai_request_id,
+        });
+        if let Some(ev) = remaining_event {
+            inner.emit(ev);
+        }
+    } else if response.terminate_id.is_some() {
+        // Terminate acknowledgement — nothing to deliver.
+    } else {
+        let partial = response.is_during_search;
+        let remaining_event = if partial {
+            None
+        } else {
+            let mut state = inner.state.lock().expect("engine state poisoned");
+            let removed = state.queries.remove(&id).is_some();
+            if state.ponder_id.as_deref() == Some(&id) {
+                state.ponder_id = None;
+            }
+            removed.then(|| EngineEvent::QueriesRemaining(state.queries.len()))
+        };
+        if !response.no_results {
+            // Result first, remaining-count second — mirrors upstream callback → update_state.
+            inner.emit(EngineEvent::AnalysisResult {
+                query_id: QueryId(id),
+                node_id: ctx.node_id,
+                generation: ctx.generation,
+                response: Box::new(response),
+                partial,
+                refine_move: ctx.refine_move,
+                find_alternatives: ctx.find_alternatives,
+                region_of_interest: ctx.region_of_interest,
+                ai_request_id: ctx.ai_request_id,
+            });
+        }
+        if let Some(ev) = remaining_event {
+            inner.emit(ev);
+        }
+    }
 }
