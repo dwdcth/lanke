@@ -104,6 +104,7 @@ The initial commit on `main` defines the **frozen public types & traits** across
 
 ## 5. CPUI 0.4.3 Engineering & Visual Design Standards
 
+
 All `kata-ui` code MUST follow these verified `cpui 0.4.3` rules:
 1. **Native OS window chrome & lifecycle**: Use `Options::new("KaTrain RS").size(1360, 860)` (keeping default `decorations(true)` — never draw fake Windows `[−][□][×]` buttons on macOS!). In `App::update`, ALWAYS keep `if app.windows().is_empty() { app.quit(); }` so closing the window exits cleanly.
 2. **Thread bridging via `UiBus`**: `EngineEventSink` forwards every `EngineEvent` into `UiBus::send(AppMsg::Engine(ev))` which calls `waker.wake()`. `App::update` drains `rx.try_recv()` and updates `AppController`.
@@ -203,3 +204,14 @@ change is an additive field, method or module.
   `tests/data/panda1.sgf`, tsumego ko colour distribution, 13x13/9x9
   9-star hoshi per upstream `badukpan.py`, single-step `undo`,
   `format_winrate` 0.5-tie, `(order, pointsLost)` candidate sort).
+
+---
+
+## 7. MCP Server Extension (`crates/kata-mcp`)
+
+Built directly on Layers 1–3 (`kata-core`, `kata-engine`, `kata-ai`) with **zero `cpui` / GUI dependencies**:
+- **Transport**: Synchronous stdio NDJSON JSON-RPC 2.0 (`McpServer::run_stdio`), emitting strictly JSON-RPC frames on `stdout` and diagnostics on `stderr`.
+- **Engine Modes**: Real KataGo (`--katago`/`--model`/`--remote-url`/`--config`), offline board-aware `HeuristicMockEngine` (`--mock`), or pure rules/SGF (`--no-engine`).
+- **Live GUI Sync**: Optional `--sync-sgf <path>` atomically writes SGF (`tmp` + `rename`) after every board mutation.
+- **Tools (14)**: `new_game`, `get_board`, `play_move` (with optional `auto_reply_ai`), `ai_move`, `analyze_position`, `undo`, `redo`, `resign`, `navigate`, `load_sgf`, `export_sgf`, `game_report`, `list_ai_strategies`, `tsumego_frame`.
+- **Resources (4)**: `kata://game/board`, `kata://game/status`, `kata://game/sgf`, `kata://ai/strategies`.

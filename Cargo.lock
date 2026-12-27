@@ -1569,6 +1569,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-mcp"
+version = "0.1.0"
+dependencies = [
+ "kata-ai",
+ "kata-core",
+ "kata-engine",
+ "rand",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "kata-ui"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,19 @@
+[package]
+name = "kata-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kata-mcp"
+path = "src/main.rs"
+
+[dependencies]
+kata-core.workspace = true
+kata-engine.workspace = true
+kata-ai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rand.workspace = true

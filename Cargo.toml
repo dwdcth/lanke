@@ -5,6 +5,7 @@ members = [
     "crates/kata-engine",
     "crates/kata-ai",
     "crates/kata-ui",
+    "crates/kata-mcp",
 ]
 
 [workspace.package]
