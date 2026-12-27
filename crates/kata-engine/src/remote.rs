@@ -552,6 +552,13 @@ mod provider_tests {
     #[test]
     fn rustls_client_config_builds_after_provider_install() {
         super::ensure_crypto_provider();
-        let _config = rustls::ClientConfig::builder();
+        // `builder()` is deprecated in newer rustls in favor of the
+        // provider-explicit form; both must work after `ensure_crypto_provider`.
+        #[allow(deprecated)]
+        let _legacy = rustls::ClientConfig::builder();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("provider installed")
+            .clone();
+        let _config = rustls::ClientConfig::builder_with_provider(provider);
     }
 }

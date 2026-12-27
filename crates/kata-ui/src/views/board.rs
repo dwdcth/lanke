@@ -1,20 +1,18 @@
 //! The goban: `custom_area` declaration + pointer interaction in `App::ui`
 //! and the full vector/raster painting in `App::paint`.
 
+pub mod overlays;
 pub mod sprites;
 
 use cpui::{
-    Color, FillRule, Font, Frame, Path, Rect, Sizing, Stroke, StrokeStyle, TextDirection, Ui,
+    Color, Font, Frame, Rect, Sizing, Stroke, TextDirection, Ui,
 };
 use kata_core::{Coord, RegionOfInterest, SgfMark};
-use std::collections::HashSet;
 
 use crate::actions::UserAction;
 use crate::board_geometry::{BoardGeometry, BoardRect, star_points};
 use crate::controller::AppController;
-use crate::theme::{
-    BoardTheme, eval_class_color, last_move_ring, ownership_color, policy_color, stone_ink,
-};
+use crate::theme::{BoardTheme, last_move_ring, stone_ink};
 use crate::view_model::BoardViewModel;
 
 use self::sprites::Rgba;
@@ -66,6 +64,17 @@ pub struct BoardInteraction {
     pub roi_drag_current: Option<Coord>,
     /// Candidate whose PV is currently previewed.
     pub hover_pv_target: Option<Coord>,
+    /// Last click on an occupied stone (coord, frame timestamp in ms) for
+    /// double-click-to-parent detection.
+    last_stone_click: Option<(Coord, u64)>,
+}
+
+/// Frame timestamp source for double clicks (ms since process start).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Declare the board custom area and run all pointer interaction. `vm` is
@@ -117,6 +126,29 @@ pub fn declare(
         ui.set_cursor(cpui::CursorIcon::Pointer);
     }
 
+    // Mouse wheel: step the animated PV, else navigate Redo/Undo (P1-11).
+    if resp.hovered() {
+        let scroll = ui.input().scroll;
+        if scroll != 0.0 {
+            if ctrl.animating_pv.is_some() {
+                ctrl.pv_step(scroll < 0.0);
+            } else if scroll < 0.0 {
+                ctrl.dispatch(UserAction::Redo(1));
+            } else {
+                ctrl.dispatch(UserAction::Undo(1));
+            }
+        }
+    }
+
+    // Middle click: play the hovered PV into the tree (P1-11).
+    if resp.middle_clicked()
+        && let Some(pv) = ctrl.animating_pv.clone()
+        && let Some(idx) = pv.get(ctrl.pv_index)
+        && let Some(coord) = idx.coords
+    {
+        ctrl.dispatch(UserAction::PlayIntersection(coord));
+    }
+
     // ROI drag selection.
     if ctrl.selecting_roi {
         ui.set_cursor(cpui::CursorIcon::Crosshair);
@@ -145,8 +177,26 @@ pub fn declare(
     if resp.clicked()
         && let Some(coord) = hover
     {
+        let occupied = vm.stones.iter().any(|s| s.coord == coord);
         if let Some(ghost) = vm.ghosts.iter().find(|g| g.coord == coord) {
             ctrl.dispatch(UserAction::JumpToNode(ghost.node));
+        } else if occupied {
+            // Click an existing stone: show its info; double-click jumps to
+            // the parent move instead of an "illegal move" error (P1-11).
+            let now = now_ms();
+            let double = interaction
+                .last_stone_click
+                .is_some_and(|(c, t)| c == coord && now.saturating_sub(t) < 450);
+            interaction.last_stone_click = Some((coord, now));
+            if double {
+                interaction.last_stone_click = None;
+                ctrl.dispatch(UserAction::Undo(1));
+            } else {
+                let info = ctrl.stone_info_status(coord);
+                if !info.is_empty() {
+                    ctrl.set_status_pub(info);
+                }
+            }
         } else {
             ctrl.dispatch(UserAction::PlayIntersection(coord));
         }
@@ -223,38 +273,45 @@ pub fn paint(
     }
     frame.stroke(&lines, line_w, grid_color, clip);
 
-    // --- Star points -------------------------------------------------------
-    let mut stars: Vec<Stroke> = Vec::new();
+    // --- Star points (filled, badukpan.py:540-550) ---------------------------
+    let mut star_path = cpui::Path::new();
     for coord in star_points(vm.board_size) {
         let (x, y) = geometry.coord_to_pixel(coord);
-        stars.push(Stroke::Circle(
-            rect.x + x,
-            rect.y + y,
+        star_path.arc(
+            (rect.x + x, rect.y + y),
             (cell * 0.11).max(1.5),
-        ));
+            0.0,
+            std::f32::consts::TAU,
+        );
     }
-    frame.stroke(&stars, line_w.max(1.2), grid_color, clip);
+    frame.fill_path(&star_path, cpui::FillRule::NonZero, grid_color, clip);
 
-    // --- Coordinate labels --------------------------------------------------
+    // --- Coordinate labels (P0-1) -------------------------------------------
+    // `gx0`/`gy0` already contain `rect.x`/`rect.y` — never add them again.
+    // Labels sit symmetrically at ±0.90 cells outside the outer grid lines,
+    // centered inside the 1.6-cell margin (no collision with first-line stones).
     if vm.show_coords {
         let (horizontal, vertical) = geometry.edge_labels();
-        let font = Font::ui((cell * 0.42).clamp(8.0, 13.0));
+        let font = Font::ui((cell * 0.42).clamp(8.0, 13.0)).bold();
         let ink = board_theme.coord_ink();
+        let last_col = gx0 + (view.x - 1) as f32 * cell;
+        let last_row = gy0 + (view.y - 1) as f32 * cell;
         for (i, label) in horizontal.iter().enumerate() {
             let x = gx0 + i as f32 * cell;
             let width = frame.measure_line(font, label, TextDirection::Ltr);
-            let top_y = gy0 - cell * 0.75 + font.size * 0.35;
-            let bot_y = gy0 + (view.y - 1) as f32 * cell + cell * 0.35 + font.size * 0.35;
             frame.text(
                 font,
-                (rect.x + x - width / 2.0, rect.y + top_y),
+                (x - width / 2.0, gy0 - cell * 0.90 + font.size * 0.35),
                 label,
                 ink,
                 clip,
             );
             frame.text(
                 font,
-                (rect.x + x - width / 2.0, rect.y + bot_y),
+                (
+                    x - width / 2.0,
+                    last_row + cell * 0.90 + font.size * 0.35,
+                ),
                 label,
                 ink,
                 clip,
@@ -263,18 +320,22 @@ pub fn paint(
         for (i, label) in vertical.iter().enumerate() {
             let y = gy0 + i as f32 * cell;
             let width = frame.measure_line(font, label, TextDirection::Ltr);
-            let left_x = gx0 - cell * 0.55 - width / 2.0;
-            let right_x = gx0 + (view.x - 1) as f32 * cell + cell * 0.55 - width / 2.0;
             frame.text(
                 font,
-                (rect.x + left_x, rect.y + y + font.size * 0.35),
+                (
+                    gx0 - cell * 0.90 - width / 2.0,
+                    y + font.size * 0.35,
+                ),
                 label,
                 ink,
                 clip,
             );
             frame.text(
                 font,
-                (rect.x + right_x, rect.y + y + font.size * 0.35),
+                (
+                    last_col + cell * 0.90 - width / 2.0,
+                    y + font.size * 0.35,
+                ),
                 label,
                 ink,
                 clip,
@@ -282,38 +343,9 @@ pub fn paint(
         }
     }
 
-    // --- Ownership heatmap ---------------------------------------------------
-    if vm.show_ownership {
-        let occupied: HashSet<Coord> = vm.stones.iter().map(|s| s.coord).collect();
-        for cellv in &vm.ownership {
-            let (x, y) = geometry.coord_to_pixel(cellv.coord);
-            let strength = (cellv.value.abs().powf(1.0 / 1.33)).clamp(0.0, 1.0);
-            let mut color = ownership_color(cellv.value);
-            if occupied.contains(&cellv.coord) {
-                color = color.alpha(color.a * 0.55);
-            }
-            let side = cell * 0.62 * strength.max(0.25);
-            frame.rect(
-                Rect::new(rect.x + x - side / 2.0, rect.y + y - side / 2.0, side, side),
-                color.alpha(color.a * strength),
-            );
-        }
-    }
-
-    // --- Policy heatmap --------------------------------------------------------
-    if vm.show_policy {
-        let mut circles: Vec<Stroke> = Vec::new();
-        let occupied: HashSet<Coord> = vm.stones.iter().map(|s| s.coord).collect();
-        for pc in &vm.policy {
-            if occupied.contains(&pc.coord) {
-                continue;
-            }
-            let (x, y) = geometry.coord_to_pixel(pc.coord);
-            let r = cell * 0.5 * pc.prob.clamp(0.0, 1.0).sqrt().max(0.12);
-            circles.push(Stroke::Circle(rect.x + x, rect.y + y, r));
-        }
-        frame.stroke(&circles, 1.2, policy_color(Coord::new(0, 0)), clip);
-    }
+    // --- Overlays under the stones --------------------------------------------
+    overlays::ownership(vm, &geometry, rect, cell, frame, clip);
+    overlays::policy(vm, &geometry, rect, cell, frame, clip);
 
     // --- Stones ------------------------------------------------------------------
     let sprite_px = ((cell * scale).round() as u32).max(8);
@@ -324,7 +356,8 @@ pub fn paint(
         frame.pixels_scaled(dst, sprite.width, sprite.height, &sprite.rgba, clip);
     }
 
-    // Last move ring.
+    // Last move ring: contrasting color (white ring on black stone / black
+    // ring on white stone, badukpan.py:307).
     if let Some(last) = vm.last_move
         && let Some(stone) = vm.stones.iter().find(|s| s.coord == last)
     {
@@ -355,160 +388,16 @@ pub fn paint(
         }
     }
 
-    // Evaluation dots.
-    if vm.show_eval_dots {
-        for stone in &vm.stones {
-            let Some(class) = stone.eval_class else {
-                continue;
-            };
-            let (x, y) = geometry.coord_to_pixel(stone.coord);
-            // dual-dimension: colour = loss tier, radius = realized penalty ratio
-            let r = cell * 0.16 * stone.eval_dot_scale.max(0.4);
-            frame.stroke(
-                &[Stroke::Circle(
-                    rect.x + x + cell * 0.26,
-                    rect.y + y + cell * 0.26,
-                    r,
-                )],
-                (r * 1.9).max(2.5),
-                eval_class_color(class),
-                clip,
-            );
-        }
-    }
-
-    // SGF marks.
+    // --- Overlays above the stones --------------------------------------------
+    overlays::dead_marks(vm, &geometry, rect, cell, frame, clip);
+    overlays::eval_dots(vm, &geometry, rect, cell, frame, clip);
     for mark in &vm.marks {
         draw_mark(frame, &geometry, rect, mark, cell, clip);
     }
-
-    // Ghost stones (children).
-    if vm.show_children {
-        for ghost in &vm.ghosts {
-            let (x, y) = geometry.coord_to_pixel(ghost.coord);
-            let alpha = if ghost.auto_undo == Some(true) {
-                0.35
-            } else {
-                0.66
-            };
-            let color = match ghost.color {
-                kata_core::Color::Black => Color::hex(0x1A1A1E),
-                kata_core::Color::White => Color::hex(0xF4F2EC),
-            }
-            .alpha(alpha);
-            frame.stroke(
-                &[Stroke::Circle(rect.x + x, rect.y + y, cell * 0.42)],
-                2.0,
-                color,
-                clip,
-            );
-            let dashes = [4.0, 3.0];
-            let style = StrokeStyle::new(1.5).dash(&dashes, 0.0);
-            let mark_color = if ghost.color == kata_core::Color::Black {
-                Color::hex(0x555555)
-            } else {
-                Color::hex(0xAAAAAA)
-            };
-            frame.stroke_rounded(
-                Rect::new(
-                    rect.x + x - cell * 0.42,
-                    rect.y + y - cell * 0.42,
-                    cell * 0.84,
-                    cell * 0.84,
-                ),
-                cell * 0.42,
-                style,
-                mark_color.alpha(alpha),
-                clip,
-            );
-        }
-    }
-
-    // Candidate bubbles.
-    if vm.show_hints {
-        for cand in &vm.candidates {
-            let Some(coord) = cand.coord else { continue };
-            let (x, y) = geometry.coord_to_pixel(coord);
-            let r = cell * 0.44;
-            let color = eval_class_color(cand.eval_class);
-            // Bubble body.
-            let mut path = Path::new();
-            path.arc((rect.x + x, rect.y + y), r, 0.0, std::f32::consts::TAU);
-            frame.fill_path(&path, FillRule::NonZero, color.alpha(0.88), clip);
-            // Best move highlight ring.
-            if cand.is_best {
-                frame.stroke(
-                    &[Stroke::Circle(rect.x + x, rect.y + y, r + 2.5)],
-                    2.5,
-                    Color::hex(0x0AC8FA),
-                    clip,
-                );
-            }
-            // Primary / secondary text.
-            let font_p = Font::ui((cell * 0.34).clamp(8.0, 14.0)).bold();
-            let font_s = Font::ui((cell * 0.26).clamp(7.0, 11.0));
-            let wp = frame.measure_line(font_p, &cand.primary, TextDirection::Ltr);
-            let ws = frame.measure_line(font_s, &cand.secondary, TextDirection::Ltr);
-            let ink = stone_ink_for_eval(cand.eval_class);
-            if cand.secondary.is_empty() {
-                frame.text(
-                    font_p,
-                    (rect.x + x - wp / 2.0, rect.y + y + font_p.size * 0.35),
-                    &cand.primary,
-                    ink,
-                    clip,
-                );
-            } else {
-                frame.text(
-                    font_p,
-                    (
-                        rect.x + x - wp / 2.0,
-                        rect.y + y - cell * 0.12 + font_p.size * 0.35,
-                    ),
-                    &cand.primary,
-                    ink,
-                    clip,
-                );
-                frame.text(
-                    font_s,
-                    (
-                        rect.x + x - ws / 2.0,
-                        rect.y + y + cell * 0.16 + font_s.size * 0.35,
-                    ),
-                    &cand.secondary,
-                    ink.alpha(0.85),
-                    clip,
-                );
-            }
-        }
-    }
-
-    // PV preview stones with numbers.
-    for pv in &vm.pv_preview {
-        let (x, y) = geometry.coord_to_pixel(pv.coord);
-        let base = match pv.color {
-            kata_core::Color::Black => Color::hex(0x1A1A1E),
-            kata_core::Color::White => Color::hex(0xF4F2EC),
-        };
-        let mut path = Path::new();
-        path.arc(
-            (rect.x + x, rect.y + y),
-            cell * 0.44,
-            0.0,
-            std::f32::consts::TAU,
-        );
-        frame.fill_path(&path, FillRule::NonZero, base.alpha(0.55), clip);
-        let font = Font::ui((cell * 0.32).clamp(8.0, 13.0)).bold();
-        let text = pv.number.to_string();
-        let width = frame.measure_line(font, &text, TextDirection::Ltr);
-        frame.text(
-            font,
-            (rect.x + x - width / 2.0, rect.y + y + font.size * 0.35),
-            &text,
-            stone_ink(pv.color),
-            clip,
-        );
-    }
+    overlays::ghost_children(vm, &geometry, rect, cell, frame, clip);
+    overlays::candidate_bubbles(vm, &geometry, rect, cell, board_theme, frame, clip);
+    overlays::pv_preview(vm, &geometry, rect, cell, frame, clip);
+    overlays::hover_ghost(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.
     if let Some(roi) = vm.roi {
@@ -550,15 +439,9 @@ pub fn paint(
             board_theme.insert_border(),
         );
     }
-}
 
-/// Ink with good contrast on the eval bubble color (yellow/green tiers need
-/// dark text; purple/red tiers need light text).
-fn stone_ink_for_eval(class: usize) -> Color {
-    match class {
-        0..=2 => Color::hex(0xFFFFFF),
-        _ => Color::hex(0x1A1A1E),
-    }
+    // Pass / game-end center badge (P1-11).
+    overlays::end_badge(vm, &geometry, rect, frame, clip);
 }
 
 fn draw_mark(

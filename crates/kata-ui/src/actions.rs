@@ -51,6 +51,14 @@ pub enum UserAction {
     NextMistake,
     MakeMainline(NodeId),
     DeleteBranch(NodeId),
+    /// Move between sibling branches at the same depth (`-1` up / `+1` down).
+    SwitchBranch(i32),
+    /// Collapse / expand the branch leading to `NodeId` into a shortcut.
+    ToggleCollapseBranch(NodeId),
+    /// Let the AI play both sides until the game ends (`L`).
+    SelfplayToEnd,
+    /// Cancel every outstanding analysis (whole-game queues too).
+    StopAnalysis,
     RequestAiMove,
     ToggleMode,
     TogglePonder,

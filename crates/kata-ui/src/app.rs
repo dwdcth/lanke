@@ -26,12 +26,15 @@ const FD_SGF_SAVE: &str = "sgf-save";
 pub struct AppUiState {
     pub board: BoardInteraction,
     pub graph: GraphState,
+    pub tree: crate::views::movetree::MoveTreeState,
     pub board_cache: BoardRenderCache,
     pub file: FileUiState,
     pub modals: ModalState,
     info_tab: usize,
     pub note_draft: String,
     pub note_node: Option<kata_core::NodeId>,
+    /// Selected row of the candidates table (clickable move list).
+    pub candidate_selected: Option<usize>,
 }
 
 #[derive(Default)]
@@ -52,13 +55,15 @@ impl AppUiState {
     pub fn new() -> Self {
         Self {
             board: BoardInteraction::default(),
-            graph: GraphState::default(),
+            graph: GraphState::new(),
+            tree: crate::views::movetree::MoveTreeState::default(),
             board_cache: BoardRenderCache::default(),
             file: FileUiState::default(),
             modals: ModalState::new(),
             info_tab: 0,
             note_draft: String::new(),
             note_node: None,
+            candidate_selected: None,
         }
     }
 
@@ -106,7 +111,7 @@ impl KataApp {
             start_sgf,
             sound: SoundPlayer::new(),
             last_tick: None,
-            sidebar_w: 360.0,
+            sidebar_w: 400.0,
         }
     }
 
@@ -208,10 +213,19 @@ impl KataApp {
             }
             _ => {}
         }
-        // Keep the clocks / PV animation ticking while a game is running.
-        let clocks_active = self.controller.config.timer.main_time > 0
+        // Repaint ONLY while something actually animates: a ticking human
+        // clock in Play mode or a PV animation (0% idle CPU in Analyze mode).
+        let human_clock_ticking = self.controller.config.timer.main_time > 0
             || self.controller.config.timer.byo_periods > 0;
-        if clocks_active || self.controller.animating_pv.is_some() {
+        let timer_active = human_clock_ticking
+            && self.controller.mode == kata_core::AppMode::Play
+            && self.controller.game.end_result().is_none()
+            && !self
+                .controller
+                .game
+                .player_info(self.controller.game.next_player())
+                .is_ai();
+        if timer_active || self.controller.animating_pv.is_some() {
             ui.request_repaint_after(Duration::from_millis(80));
         }
     }
@@ -266,10 +280,11 @@ impl App for KataApp {
         // 5. Clocks + PV animation.
         self.tick(ui);
 
-        // 6. Layout: top bar, board + studio panel (draggable split), status
-        // bar, modals on top. Views only QUEUE user intents during layout;
-        // they are dispatched centrally once the frame is complete so CPUI's
-        // within-frame re-layouts can never re-trigger game logic.
+        // 6. Layout: top bar, board + playback bar + studio panel (draggable
+        // split), status bar, modals on top. Views only QUEUE user intents
+        // during layout; they are dispatched centrally once the frame is
+        // complete so CPUI's within-frame re-layouts can never re-trigger
+        // game logic.
         let vm = BoardViewModel::build(&self.controller);
         self.board_vm = vm.clone();
         let background = ui.theme().background;
@@ -280,25 +295,40 @@ impl App for KataApp {
                 controls::top_bar(ui, &mut self.controller, &mut self.ui);
                 ui.resizable(&mut sidebar_w)
                     .size_second()
-                    .min(300.0)
-                    .max(520.0)
+                    .min(340.0)
+                    .max(480.0)
                     .min_rest(480.0)
                     .first(|ui| {
-                        crate::views::board::declare(
-                            ui,
-                            &mut self.controller,
-                            vm.clone(),
-                            &mut self.ui.board,
-                        );
+                        // Left area: the board with the playback bar directly
+                        // below it (KaTrain analysis layout).
+                        ui.column().w_fill().h_fill().children(|ui| {
+                            crate::views::board::declare(
+                                ui,
+                                &mut self.controller,
+                                vm.clone(),
+                                &mut self.ui.board,
+                            );
+                            controls::playback::playback_bar(ui, &mut self.controller);
+                        });
                     })
                     .second(|ui| {
-                        controls::studio_panel(ui, &mut self.controller, &mut self.ui);
+                        controls::studio::studio_panel(ui, &mut self.controller, &mut self.ui);
                     });
                 controls::status_bar(ui, &self.controller);
                 modals::declare_all(ui, &mut self.controller, &mut self.ui);
             });
         self.sidebar_w = sidebar_w;
         self.controller.end_deferred_frame();
+    }
+
+    fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        // Persist settings and shut the engine down cleanly (P0-9).
+        self.controller.persist_config();
+        if let Some(engine) = &self.controller.engine {
+            engine.shutdown();
+        }
+        self.controller.engine = None;
+        true
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {

@@ -5,16 +5,13 @@
 //! unit-testable headlessly (see `controller/tests.rs`).
 
 use kata_ai::AiRegistry;
-use kata_core::{
-    AppMode, Config, Game, MistakeNavigation, Move, NodeId, PRIORITY_DEFAULT, PlayerType,
-    SgfSaveOptions, tsumego_frame_nodes,
-};
+use kata_core::{AppMode, Config, Game, Move, NodeId, PRIORITY_DEFAULT, PlayerType};
 use kata_engine::{AnalysisEngine, EngineStatus, create_engine};
-use std::path::Path;
 use std::sync::Arc;
 
-use crate::actions::{ExtraAnalysisKind, NewGameParams, OverlayKind, UserAction};
+use crate::actions::UserAction;
 
+mod actions;
 mod analysis;
 
 /// Error report for the engine-recovery dialog.
@@ -100,6 +97,11 @@ pub struct AppController {
     last_visits_snapshot: Option<(u64, std::time::Instant)>,
     sink: Option<kata_engine::EngineEventSink>,
     ai_request_counter: u64,
+    /// AI-vs-AI selfplay in progress (`L`): keep requesting moves until the
+    /// game ends or `StopAnalysis`.
+    pub selfplaying: bool,
+    /// Where `persist_config` writes; `None` in tests (temp-dir isolation).
+    config_path: Option<std::path::PathBuf>,
 }
 
 impl AppController {
@@ -142,8 +144,24 @@ impl AppController {
             last_visits_snapshot: None,
             sink: None,
             ai_request_counter: 0,
+            selfplaying: false,
+            config_path: None,
             config,
         }
+    }
+
+    /// Enable config persistence to `path` (called once by the app shell;
+    /// tests keep it `None` so nothing ever writes outside temp dirs).
+    pub fn set_config_path(&mut self, path: std::path::PathBuf) {
+        self.config_path = Some(path);
+    }
+
+    /// Persist the config when a preferences/settings change happened.
+    pub fn persist_config(&self) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let _ = self.config.save_to(path);
     }
 
     // ------------------------------------------------------------------
@@ -202,8 +220,13 @@ impl AppController {
         self.board_rev = self.board_rev.wrapping_add(1);
     }
 
-    fn set_status(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_status(&mut self, message: impl Into<String>) {
         self.status_message = message.into();
+    }
+
+    /// Public status setter for views (stone info on click, etc).
+    pub fn set_status_pub(&mut self, message: impl Into<String>) {
+        self.set_status(message);
     }
 
     // ------------------------------------------------------------------
@@ -213,412 +236,47 @@ impl AppController {
     fn after_move_played(&mut self, node: NodeId) {
         self.animating_pv = None;
         self.pv_index = 0;
+        // Byo-yomi clock resets for the player who just moved.
+        if let Some(mover) = self.game.tree.node(node).primary_move().map(|m| m.player) {
+            let clock = &mut self.clocks[mover.index()];
+            if clock.main_left <= 0.0 {
+                clock.byo_left = self.config.timer.byo_length as f64;
+            }
+        }
         let fast = self.game.region_of_interest.is_some();
         self.analyze_node(node, fast, PRIORITY_DEFAULT);
         self.bump_board();
     }
 
-    // ------------------------------------------------------------------
-    // User actions
-    // ------------------------------------------------------------------
+}
 
-    /// While a UI frame is being laid out, dispatches are queued instead of
-    /// executed (CPUI may re-run layout within a frame; running game logic in
-    /// the middle of it risks double side effects). `KataApp::ui` drains the
-    /// queue once the frame is complete.
-    pub fn begin_deferred_frame(&mut self) {
-        self.defer_actions = true;
-    }
-
-    /// Execute everything queued during the frame. Returns the action count.
-    pub fn end_deferred_frame(&mut self) -> usize {
-        self.defer_actions = false;
-        let queued = std::mem::take(&mut self.deferred_actions);
-        let n = queued.len();
-        for action in queued {
-            self.dispatch(action);
-        }
-        n
-    }
-
-    pub fn dispatch(&mut self, action: UserAction) {
-        if self.defer_actions {
-            self.deferred_actions.push(action);
-            return;
-        }
-        match action {
-            UserAction::PlayIntersection(coord) => self.play_intersection(coord),
-            UserAction::Pass => {
-                let player = self.game.next_player();
-                match self.game.play(Move::pass(player), false) {
-                    Ok(node) => self.after_move_played(node),
-                    Err(e) => self.set_status(format!("非法虚着: {e}")),
-                }
-                self.maybe_trigger_ai_turn();
-            }
-            UserAction::Resign => {
-                let player = self.game.next_player();
-                self.game.resign(player);
-                self.set_status(format!("{} 方认输", player.as_str()));
-                self.bump_board();
-            }
-            UserAction::Undo(n) => {
-                self.animating_pv = None;
-                self.game.undo(n);
-                self.bump_board();
-            }
-            UserAction::Redo(n) => {
-                self.animating_pv = None;
-                self.game.redo(n);
-                self.bump_board();
-            }
-            UserAction::UndoToBranch => {
-                self.animating_pv = None;
-                self.game.undo_to_branch();
-                self.bump_board();
-            }
-            UserAction::UndoToMainBranch => {
-                self.animating_pv = None;
-                self.game.undo_to_main_branch();
-                self.bump_board();
-            }
-            UserAction::JumpToNode(id) => {
-                if let Err(e) = self.game.set_current_node(id) {
-                    self.set_status(format!("无法跳转: {e}"));
-                } else {
-                    self.animating_pv = None;
-                    self.bump_board();
-                }
-            }
-            UserAction::PrevMistake => {
-                self.animating_pv = None;
-                let threshold = self.mistake_threshold();
-                self.game
-                    .find_mistake(MistakeNavigation::Previous, threshold);
-                self.bump_board();
-            }
-            UserAction::NextMistake => {
-                self.animating_pv = None;
-                let threshold = self.mistake_threshold();
-                self.game.find_mistake(MistakeNavigation::Next, threshold);
-                self.bump_board();
-            }
-            UserAction::MakeMainline(id) => {
-                self.game.tree.make_mainline(id);
-                self.bump_board();
-            }
-            UserAction::DeleteBranch(id) => {
-                if let Some(parent) = self.game.tree.delete_branch(id)
-                    && self.game.current == id
-                {
-                    self.game.current = parent;
-                }
-                self.bump_board();
-            }
-            UserAction::RequestAiMove => {
-                self.request_ai_move(self.game.current);
-            }
-            UserAction::ToggleMode => self.toggle_mode(),
-            UserAction::TogglePonder => {
-                self.pondering = !self.pondering;
-                if self.pondering {
-                    self.ensure_engine();
-                    self.request_ponder();
-                } else if let Some(engine) = &self.engine {
-                    engine.stop_pondering();
-                }
-                self.bump_board();
-            }
-            UserAction::AnalyzeExtra(kind) => self.analyze_extra(kind),
-            UserAction::ReAnalyzeGame {
-                visits,
-                mistakes_only,
-                move_range,
-            } => self.reanalyze_game(visits, mistakes_only, move_range),
-            UserAction::SelectRoi(roi) => {
-                self.game.region_of_interest = roi;
-                self.selecting_roi = false;
-                self.set_status("");
-                self.bump_board();
-            }
-            UserAction::ToggleInsertMode => {
-                self.animating_pv = None;
-                match self.game.toggle_insert_mode() {
-                    Ok(copied) => {
-                        if self.game.insert_mode {
-                            self.set_status("进入插入模式");
-                        } else if let Some(n) = copied {
-                            self.set_status(format!("插入模式结束，复制 {n} 手"));
-                        } else {
-                            self.set_status("");
-                        }
-                        if self.mode != AppMode::Analyze {
-                            self.mode = AppMode::Analyze;
-                        }
-                    }
-                    Err(e) => self.set_status(format!("插入模式失败: {e}")),
-                }
-                self.bump_board();
-            }
-            UserAction::RotateBoard => {
-                self.rotation = (self.rotation + 1) % 4;
-                self.bump_board();
-            }
-            UserAction::ToggleOverlay(kind) => self.toggle_overlay(kind),
-            UserAction::SetNote(note) => {
-                let node = self.game.current;
-                self.game.tree.node_mut(node).note = note;
-            }
-            UserAction::NewGame(params) => self.new_game(params),
-            UserAction::LoadSgfFile(path) => {
-                if let Err(e) = self.load_sgf_file(&path) {
-                    self.set_status(format!("读取 SGF 失败: {e}"));
-                }
-            }
-            UserAction::LoadSgfContent(content) => {
-                if let Err(e) = self.load_sgf_content(&content) {
-                    self.set_status(format!("解析 SGF 失败: {e}"));
-                }
-            }
-            UserAction::SaveSgf(path) => {
-                if let Err(e) = self.save_sgf(&path) {
-                    self.set_status(format!("保存 SGF 失败: {e}"));
-                }
-            }
-            UserAction::ApplyTsumegoFrame { ko, margin } => self.apply_tsumego_frame(ko, margin),
-            UserAction::UpdateEngineConfig(config) => self.update_engine_config(config),
-            UserAction::RestartEngine => {
-                if let Some(engine) = &self.engine {
-                    if let Err(e) = engine.restart() {
-                        self.set_status(format!("引擎重启失败: {e}"));
-                    } else {
-                        self.set_status("引擎已重启");
-                        self.analyze_current(true);
-                    }
-                } else {
-                    self.ensure_engine();
-                }
-            }
-            UserAction::UpdatePlayer {
-                color,
-                player_type,
-                subtype,
-            } => {
-                let info = self.game.player_info_mut(color);
-                info.player_type = player_type;
-                info.subtype = subtype;
-                self.bump_board();
-                self.maybe_trigger_ai_turn();
-            }
-            UserAction::ToggleDarkMode => {
-                self.config.ui_state.dark_mode = !self.config.ui_state.dark_mode;
-            }
-        }
-    }
-
-    fn play_intersection(&mut self, coord: kata_core::Coord) {
-        let player = self.game.next_player();
-        match self.game.play(Move::play(player, coord.x, coord.y), false) {
-            Ok(node) => {
-                self.after_move_played(node);
-                self.maybe_trigger_ai_turn();
-            }
-            Err(e) => self.set_status(format!("非法落子: {e}")),
-        }
-    }
-
-    fn toggle_mode(&mut self) {
-        self.mode = match self.mode {
-            AppMode::Play => AppMode::Analyze,
-            AppMode::Analyze => AppMode::Play,
-        };
-        match self.mode {
-            AppMode::Analyze => {
-                self.analyze_current(false);
-                if self.pondering {
-                    self.request_ponder();
-                }
-            }
-            AppMode::Play => {
-                self.pondering = false;
-                if let Some(engine) = &self.engine {
-                    engine.stop_pondering();
-                }
-            }
-        }
-        self.bump_board();
-        self.maybe_trigger_ai_turn();
-    }
-
-    fn analyze_extra(&mut self, kind: ExtraAnalysisKind) {
-        match kind {
-            ExtraAnalysisKind::Stop => self.stop_all_analysis(),
-            ExtraAnalysisKind::ResetCurrent => self.reset_current_analysis(),
-            ExtraAnalysisKind::Extra => self.analyze_extra_visits(),
-            ExtraAnalysisKind::Equalize => self.analyze_equalize(),
-            ExtraAnalysisKind::Sweep => self.analyze_sweep(),
-            ExtraAnalysisKind::Alternative => self.analyze_alternatives(),
-        }
-        self.bump_board();
-    }
-
-    fn toggle_overlay(&mut self, kind: OverlayKind) {
-        let ui = &mut self.config.ui_state;
-        let overlays = match self.mode {
-            AppMode::Play => &mut ui.play_overlays,
-            AppMode::Analyze => &mut ui.analyze_overlays,
-        };
-        match kind {
-            OverlayKind::Children => overlays.show_children = !overlays.show_children,
-            OverlayKind::Eval => overlays.eval = !overlays.eval,
-            OverlayKind::Hints => overlays.hints = !overlays.hints,
-            OverlayKind::Policy => overlays.policy = !overlays.policy,
-            OverlayKind::Ownership => overlays.ownership = !overlays.ownership,
-            OverlayKind::Coordinates => self.show_coords = !self.show_coords,
-            OverlayKind::MoveNumbers => self.show_move_numbers = !self.show_move_numbers,
-        }
-        self.bump_board();
-    }
-
-    fn new_game(&mut self, params: NewGameParams) {
-        self.config.game.size = params.board_size.to_sgf();
-        self.config.game.komi = params.komi;
-        self.config.game.handicap = params.handicap;
-        self.config.game.rules = params.ruleset.as_canonical_str();
-        let mut game = Game::new(
-            params.board_size,
-            params.komi,
-            params.ruleset,
-            params.handicap,
-        );
-        apply_player_info(
-            &mut game,
-            kata_core::Color::Black,
-            params.black_type,
-            &params.black_subtype,
-        );
-        apply_player_info(
-            &mut game,
-            kata_core::Color::White,
-            params.white_type,
-            &params.white_subtype,
-        );
-        self.start_game(game, None, AppMode::Play);
-    }
-
-    fn start_game(&mut self, game: Game, sgf_filename: Option<std::path::PathBuf>, mode: AppMode) {
-        self.pondering = false;
-        self.animating_pv = None;
-        self.pv_index = 0;
-        self.mode = mode;
-        self.rotation = 0;
-        self.hover_coord = None;
-        self.pending_ai_query = None;
-        self.game = game;
-        self.game.sgf_filename = sgf_filename;
-        if let Some(engine) = &self.engine {
-            engine.on_new_game();
-        }
-        self.bump_board();
-    }
-
-    fn load_sgf_file(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
-        let content = std::fs::read_to_string(path)?;
-        let tree = kata_core::parse_sgf(&content)?;
-        let game = Game::from_tree(tree, Some(path.to_path_buf()))?;
-        self.start_game(game, Some(path.to_path_buf()), AppMode::Analyze);
-        self.analyze_all_nodes(true, false);
-        Ok(())
-    }
-
-    pub fn load_sgf_content(&mut self, content: &str) -> Result<(), kata_core::CoreError> {
-        let tree = kata_core::parse_sgf(content)?;
-        let game = Game::from_tree(tree, None)?;
-        self.start_game(game, None, AppMode::Analyze);
-        self.analyze_all_nodes(true, false);
-        Ok(())
-    }
-
-    pub fn save_sgf(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
-        let opts = SgfSaveOptions {
-            save_comments_player: [true, true],
-            save_comments_class: self.config.trainer.save_feedback.clone(),
-            eval_thresholds: self.config.trainer.eval_thresholds.clone(),
-            save_analysis: self.config.trainer.save_analysis,
-            save_marks: self.config.trainer.save_marks,
-        };
-        self.game.write_sgf(path, &opts)
-    }
-
-    /// Current game serialized as SGF text (for "copy SGF").
-    pub fn sgf_string(&self) -> String {
-        let opts = SgfSaveOptions {
-            save_comments_player: [true, true],
-            save_comments_class: self.config.trainer.save_feedback.clone(),
-            eval_thresholds: self.config.trainer.eval_thresholds.clone(),
-            save_analysis: self.config.trainer.save_analysis,
-            save_marks: self.config.trainer.save_marks,
-        };
-        kata_core::serialize_sgf(&self.game.tree, &opts)
-    }
-
-    fn apply_tsumego_frame(&mut self, ko: bool, margin: i32) {
-        match tsumego_frame_nodes(&self.game, ko, margin) {
-            Ok(result) => {
-                let mut tree = kata_core::GameTree::new(
-                    self.game.tree.board_size,
-                    result.komi,
-                    self.game.tree.ruleset.clone(),
-                );
-                {
-                    let root = tree.root;
-                    let root_node = tree.node_mut(root);
-                    root_node.placements = result.placements.clone();
-                    root_node.set_property("PL", result.next_player.as_str());
-                }
-                match Game::from_tree(tree, None) {
-                    Ok(game) => {
-                        self.start_game(game, None, AppMode::Play);
-                        self.set_status("死活题框架已生成，进入对弈模式");
-                    }
-                    Err(e) => self.set_status(format!("死活题框架失败: {e}")),
-                }
-            }
-            Err(e) => self.set_status(format!("死活题框架失败: {e}")),
-        }
-    }
-
-    fn update_engine_config(&mut self, config: kata_core::EngineConfig) {
-        self.config.engine = config;
-        if let Some(engine) = &self.engine {
-            engine.shutdown();
-        }
-        self.engine = None;
-        self.pondering = false;
-        self.engine_status = EngineStatus::Stopped;
-        if self.ensure_engine() {
-            self.set_status("引擎配置已更新并重启");
-            self.analyze_current(true);
-        }
-    }
 
     // ------------------------------------------------------------------
     // Timers & PV animation
     // ------------------------------------------------------------------
 
+impl AppController {
+
     pub fn tick_timers(&mut self, dt: f64) -> ClockSound {
-        // PV animation stepping.
+        // PV animation stepping: `anim_pv_time` is seconds PER MOVE (upstream
+        // `anim_pv_time`), never divided by the PV length.
         if self.animating_pv.is_some() {
-            let per_step = (self.config.general.anim_pv_time
-                / self.config.general.anim_pv_moves.max(1) as f64)
-                .max(0.02);
+            let per_step = self.config.general.anim_pv_time.max(0.02);
             self.pv_timer += dt;
             while self.pv_timer >= per_step {
                 self.pv_timer -= per_step;
                 self.pv_step(true);
             }
         }
-        if self.config.timer.main_time == 0 && self.config.timer.byo_periods == 0 {
+        // Clocks only run in Play mode while a HUMAN is on the move and the
+        // game has not ended (0% idle CPU in Analyze mode).
+        let clocks_configured =
+            self.config.timer.main_time > 0 || self.config.timer.byo_periods > 0;
+        if !clocks_configured
+            || self.mode != AppMode::Play
+            || self.game.end_result().is_some()
+            || self.game.player_info(self.game.next_player()).is_ai()
+        {
             return ClockSound::None;
         }
         let player = self.game.next_player();
@@ -633,6 +291,10 @@ impl AppController {
             }
         } else if clock.byo_periods_left > 0 {
             clock.byo_left -= dt;
+            // Byo-yomi countdown beeps during the last 10 seconds.
+            if clock.byo_left > 0.0 && clock.byo_left <= 10.0 && clock.byo_left.fract() < dt {
+                sound = ClockSound::Countdown;
+            }
             if clock.byo_left <= 0.0 {
                 clock.byo_periods_left = clock.byo_periods_left.saturating_sub(1);
                 clock.byo_left = self.config.timer.byo_length as f64;
@@ -686,8 +348,38 @@ impl AppController {
     // Misc helpers for views
     // ------------------------------------------------------------------
 
+    /// Reset both clocks from the current timer settings (used when timer
+    /// settings are saved).
+    pub fn reset_clocks(&mut self) {
+        self.clocks = [
+            PlayerClock::from_config(&self.config, kata_core::Color::Black),
+            PlayerClock::from_config(&self.config, kata_core::Color::White),
+        ];
+    }
+
     pub fn current_note(&self) -> String {
         self.game.tree.node(self.game.current).note.clone()
+    }
+
+    /// Human-readable info for clicking an existing stone (move number,
+    /// player, coordinates) — shown in the status line instead of an
+    /// "illegal move" error (P1-11).
+    pub fn stone_info_status(&self, coord: kata_core::Coord) -> String {
+        let path = self.game.tree.nodes_from_root(self.game.current);
+        for (i, &nid) in path.iter().enumerate() {
+            let Some(mv) = self.game.tree.node(nid).primary_move() else {
+                continue;
+            };
+            if mv.coords == Some(coord) {
+                let player = if mv.player == kata_core::Color::Black {
+                    "黑"
+                } else {
+                    "白"
+                };
+                return format!("{player} 第 {i} 手 {}", mv.to_gtp());
+            }
+        }
+        String::new()
     }
 
     pub fn game_report(&self) -> kata_ai::GameReport {
@@ -713,7 +405,7 @@ impl AppController {
     }
 }
 
-fn apply_player_info(
+pub(crate) fn apply_player_info(
     game: &mut Game,
     color: kata_core::Color,
     player_type: PlayerType,
@@ -727,3 +419,7 @@ fn apply_player_info(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_nav;
+#[cfg(test)]
+mod tests_track4;

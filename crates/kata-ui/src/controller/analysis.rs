@@ -13,6 +13,16 @@ use kata_engine::{EngineEvent, EngineStatus, QueryOptions};
 
 use crate::controller::{AppController, EngineRecovery, PendingAiQuery};
 
+/// Outcome of one AI move attempt.
+pub(crate) enum AiStep {
+    /// A move was played; contains the new node.
+    Played(NodeId),
+    /// An engine query was sent; the run continues from `on_analysis_result`.
+    Queried,
+    /// The run stopped (error, illegal move, game over).
+    Stopped,
+}
+
 impl AppController {
     // ------------------------------------------------------------------
     // Analysis request helpers
@@ -32,9 +42,16 @@ impl AppController {
             return false;
         }
         let engine = self.engine.clone().expect("engine ensured");
+        let requested_visits = opts.visits;
         match engine.request_analysis(&self.game.tree, node, opts, None) {
             Ok(_) => {
                 self.queries_remaining = self.queries_remaining.saturating_add(1);
+                // Track the highest requested visit count so `Extra` (A)
+                // cumulatively adds visits: 500 -> 1000 -> 1500 (P0-9).
+                let requested = requested_visits.unwrap_or(self.config.engine.max_visits);
+                let tree_node = self.game.tree.node_mut(node);
+                tree_node.analysis_visits_requested =
+                    requested.max(tree_node.analysis_visits_requested);
                 true
             }
             Err(e) => {
@@ -193,9 +210,11 @@ impl AppController {
 
     pub(crate) fn stop_all_analysis(&mut self) {
         self.pondering = false;
+        self.selfplaying = false;
         if let Some(engine) = &self.engine {
             engine.stop_pondering();
-            engine.terminate_node_queries(self.game.current);
+            // Bulk-cancel every outstanding query, whole-game queues too.
+            engine.terminate_all();
         }
         self.set_status("已停止分析");
     }
@@ -267,24 +286,45 @@ impl AppController {
     // AI move generation
     // ------------------------------------------------------------------
 
-    /// Ask the current player's AI strategy for a move at `node`.
-    pub fn request_ai_move(&mut self, node: NodeId) {
+    /// Safety bound for one selfplay run (4x the board area in moves).
+    fn selfplay_cap(&self) -> usize {
+        (self.game.tree.board_size.x as usize * self.game.tree.board_size.y as usize) * 4
+    }
+
+    /// One AI move attempt: plan, play a ready decision, or send the query.
+    fn ai_move_once(&mut self, node: NodeId) -> AiStep {
         let next = self.game.next_player();
         let info = self.game.player_info(next).clone();
         let strategy_key = info.strategy_key().to_string();
         let settings = self.config.ai.settings_for(&strategy_key);
+        // P0-6 preflight: a human-model strategy without a configured model
+        // fails cleanly instead of deep inside the engine.
+        let uses_human_model = self
+            .ai_registry
+            .list_metadata()
+            .iter()
+            .any(|m| m.key == strategy_key && m.uses_human_model);
+        if uses_human_model
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.capabilities().human_model_configured == Some(false))
+        {
+            self.set_status(format!("AI 策略 {strategy_key} 需要人类模型，但引擎未配置"));
+            self.selfplaying = false;
+            return AiStep::Stopped;
+        }
         let mut rng = rand::thread_rng();
         match self
             .ai_registry
             .plan_move(&strategy_key, &self.game, node, &settings, &mut rng)
         {
-            Ok(AiMovePlan::Ready(decision)) => {
-                self.play_ai_decision(node, decision);
-            }
+            Ok(AiMovePlan::Ready(decision)) => self.play_ai_decision(node, decision),
             Ok(AiMovePlan::NeedQuery { opts, .. }) => {
                 if !self.ensure_engine() {
                     self.set_status("引擎未启动，无法生成 AI 着法");
-                    return;
+                    self.selfplaying = false;
+                    return AiStep::Stopped;
                 }
                 let request_id = self.next_ai_request_id();
                 let engine = self.engine.clone().expect("engine ensured");
@@ -296,15 +336,23 @@ impl AppController {
                             player_color: next,
                             strategy_key,
                         });
+                        AiStep::Queried
                     }
-                    Err(e) => self.set_status(format!("AI 分析请求失败: {e}")),
+                    Err(e) => {
+                        self.set_status(format!("AI 分析请求失败: {e}"));
+                        AiStep::Stopped
+                    }
                 }
             }
-            Err(e) => self.set_status(format!("AI 策略错误: {e}")),
+            Err(e) => {
+                self.set_status(format!("AI 策略错误: {e}"));
+                AiStep::Stopped
+            }
         }
     }
 
-    fn play_ai_decision(&mut self, node: NodeId, decision: AiMoveDecision) {
+    /// Play a chosen AI decision on the board. Returns the new child node.
+    fn play_ai_decision(&mut self, node: NodeId, decision: AiMoveDecision) -> AiStep {
         self.pending_ai_query = None;
         let child = if self.game.current == node {
             match self.game.play(decision.mv, false) {
@@ -317,16 +365,46 @@ impl AppController {
         } else {
             Some(self.game.tree.play_child(node, decision.mv))
         };
-        if let Some(child) = child {
-            self.game.tree.node_mut(child).ai_thoughts = decision.thoughts;
-            self.after_move_played(child);
+        let Some(child) = child else {
+            self.selfplaying = false;
+            return AiStep::Stopped;
+        };
+        self.game.tree.node_mut(child).ai_thoughts = decision.thoughts;
+        self.after_move_played(child);
+        if self.game.end_result().is_some() {
+            self.selfplaying = false;
+            return AiStep::Stopped;
         }
-        self.maybe_trigger_ai_turn();
+        if !self.selfplaying {
+            self.maybe_trigger_ai_turn();
+        }
+        AiStep::Played(child)
+    }
+
+    /// Ask the current player's AI strategy for a move at `node`.
+    pub fn request_ai_move(&mut self, node: NodeId) {
+        if self.selfplaying {
+            // Drive Ready strategies iteratively (no recursion); a needed
+            // engine query returns and continues from `on_analysis_result`.
+            let cap = self.selfplay_cap();
+            let mut node = node;
+            for _ in 0..cap {
+                match self.ai_move_once(node) {
+                    AiStep::Played(child) => node = child,
+                    AiStep::Queried => return,
+                    AiStep::Stopped => break,
+                }
+            }
+            self.selfplaying = false;
+            self.set_status("自弈已结束");
+        } else {
+            self.ai_move_once(node);
+        }
     }
 
     /// In Play mode, hand the turn to the AI when it is its move.
     pub fn maybe_trigger_ai_turn(&mut self) {
-        if self.mode != AppMode::Play || self.pending_ai_query.is_some() {
+        if self.mode != AppMode::Play || self.pending_ai_query.is_some() || self.selfplaying {
             return;
         }
         let next = self.game.next_player();
@@ -347,6 +425,7 @@ impl AppController {
                 response,
                 partial,
                 refine_move,
+                find_alternatives,
                 region_of_interest,
                 ai_request_id,
                 ..
@@ -358,6 +437,7 @@ impl AppController {
                 refine_move,
                 region_of_interest,
                 ai_request_id,
+                find_alternatives,
             ),
             EngineEvent::QueryError {
                 message,
@@ -413,6 +493,7 @@ impl AppController {
         refine_move: Option<Move>,
         region_of_interest: Option<kata_core::RegionOfInterest>,
         ai_request_id: Option<u64>,
+        find_alternatives: bool,
     ) {
         // Discard results from a previous game / terminated generation.
         if let Some(engine) = &self.engine
@@ -420,30 +501,37 @@ impl AppController {
         {
             return;
         }
-        let additional_moves = false;
-        self.game.tree.set_analysis(
-            node_id,
-            &response,
-            refine_move,
-            additional_moves,
-            region_of_interest,
-            partial,
-        );
+        // A pending-AI query result feeds ONLY the strategy selection: it must
+        // never overwrite `node.analysis` (P0-6).
+        let pending_ai = ai_request_id.is_some_and(|id| {
+            self.pending_ai_query
+                .as_ref()
+                .is_some_and(|q| q.request_id == id && q.node == node_id)
+        });
+        if !pending_ai {
+            let additional_moves = find_alternatives;
+            self.game.tree.set_analysis(
+                node_id,
+                &response,
+                refine_move,
+                additional_moves,
+                region_of_interest,
+                partial,
+            );
+            if !partial {
+                self.update_visit_rate(node_id);
+            }
+        }
         self.refresh_engine_counters();
 
-        if !partial {
-            self.update_visit_rate(node_id);
-        }
-        // Complete a pending AI move query.
-        if let Some(id) = ai_request_id
-            && let Some(pending) = self.pending_ai_query.clone()
-            && pending.request_id == id
-            && pending.node == node_id
+        // Complete a pending AI move query from the standalone analysis.
+        if pending_ai
             && !partial
+            && let Some(pending) = self.pending_ai_query.clone()
         {
             let settings = self.config.ai.settings_for(&pending.strategy_key);
             let mut rng = rand::thread_rng();
-            let analysis = self.game.tree.node(node_id).analysis.clone();
+            let analysis = standalone_analysis(&response);
             match self.ai_registry.select_from_analysis(
                 &pending.strategy_key,
                 &self.game,
@@ -453,7 +541,12 @@ impl AppController {
                 &mut rng,
             ) {
                 Ok(decision) => {
-                    self.play_ai_decision(node_id, decision);
+                    if let AiStep::Played(child) = self.play_ai_decision(node_id, decision)
+                        && self.selfplaying
+                    {
+                        // Async selfplay continuation.
+                        self.request_ai_move(child);
+                    }
                     self.bump_board();
                     return;
                 }
@@ -464,17 +557,22 @@ impl AppController {
             }
         }
 
-        // Teaching auto-undo once the (complete) analysis of the played move is in.
+        // Teaching auto-undo once the (complete) analysis of the played move
+        // is in — only for a taught player's leaf move in a running game, and
+        // the AI opponent waits for the verdict (P0-6).
         if !partial
             && self.mode == AppMode::Play
             && node_id == self.game.current
-            && self.game.tree.node(node_id).primary_move().is_some()
+            && let Some(mv) = self.game.tree.node(node_id).primary_move()
+            && self.game.player_info(mv.player).is_being_taught()
+            && self.game.tree.ordered_children(node_id).is_empty()
+            && self.game.end_result().is_none()
         {
             let trainer = self.config.trainer.clone();
             if let Some(true) = self.game.analyze_undo(node_id, &trainer) {
-                let mv = self.game.tree.node(node_id).primary_move();
-                let label = mv.map(|m| m.to_gtp()).unwrap_or_default();
+                let label = mv.to_gtp();
                 self.set_status(format!("教学模式: 收回 {label}（失误过大）"));
+            } else {
                 self.maybe_trigger_ai_turn();
             }
         }
@@ -509,4 +607,22 @@ impl AppController {
             }
         }
     }
+}
+
+/// Build a standalone [`kata_core::AnalysisData`] straight from a response,
+/// WITHOUT touching any node's stored analysis (P0-6: AI selection reads
+/// this transient view).
+fn standalone_analysis(response: &kata_core::AnalysisResponse) -> kata_core::AnalysisData {
+    let mut data = kata_core::AnalysisData {
+        root: response.root_info.clone(),
+        ownership: response.ownership.clone(),
+        policy: response.policy.clone(),
+        human_policy: response.human_policy.clone(),
+        completed: true,
+        ..kata_core::AnalysisData::default()
+    };
+    for info in &response.move_infos {
+        data.moves.insert(info.move_gtp.clone(), info.clone());
+    }
+    data
 }

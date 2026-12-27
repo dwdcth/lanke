@@ -21,10 +21,12 @@ impl SoundPlayer {
 #[cfg(feature = "audio")]
 pub mod backend {
     //! rodio-backed player: files come from the KaTrain sound directory when
-    //! present; everything missing is silently skipped.
+    //! present; everything missing is silently skipped. One shared output
+    //! stream lives in a global for the process lifetime (no per-sound
+    //! `mem::forget` leaks).
     use std::io::BufReader;
     use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     fn sound_dir() -> PathBuf {
         std::env::temp_dir().join("kata-ui-audio")
@@ -35,6 +37,27 @@ pub mod backend {
         *ENABLED.get_or_init(|| sound_dir().join("stone1.wav").exists())
     }
 
+    /// The process-wide audio device: created once, kept alive forever.
+    /// `Mutex` is required for sync access; the stream itself is `Send`.
+    fn with_device(f: impl FnOnce(&rodio::OutputStreamHandle)) {
+        static DEVICE: OnceLock<Mutex<Option<(rodio::OutputStream, rodio::OutputStreamHandle)>>> =
+            OnceLock::new();
+        let cell = DEVICE.get_or_init(|| {
+            Mutex::new(
+                rodio::OutputStream::try_default()
+                    .ok()
+                    .map(|(stream, handle)| (stream, handle)),
+            )
+        });
+        let Ok(guard) = cell.lock() else {
+            return;
+        };
+        let Some((_, handle)) = guard.as_ref() else {
+            return;
+        };
+        f(handle);
+    }
+
     fn play(name: &str) {
         if !enabled() {
             return;
@@ -43,21 +66,16 @@ pub mod backend {
         let Ok(file) = std::fs::File::open(&path) else {
             return;
         };
-        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
-            return;
-        };
-        // Keep the stream alive for the length of the sound.
-        let Ok(sink) = rodio::Sink::try_new(&handle) else {
-            return;
-        };
-        match rodio::Decoder::new(BufReader::new(file)) {
-            Ok(source) => {
+        // The device lock is held while the sink attaches, so the shared
+        // stream outlives every sound without any `mem::forget`.
+        with_device(|handle| {
+            if let Ok(source) = rodio::Decoder::new(BufReader::new(file))
+                && let Ok(sink) = rodio::Sink::try_new(handle)
+            {
                 sink.append(source);
                 sink.detach();
-                std::mem::forget(_stream);
             }
-            Err(_) => {}
-        }
+        });
     }
 
     #[derive(Debug, Clone, Copy, Default)]

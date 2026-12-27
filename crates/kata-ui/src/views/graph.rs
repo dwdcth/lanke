@@ -1,31 +1,39 @@
-//! Winrate / score-lead graph over the moves, drawn on a `ui.canvas` with
-//! click-to-jump and a Score/Winrate pill toggle.
+//! Dual-curve score & winrate graph over the moves (KaTrain graph widget):
+//! `目数` blue + `胜率` green drawn simultaneously, dynamic `B+5 / Jigo / W+5`
+//! and `70% / 30%` labels, vertical cursor + drag-scrub navigation.
 
-use cpui::{Sizing, Ui};
+use cpui::{Color, Font, Rect, Sizing, Ui};
 use kata_core::NodeId;
 
 use crate::actions::UserAction;
 use crate::controller::AppController;
+use crate::i18n::tr;
 use crate::view_model::GraphViewModel;
 
 /// UI-local state for the graph card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphMetric {
-    Winrate,
-    Score,
+pub struct GraphState {
+    /// Toggle pills (both can be on: dual curve).
+    pub show_score: bool,
+    pub show_winrate: bool,
 }
 
-pub struct GraphState {
-    pub metric: GraphMetric,
+impl GraphState {
+    pub fn new() -> Self {
+        Self {
+            show_score: true,
+            show_winrate: true,
+        }
+    }
 }
 
 impl Default for GraphState {
     fn default() -> Self {
-        Self {
-            metric: GraphMetric::Winrate,
-        }
+        Self::new()
     }
 }
+
+const SCORE_BLUE: Color = Color::hex(0x2F6FED);
+const WINRATE_GREEN: Color = Color::hex(0x21A366);
 
 /// Declare the graph card: pills + interactive canvas.
 pub fn declare(
@@ -34,40 +42,38 @@ pub fn declare(
     vm: GraphViewModel,
     state: &mut GraphState,
 ) {
-    ui.column().w_fill().gap(6).children(|ui| {
+    let lang = ctrl.config.general.parsed_lang();
+    ui.column().w_fill().gap(4).children(|ui| {
         ui.row().w_fill().justify_between().children(|ui| {
-            ui.text(if state.metric == GraphMetric::Winrate {
-                "胜率曲线"
-            } else {
-                "目数领先"
-            })
-            .text_sm()
-            .font_semibold();
+            ui.text(tr(lang, "曲线图", "Graph"))
+                .text_sm()
+                .font_semibold();
             ui.row().gap(4).children(|ui| {
                 if crate::cpui_compat::pill_button(
                     ui,
-                    "胜率",
-                    state.metric == GraphMetric::Winrate,
-                    "显示胜率",
+                    &tr(lang, "目数", "Score"),
+                    state.show_score,
+                    &tr(lang, "目数领先曲线", "Score lead curve"),
                 ) {
-                    state.metric = GraphMetric::Winrate;
+                    state.show_score = !state.show_score;
                 }
                 if crate::cpui_compat::pill_button(
                     ui,
-                    "目数",
-                    state.metric == GraphMetric::Score,
-                    "显示目数领先",
+                    &tr(lang, "胜率", "Win rate"),
+                    state.show_winrate,
+                    &tr(lang, "胜率曲线", "Win rate curve"),
                 ) {
-                    state.metric = GraphMetric::Score;
+                    state.show_winrate = !state.show_winrate;
                 }
             });
         });
-        let canvas = ui.canvas(Sizing::FILL, 132).track_pointer().paint(|p| {
-            let (w, h) = p.size();
-            paint_graph(&vm, state.metric, p, w, h);
-        });
-        // Click jumps to the nearest move under the pointer.
-        if canvas.clicked()
+        let canvas = ui
+            .canvas(Sizing::FILL, 128)
+            .track_pointer()
+            .paint(|p| paint_graph(&vm, state, p));
+        // Click or drag jumps to the move under the pointer (drag-scrub).
+        let pointer_down = canvas.hovered() && ui.input().down;
+        if (canvas.clicked() || pointer_down)
             && let Some((px, _py)) = ui.pointer()
         {
             let rect = canvas.rect();
@@ -93,36 +99,22 @@ fn node_at_x(vm: &GraphViewModel, local_x: f32, width: f32) -> Option<NodeId> {
     vm.points.get(idx).map(|p| p.node)
 }
 
-fn metric_value(metric: GraphMetric, point: &crate::view_model::GraphPoint) -> f64 {
-    match metric {
-        GraphMetric::Winrate => point.winrate_black,
-        GraphMetric::Score => point.score_black,
-    }
-}
-
-fn paint_graph(
-    vm: &GraphViewModel,
-    metric: GraphMetric,
-    p: &mut cpui::Painter<'_>,
-    w: f32,
-    h: f32,
-) {
-    use cpui::{Color, Font, Rect};
+fn paint_graph(vm: &GraphViewModel, state: &GraphState, p: &mut cpui::Painter<'_>) {
     let t = p.theme();
-    let (accent, muted_fg, radius, muted, grid_color) =
-        (t.accent, t.muted_foreground, t.radius, t.muted, t.border);
-    // Card background.
-    p.rounded(Rect::new(0.0, 0.0, w, h), radius, muted);
+    let (muted_fg, muted, grid_color) = (t.muted_foreground, t.muted, t.border);
+    let (w, h) = p.size();
+    p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, muted);
     let pad = 6.0;
-    let usable_w = (w - pad * 2.0).max(1.0);
+    let usable_w = (w - pad * 2.0 - 26.0).max(1.0);
     let usable_h = (h - pad * 2.0).max(1.0);
 
-    // Metric scaling: winrate 0..1 maps top..bottom; score +-12 points.
-    let to_y = |v: f64| -> f32 {
-        let normalized = match metric {
-            GraphMetric::Winrate => v.clamp(0.0, 1.0),
-            GraphMetric::Score => 0.5 + (v / 24.0).clamp(-0.5, 0.5),
-        };
+    // Score maps +-15 points onto the full height; winrate 0..1.
+    let score_to_y = |v: f64| -> f32 {
+        let normalized = 0.5 + (v / 30.0).clamp(-0.5, 0.5);
+        pad + (1.0 - normalized as f32) * usable_h
+    };
+    let wr_to_y = |v: f64| -> f32 {
+        let normalized = v.clamp(0.0, 1.0);
         pad + (1.0 - normalized as f32) * usable_h
     };
     let x_of = |i: usize| -> f32 {
@@ -133,47 +125,51 @@ fn paint_graph(
         }
     };
 
-    // Midline + quarter grid.
-    let grid = grid_color;
+    // Midlines: 50% winrate and Jigo.
     let mid = pad + usable_h * 0.5;
-    p.line((pad, mid), (w - pad, mid), 1.0, grid);
-    for frac in [0.25, 0.75] {
+    p.line((pad, mid), (w - pad - 26.0, mid), 1.0, grid_color);
+    for frac in [0.3, 0.7] {
         let y = pad + usable_h * frac;
-        p.line((pad, y), (w - pad, y), 0.5, grid.alpha(0.5));
+        p.line((pad, y), (w - pad - 26.0, y), 0.5, grid_color.alpha(0.5));
     }
 
-    // Axis labels.
+    // Dynamic labels (B+5 / Jigo / W+5 on the score axis, 70% / 30% on the
+    // winrate axis) — matching the analysis screenshot.
     let font = Font::ui(9.0);
-    match metric {
-        GraphMetric::Winrate => {
-            p.text(font, (pad + 2.0, pad), "100%", muted_fg);
-            p.text(font, (pad + 2.0, mid - 10.0), "50%", muted_fg);
-            p.text(font, (pad + 2.0, h - pad - 10.0), "0%", muted_fg);
+    p.text(font, (pad + 2.0, pad), "70%", muted_fg);
+    p.text(font, (pad + 2.0, mid - 10.0), "50%", muted_fg);
+    p.text(font, (pad + 2.0, h - pad - 10.0), "30%", muted_fg);
+    let lx = w - pad - 24.0;
+    p.text(font, (lx, pad), "B+15", muted_fg);
+    p.text(font, (lx, mid - 10.0), "Jigo", muted_fg);
+    p.text(font, (lx, h - pad - 10.0), "W+15", muted_fg);
+
+    // Draw both curves.
+    let mut draw_curve = |get: &dyn Fn(&crate::view_model::GraphPoint) -> f64,
+                          to_y: &dyn Fn(f64) -> f32,
+                          color: Color| {
+        let mut last: Option<(f32, f32)> = None;
+        for (i, point) in vm.points.iter().enumerate() {
+            let v = get(point);
+            if !v.is_finite() {
+                last = None;
+                continue;
+            }
+            let (x, y) = (x_of(i), to_y(v));
+            if let Some((lx, ly)) = last {
+                p.line((lx, ly), (x, y), 2.0, color);
+            }
+            last = Some((x, y));
         }
-        GraphMetric::Score => {
-            p.text(font, (pad + 2.0, pad), "+12", muted_fg);
-            p.text(font, (pad + 2.0, mid - 10.0), "0", muted_fg);
-            p.text(font, (pad + 2.0, h - pad - 10.0), "-12", muted_fg);
-        }
+    };
+    if state.show_score {
+        draw_curve(&|pt| pt.score_black, &score_to_y, SCORE_BLUE);
+    }
+    if state.show_winrate {
+        draw_curve(&|pt| pt.winrate_black, &wr_to_y, WINRATE_GREEN);
     }
 
-    // Curve segments (broken where analysis is missing).
-    let line_color = accent;
-    let mut last: Option<(f32, f32, f64)> = None;
-    for (i, point) in vm.points.iter().enumerate() {
-        let v = metric_value(metric, point);
-        if !v.is_finite() {
-            last = None;
-            continue;
-        }
-        let (x, y) = (x_of(i), to_y(v));
-        if let Some((lx, ly, _)) = last {
-            p.line((lx, ly), (x, y), 2.0, line_color);
-        }
-        last = Some((x, y, v));
-    }
-
-    // Current move cursor + dot.
+    // Current move: vertical cursor + dots on both curves.
     if let Some((idx, point)) = vm
         .points
         .iter()
@@ -182,10 +178,11 @@ fn paint_graph(
     {
         let x = x_of(idx);
         p.line((x, pad), (x, h - pad), 1.0, Color::hex(0xE8590C).alpha(0.9));
-        let v = metric_value(metric, point);
-        if v.is_finite() {
-            let y = to_y(v);
-            p.circle((x, y), 4.5, 2.2, accent);
+        if state.show_score && point.score_black.is_finite() {
+            p.circle((x, score_to_y(point.score_black)), 3.6, 2.0, SCORE_BLUE);
+        }
+        if state.show_winrate && point.winrate_black.is_finite() {
+            p.circle((x, wr_to_y(point.winrate_black)), 3.6, 2.0, WINRATE_GREEN);
         }
     }
 }

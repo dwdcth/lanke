@@ -1,7 +1,12 @@
 //! The three settings dialogs: Engine (local / remote / custom with path
-//! browsing + status badges + one-shot autofill guards), AI (rendered
-//! dynamically from `AiRegistry::list_metadata()` ParamSpecs with a live rank
-//! estimate) and Teacher (evaluation thresholds & display options).
+//! browsing + status badges + auto-detection), AI (rendered dynamically from
+//! `AiRegistry::list_metadata()` ParamSpecs with a live rank estimate) and
+//! Teacher (evaluation thresholds, undo prompts, per-tier dot/feedback
+//! checkboxes).
+//!
+//! Layout contract (P0-4): outer columns `.w_fill()` (dialog panel = 512px),
+//! rows with fill-width inputs `.w_fill().items_center()`, footers
+//! `.w_fill().gap(8).justify_end()`.
 
 use std::collections::BTreeMap;
 
@@ -95,6 +100,49 @@ pub struct SettingsDrafts {
     pub teacher: TeacherDraft,
 }
 
+/// Auto-detect a local KataGo binary: the engine crate's standard lookup
+/// plus a `~/.katrain` scan. Returns `None` when nothing was found (P1-11).
+fn detect_katago() -> Option<String> {
+    if let Ok(path) = kata_engine::local::find_katago("") {
+        return Some(path.display().to_string());
+    }
+    let home = std::path::PathBuf::from(
+        std::env::var_os("HOME").unwrap_or_default(),
+    )
+    .join(".katrain");
+    for name in ["katago", "katago.exe"] {
+        let candidate = home.join(name);
+        if candidate.is_file() {
+            return Some(candidate.display().to_string());
+        }
+    }
+    None
+}
+
+/// Scan `~/.katrain` (then the bundled reference tree when present) for a
+/// model / config file matching `suffix`.
+fn detect_katrain_file(suffixes: &[&str]) -> Option<String> {
+    let roots = [
+        std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".katrain"),
+    ];
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        for name in names {
+            if suffixes.iter().any(|s| name.ends_with(s)) {
+                return Some(root.join(name).display().to_string());
+            }
+        }
+    }
+    None
+}
+
 impl SettingsDrafts {
     pub fn sync_engine(&mut self, ctrl: &AppController) {
         let engine = &ctrl.config.engine;
@@ -104,22 +152,54 @@ impl SettingsDrafts {
             kata_core::EngineBackend::Remote => 1,
             kata_core::EngineBackend::Custom => 2,
         };
-        // One-shot autofill: only fill fields that were never filled before.
+        // One-shot auto-detection: only fill fields that are still empty, and
+        // only mark `*_autofilled` when something non-empty was found, so a
+        // cancelled draft never resets a working config (P1-11).
         if draft.katago.is_empty() && !draft.katago_autofilled {
-            draft.katago = engine.katago.clone();
-            draft.katago_autofilled = true;
+            let found = if engine.katago.is_empty() {
+                detect_katago()
+            } else {
+                Some(engine.katago.clone())
+            };
+            if let Some(found) = found.filter(|f| !f.trim().is_empty()) {
+                draft.katago = found;
+                draft.katago_autofilled = true;
+            }
+        }
+        if draft.model.is_empty()
+            && !draft.model_autofilled
+            && engine.model.is_empty()
+            && let Some(found) = detect_katrain_file(&["bin.gz", "txt.gz"])
+        {
+            draft.model = found;
+            draft.model_autofilled = true;
         }
         if draft.model.is_empty() && !draft.model_autofilled {
             draft.model = engine.model.clone();
-            draft.model_autofilled = true;
+            draft.model_autofilled = !engine.model.is_empty();
+        }
+        if draft.human_model.is_empty()
+            && !draft.human_autofilled
+            && engine.humanlike_model.is_empty()
+            && let Some(found) = detect_katrain_file(&["humanlike.bin.gz", "human_SL.bin"])
+        {
+            draft.human_model = found;
+            draft.human_autofilled = true;
         }
         if draft.human_model.is_empty() && !draft.human_autofilled {
             draft.human_model = engine.humanlike_model.clone();
-            draft.human_autofilled = true;
+            draft.human_autofilled = !engine.humanlike_model.is_empty();
+        }
+        if draft.config_path.is_empty()
+            && !draft.config_autofilled
+            && let Some(found) = detect_katrain_file(&["analysis.cfg"])
+        {
+            draft.config_path = found;
+            draft.config_autofilled = true;
         }
         if draft.config_path.is_empty() && !draft.config_autofilled {
             draft.config_path = engine.config.clone();
-            draft.config_autofilled = true;
+            draft.config_autofilled = !engine.config.is_empty();
         }
         draft.remote_url = engine.remote_url.clone();
         draft.altcommand = engine.altcommand.clone();
@@ -137,14 +217,21 @@ impl SettingsDrafts {
                 .map(|m| m.key.to_string())
                 .unwrap_or_default();
         }
-        // Seed defaults for every param of every strategy once.
         for meta in &metadata {
             for param in &meta.params {
                 let key = format!("{}/{}", meta.key, param.key);
+                // Load the user's saved override first (P0-4), else default.
+                let saved = ctrl
+                    .config
+                    .ai
+                    .strategies
+                    .get(meta.key)
+                    .and_then(|v| v.get(param.key))
+                    .cloned();
                 self.ai
                     .values
                     .entry(key)
-                    .or_insert_with(|| param.default.clone());
+                    .or_insert_with(|| saved.unwrap_or_else(|| param.default.clone()));
             }
         }
     }
@@ -212,7 +299,7 @@ fn path_status(path: &str) -> (&'static str, bool) {
 fn path_row(ui: &mut Ui<'_>, label: &str, value: &mut String, fd_key: &str) {
     let t = ui.theme();
     let (status, ok) = path_status(value);
-    ui.row().gap(8).children(|ui| {
+    ui.row().gap(8).w_fill().items_center().children(|ui| {
         ui.text(label).text_sm().w(88.0);
         let mut buffer = value.clone();
         ui.text_input(&mut buffer)
@@ -235,7 +322,9 @@ fn path_row(ui: &mut Ui<'_>, label: &str, value: &mut String, fd_key: &str) {
 fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     ui.dialog(DLG_ENGINE).title("引擎设置").children(|ui| {
         let draft = &mut state.modals.settings.engine;
-        ui.column().gap(10).w(560.0).max_h(560.0).children(|ui| {
+        // Cancelled drafts reload from config on re-open.
+        let mut cancelled = false;
+        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
             let mut backend = draft.backend;
             let changed = ui.segmented(&mut backend).children(|group| {
                 group.item(0, "本地 KataGo");
@@ -248,7 +337,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
             match draft.backend {
                 1 => {
                     let mut url = draft.remote_url.clone();
-                    ui.row().gap(8).children(|ui| {
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
                         ui.text("地址").text_sm().w(88.0);
                         ui.text_input(&mut url)
                             .w_fill()
@@ -259,7 +348,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
                 2 => {
                     let mut cmd = draft.altcommand.clone();
-                    ui.row().gap(8).children(|ui| {
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
                         ui.text("命令").text_sm().w(88.0);
                         ui.text_input(&mut cmd).w_fill().mono();
                     });
@@ -273,34 +362,35 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
             }
             ui.separator();
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("visits").text_sm().w(88.0);
                 let mut visits = draft.visits as i64;
-                ui.number_input(&mut visits, 1..=1_000_000).w(140);
+                ui.number_input(&mut visits, 1..=1_000_000).w_fill();
                 draft.visits = visits.clamp(1, 1_000_000) as u32;
             });
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("fast visits").text_sm().w(88.0);
                 let mut fast = draft.fast_visits as i64;
-                ui.number_input(&mut fast, 1..=100_000).w(140);
+                ui.number_input(&mut fast, 1..=100_000).w_fill();
                 draft.fast_visits = fast.clamp(1, 100_000) as u32;
             });
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("最大用时(秒)").text_sm().w(88.0);
                 let mut max_time = draft.max_time as f32;
                 ui.number_input(&mut max_time, 1.0..=600.0)
                     .decimals(1)
-                    .w(140);
+                    .w_fill();
                 draft.max_time = max_time as f64;
             });
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("wideRootNoise").text_sm().w(88.0);
                 let mut noise = draft.wide_root_noise as f32;
-                ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w(140);
+                ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
                 draft.wide_root_noise = noise as f64;
             });
-            ui.row().gap(8).justify_end().children(|ui| {
+            ui.row().gap(8).w_fill().justify_end().children(|ui| {
                 if ui.button("取消").clicked() {
+                    cancelled = true;
                     ui.close_dialog(DLG_ENGINE);
                 }
                 if ui.button("保存并重启").primary().clicked() {
@@ -328,6 +418,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
             });
         });
+        // Reset a cancelled draft so re-opening reloads from config +
+        // auto-detection instead of showing the abandoned edits (P1-11).
+        if cancelled {
+            state.modals.settings.engine = EngineDraft::default();
+        }
     });
 }
 
@@ -338,16 +433,18 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
         let draft = &mut state.modals.settings.ai;
         if metadata.is_empty() {
             ui.text("（当前构建未注册任何 AI 策略）").text_sm().muted();
-            if ui.button("关闭").primary().clicked() {
-                ui.close_dialog(DLG_AI);
-            }
+            ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                if ui.button("关闭").primary().clicked() {
+                    ui.close_dialog(DLG_AI);
+                }
+            });
             return;
         }
         let options: Vec<(String, String)> = metadata
             .iter()
             .map(|m| (m.key.to_string(), m.key.to_string()))
             .collect();
-        ui.column().gap(10).w(520.0).max_h(560.0).children(|ui| {
+        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
             let mut selected = draft.selected.clone();
             ui.select(&mut selected, &options).w_fill();
             draft.selected = selected;
@@ -370,7 +467,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     });
                 });
             }
-            ui.row().gap(8).justify_end().children(|ui| {
+            ui.row().gap(8).w_fill().justify_end().children(|ui| {
                 if ui.button("关闭").clicked() {
                     ui.close_dialog(DLG_AI);
                 }
@@ -389,6 +486,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                             .strategies
                             .insert(meta.key.to_string(), serde_json::Value::Object(map));
                     }
+                    ctrl.persist_config();
                     ui.close_dialog(DLG_AI);
                 }
             });
@@ -398,13 +496,23 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
 
 fn ai_settings_of(ctrl: &AppController, draft: &AiDraft) -> serde_json::Value {
     let mut map = serde_json::Map::new();
+    let prefix = format!("{}/", draft.selected);
     for (key, value) in &draft.values {
-        if let Some(param) = key.strip_prefix(&format!("{}/", draft.selected)) {
+        if let Some(param) = key.strip_prefix(&prefix) {
             map.insert(param.to_string(), value.clone());
         }
     }
     let _ = ctrl;
     serde_json::Value::Object(map)
+}
+
+/// JSON equality that treats `2` and `2.0` as equal (P0-4: the Choice
+/// dropdown must not reset int-valued params like `pda` / `kyu_rank`).
+fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        _ => a == b,
+    }
 }
 
 fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &ParamSpec) {
@@ -432,7 +540,7 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 .and_then(|v| v.as_f64())
                 .unwrap_or(param.default.as_f64().unwrap_or(*min))
                 as f32;
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text(format!("{label} ({min:.1}-{max:.1})"))
                     .text_sm()
                     .w(180.0);
@@ -447,13 +555,14 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
             let mut value = draft
                 .values
                 .get(&key)
-                .and_then(|v| v.as_i64())
-                .unwrap_or(param.default.as_i64().unwrap_or(*min));
-            ui.row().gap(8).children(|ui| {
+                .and_then(|v| v.as_f64())
+                .unwrap_or_else(|| param.default.as_f64().unwrap_or(*min as f64))
+                as i64;
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text(label).text_sm().w(180.0);
                 ui.number_input(&mut value, (*min)..=(*max))
                     .step(*step)
-                    .w(160);
+                    .w_fill();
             });
             draft.values.insert(key, serde_json::json!(value));
         }
@@ -465,9 +574,10 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 .unwrap_or_else(|| param.default.clone());
             let option_values: Vec<serde_json::Value> =
                 options.iter().map(|(v, _)| v.clone()).collect();
+            // Numeric-normalized comparison so ints/floats never reset.
             let index = option_values
                 .iter()
-                .position(|v| *v == current)
+                .position(|v| json_eq(v, &current))
                 .unwrap_or(0);
             let mut selection = index;
             let pairs: Vec<(usize, String)> = options
@@ -475,9 +585,9 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 .enumerate()
                 .map(|(i, (_, label))| (i, label.clone()))
                 .collect();
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text(label).text_sm().w(180.0);
-                ui.select(&mut selection, &pairs).w(220);
+                ui.select(&mut selection, &pairs).w_fill();
             });
             if let Some(v) = option_values.get(selection) {
                 draft.values.insert(key, v.clone());
@@ -489,33 +599,53 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
 fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     ui.dialog(DLG_TEACHER).title("教学设置").children(|ui| {
         let draft = &mut state.modals.settings.teacher;
-        ui.column().gap(10).w(520.0).max_h(560.0).children(|ui| {
-            ui.text("评价阈值（损失点数分档）")
+        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
+            ui.text("评价阈值（损失点数分档，含撤销次数与显示开关）")
                 .text_sm()
                 .font_semibold();
-            for (i, threshold) in draft.thresholds.iter_mut().enumerate() {
-                ui.row().gap(8).children(|ui| {
-                    ui.text(format!("档位 {}", i + 1)).text_sm().w(60.0);
-                    let mut value = *threshold as f32;
-                    ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
-                    *threshold = value as f64;
-                    let mut prompts = *draft.undo_prompts.get(i).unwrap_or(&0.0);
-                    ui.number_input(&mut prompts, 0.0..=3.0).decimals(1).w(80);
-                    if i < draft.undo_prompts.len() {
-                        draft.undo_prompts[i] = prompts;
-                    }
+            // Per-tier rows keyed by index so CPUI keeps the sub-widgets'
+            // state across dialog re-opens (P0-4).
+            let len = draft.thresholds.len();
+            for i in 0..len {
+                ui.key(i, |ui| {
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(format!("档位 {}", i + 1)).text_sm().w(60.0);
+                        let mut value = draft.thresholds[i] as f32;
+                        ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
+                        draft.thresholds[i] = value as f64;
+                        let mut prompts =
+                            draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
+                        ui.number_input(&mut prompts, 0.0..=3.0)
+                            .decimals(1)
+                            .w(80);
+                        if i < draft.undo_prompts.len() {
+                            draft.undo_prompts[i] = prompts as f64;
+                        }
+                    });
+                    ui.row().gap(12).w_fill().items_center().children(|ui| {
+                        let mut dots = draft.show_dots.get(i).copied().unwrap_or(true);
+                        ui.checkbox(&mut dots, "显示评价点");
+                        if i < draft.show_dots.len() {
+                            draft.show_dots[i] = dots;
+                        }
+                        let mut feedback = draft.save_feedback.get(i).copied().unwrap_or(true);
+                        ui.checkbox(&mut feedback, "保存评语");
+                        if i < draft.save_feedback.len() {
+                            draft.save_feedback[i] = feedback;
+                        }
+                    });
                 });
             }
             ui.separator();
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("显示最近 N 手评价").text_sm().w(150.0);
                 let mut last = draft.eval_show_last as i64;
-                ui.number_input(&mut last, 1..=100).w(100);
+                ui.number_input(&mut last, 1..=100).w_fill();
                 draft.eval_show_last = last.clamp(1, 100) as usize;
-                let mut show_ai = draft.eval_show_ai;
-                ui.switch(&mut show_ai, "评价 AI 着法");
-                draft.eval_show_ai = show_ai;
             });
+            let mut show_ai = draft.eval_show_ai;
+            ui.switch(&mut show_ai, "评价 AI 着法");
+            draft.eval_show_ai = show_ai;
             let displays = [
                 (0usize, "目数"),
                 (1, "目数差"),
@@ -524,19 +654,19 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 (4, "visits"),
                 (5, "无"),
             ];
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("着法主显示").text_sm().w(110.0);
                 let mut primary = draft.top_moves_show;
-                ui.select(&mut primary, &displays).w(140);
+                ui.select(&mut primary, &displays).w_fill();
                 draft.top_moves_show = primary;
             });
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text("着法副显示").text_sm().w(110.0);
                 let mut secondary = draft.top_moves_show_secondary;
-                ui.select(&mut secondary, &displays).w(140);
+                ui.select(&mut secondary, &displays).w_fill();
                 draft.top_moves_show_secondary = secondary;
             });
-            ui.row().gap(8).children(|ui| {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
                 let mut save_analysis = draft.save_analysis;
                 ui.checkbox(&mut save_analysis, "保存分析数据");
                 draft.save_analysis = save_analysis;
@@ -544,7 +674,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 ui.checkbox(&mut save_marks, "保存标记");
                 draft.save_marks = save_marks;
             });
-            ui.row().gap(8).justify_end().children(|ui| {
+            ui.row().gap(8).w_fill().justify_end().children(|ui| {
                 if ui.button("取消").clicked() {
                     ui.close_dialog(DLG_TEACHER);
                 }
@@ -553,6 +683,8 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     let trainer = &mut ctrl.config.trainer;
                     trainer.eval_thresholds = draft.thresholds.clone();
                     trainer.num_undo_prompts = draft.undo_prompts.clone();
+                    trainer.show_dots = draft.show_dots.clone();
+                    trainer.save_feedback = draft.save_feedback.clone();
                     trainer.eval_on_show_last = draft.eval_show_last;
                     trainer.eval_show_ai = draft.eval_show_ai;
                     trainer.save_analysis = draft.save_analysis;
@@ -560,6 +692,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     trainer.top_moves_show = index_top_move(draft.top_moves_show);
                     trainer.top_moves_show_secondary =
                         index_top_move(draft.top_moves_show_secondary);
+                    ctrl.persist_config();
                     ctrl.bump_board();
                     ui.close_dialog(DLG_TEACHER);
                 }

@@ -136,11 +136,12 @@ pub fn stone_ink(color: StoneColor) -> Color {
     }
 }
 
-/// Last-move marker ring color.
+/// Last-move marker ring color (badukpan.py:307): the inner disc uses the
+/// opponent's color, so the ring contrasts with the stone under it.
 pub fn last_move_ring(color: StoneColor) -> Color {
     match color {
-        StoneColor::Black => Color::hex(0xE8590C),
-        StoneColor::White => Color::hex(0xE8590C),
+        StoneColor::Black => Color::hex(0xF2F2F2),
+        StoneColor::White => Color::hex(0x1A1A1E),
     }
 }
 
@@ -156,6 +157,30 @@ pub fn ownership_color(value: f32) -> Color {
 /// Policy heatmap circle color (cyan for the mover, purple otherwise).
 pub fn policy_color(_coord: Coord) -> Color {
     Color::hex(0x00D5D5).alpha(0.45)
+}
+
+/// Board-colored backing disc used under candidate bubbles (upstream
+/// `Theme.APPROX_BOARD_COLOR` hides the grid lines beneath the bubble).
+pub fn approx_board_color(theme: BoardTheme) -> Color {
+    let base = theme.board_base();
+    let accent = theme.board_accent();
+    Color {
+        r: (base.r + accent.r) * 0.5,
+        g: (base.g + accent.g) * 0.5,
+        b: (base.b + accent.b) * 0.5,
+        a: 1.0,
+    }
+}
+
+/// Readable ink on top of an eval-colored bubble: dark text on the bright
+/// tiers (yellow/lime/green), light text on the dark purple/red tiers.
+pub fn bubble_ink(color: Color) -> Color {
+    let lum = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
+    if lum > 0.42 {
+        Color::hex(0x141414)
+    } else {
+        Color::hex(0xF5F5F5)
+    }
 }
 
 pub fn build_theme(dark: bool, seed_rgb: u32) -> Theme {

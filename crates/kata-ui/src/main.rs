@@ -12,6 +12,10 @@ fn main() -> Result<(), cpui::Error> {
         })
         .map(PathBuf::from);
     let config = kata_ui::load_start_config();
-    let app = KataApp::new(config, start_sgf);
+    let mut app = KataApp::new(config, start_sgf);
+    // Persist preferences changes + on close to the real config file (tests
+    // keep the controller's config path unset for temp-dir isolation).
+    app.controller
+        .set_config_path(kata_core::Config::default_config_path());
     cpui::run(app.main_window_options(), app)
 }

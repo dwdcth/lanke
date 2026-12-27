@@ -19,7 +19,7 @@ use kata_engine::{
 };
 use rand::RngCore;
 
-use crate::actions::{ExtraAnalysisKind, NewGameParams, OverlayKind, UserAction};
+use crate::actions::{NewGameParams, UserAction};
 use crate::controller::AppController;
 
 // ---------------------------------------------------------------------
@@ -27,31 +27,32 @@ use crate::controller::AppController;
 // ---------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct RecordedRequest {
-    seq: u64,
-    node: NodeId,
-    visits: Option<u32>,
-    priority: i32,
-    find_alternatives: bool,
-    region_of_interest: Option<RegionOfInterest>,
-    ai_request_id: Option<u64>,
+pub(super) struct RecordedRequest {
+    pub(super) seq: u64,
+    pub(super) node: NodeId,
+    pub(super) visits: Option<u32>,
+    pub(super) priority: i32,
+    pub(super) find_alternatives: bool,
+    pub(super) region_of_interest: Option<RegionOfInterest>,
+    pub(super) ai_request_id: Option<u64>,
 }
 
-type RequestHandler = Arc<dyn Fn(&RecordedRequest) -> Option<EngineEvent> + Send + Sync>;
+pub(super) type RequestHandler = Arc<dyn Fn(&RecordedRequest) -> Option<EngineEvent> + Send + Sync>;
 
 /// Deterministic engine double: records every request and synchronously emits
 /// whatever the installed handler produces for it.
-struct TestEngine {
+pub(super) struct TestEngine {
     requests: Mutex<Vec<RecordedRequest>>,
     handler: Mutex<RequestHandler>,
     sink: EngineEventSink,
     generation: AtomicU64,
     terminated: AtomicU64,
-    stopped_ponder: AtomicU64,
+    pub(super) stopped_ponder: AtomicU64,
+    pub(super) terminated_all: AtomicU64,
 }
 
 impl TestEngine {
-    fn new(sink: EngineEventSink, handler: RequestHandler) -> Arc<Self> {
+    pub(super) fn new(sink: EngineEventSink, handler: RequestHandler) -> Arc<Self> {
         Arc::new(Self {
             requests: Mutex::new(Vec::new()),
             handler: Mutex::new(handler),
@@ -59,10 +60,11 @@ impl TestEngine {
             generation: AtomicU64::new(0),
             terminated: AtomicU64::new(0),
             stopped_ponder: AtomicU64::new(0),
+            terminated_all: AtomicU64::new(0),
         })
     }
 
-    fn requests(&self) -> Vec<RecordedRequest> {
+    pub(super) fn requests(&self) -> Vec<RecordedRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -106,6 +108,10 @@ impl AnalysisEngine for TestEngine {
         self.stopped_ponder.fetch_add(1, Ordering::SeqCst);
     }
 
+    fn terminate_all(&self) {
+        self.terminated_all.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn on_new_game(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -143,14 +149,14 @@ impl AnalysisEngine for TestEngine {
 
 /// Behavior of the test AI strategy, swappable between calls.
 #[derive(Clone, Debug)]
-enum StrategyBehavior {
+pub(super) enum StrategyBehavior {
     /// Fixed move returned without any engine query.
     Ready(u8, u8),
     /// Answer with a query; the move is selected from the analysis.
     SelectFromAnalysis,
 }
 
-struct TestStrategy {
+pub(super) struct TestStrategy {
     behavior: Mutex<StrategyBehavior>,
 }
 
@@ -223,12 +229,12 @@ impl AiStrategy for TestStrategy {
 /// Event collector: the engine sink records events; tests pump them into the
 /// controller (possibly generating follow-up events, hence the loop).
 #[derive(Clone)]
-struct EventPump {
+pub(super) struct EventPump {
     queue: Arc<Mutex<VecDeque<EngineEvent>>>,
 }
 
 impl EventPump {
-    fn new() -> (Self, EngineEventSink) {
+    pub(super) fn new() -> (Self, EngineEventSink) {
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let sink_queue = queue.clone();
         let sink: EngineEventSink =
@@ -236,11 +242,11 @@ impl EventPump {
         (Self { queue }, sink)
     }
 
-    fn push(&self, ev: EngineEvent) {
+    pub(super) fn push(&self, ev: EngineEvent) {
         self.queue.lock().unwrap().push_back(ev);
     }
 
-    fn drain_into(&self, ctrl: &mut AppController, max_rounds: usize) {
+    pub(super) fn drain_into(&self, ctrl: &mut AppController, max_rounds: usize) {
         for _ in 0..max_rounds {
             let batch: Vec<EngineEvent> = self.queue.lock().unwrap().drain(..).collect();
             if batch.is_empty() {
@@ -254,7 +260,7 @@ impl EventPump {
 }
 
 /// Standard fake analysis response for a node.
-fn fake_response(
+pub(super) fn fake_response(
     id: &str,
     root_score: f64,
     root_winrate: f64,
@@ -287,7 +293,7 @@ fn fake_response(
     }
 }
 
-fn analysis_event(
+pub(super) fn analysis_event(
     node: NodeId,
     response: AnalysisResponse,
     ai_request_id: Option<u64>,
@@ -305,7 +311,7 @@ fn analysis_event(
     }
 }
 
-fn test_config() -> Config {
+pub(super) fn test_config() -> Config {
     let mut config = Config::default();
     config.game.size = "9".to_string();
     config
@@ -313,7 +319,7 @@ fn test_config() -> Config {
 
 /// Controller wired with the test engine whose handler produces a small fixed
 /// analysis for every request (top move E5 for whoever is to play).
-fn controller_with_engine(
+pub(super) fn controller_with_engine(
     behavior: StrategyBehavior,
 ) -> (AppController, Arc<TestEngine>, EventPump) {
     let (pump, sink) = EventPump::new();
@@ -409,22 +415,6 @@ fn ready_strategy_plays_without_query() {
 }
 
 #[test]
-fn undo_redo_navigation() {
-    let (mut ctrl, _engine, pump) = controller_with_engine(StrategyBehavior::SelectFromAnalysis);
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(2, 2)));
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(5, 5)));
-    pump.drain_into(&mut ctrl, 10);
-    let deep = ctrl.game.current;
-    assert_eq!(deep, NodeId(2));
-    ctrl.dispatch(UserAction::Undo(1));
-    assert_eq!(ctrl.game.current, NodeId(1), "undo goes to parent");
-    ctrl.dispatch(UserAction::Redo(1));
-    assert_eq!(ctrl.game.current, NodeId(2), "redo returns to the child");
-    ctrl.dispatch(UserAction::JumpToNode(NodeId(0)));
-    assert_eq!(ctrl.game.current, NodeId(0), "jump to root");
-}
-
-#[test]
 fn teaching_auto_undo_on_big_blunder() {
     // The engine's own replies ARE the analysis: root even, node 1 a 20-point
     // blunder (manual event injection would race with the auto replies).
@@ -465,111 +455,6 @@ fn teaching_auto_undo_on_big_blunder() {
         NodeId(0),
         "teaching mode rewinds the blunder"
     );
-}
-
-#[test]
-fn overlays_toggle_per_mode() {
-    let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
-    ctrl.mode = AppMode::Play;
-    ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
-    assert!(ctrl.config.ui_state.play_overlays.eval);
-    assert!(
-        ctrl.config.ui_state.analyze_overlays.eval,
-        "analyze stays untouched"
-    );
-    ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
-    assert!(!ctrl.config.ui_state.play_overlays.eval);
-    ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::MoveNumbers));
-    assert!(ctrl.show_move_numbers);
-    ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Coordinates));
-    assert!(!ctrl.show_coords);
-}
-
-#[test]
-fn roi_selection_flows_into_queries() {
-    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
-    let roi = RegionOfInterest {
-        x_min: 2,
-        x_max: 5,
-        y_min: 2,
-        y_max: 5,
-    };
-    ctrl.dispatch(UserAction::SelectRoi(Some(roi)));
-    assert_eq!(ctrl.game.region_of_interest, Some(roi));
-    assert!(!ctrl.selecting_roi);
-    let before = engine.requests().len();
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 3)));
-    let requests = engine.requests();
-    assert!(requests.len() > before);
-    assert_eq!(requests.last().unwrap().region_of_interest, Some(roi));
-    // Clearing works too.
-    ctrl.dispatch(UserAction::SelectRoi(None));
-    assert_eq!(ctrl.game.region_of_interest, None);
-}
-
-#[test]
-fn extra_analysis_kinds_map_to_queries() {
-    let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(4, 4)));
-    pump.drain_into(&mut ctrl, 10);
-    let base = engine.requests().len();
-
-    ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
-    let last = engine.requests().last().unwrap().clone();
-    assert_eq!(last.priority, kata_core::PRIORITY_EXTRA_ANALYSIS);
-    // At least max_visits on top of whatever was requested before.
-    assert!(last.visits.unwrap_or(0) >= 500);
-
-    ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
-    let last = engine.requests().last().unwrap().clone();
-    assert!(last.find_alternatives);
-    assert_eq!(last.priority, kata_core::PRIORITY_ALTERNATIVES);
-
-    ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Stop));
-    ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));
-    assert!(engine.requests().len() >= base + 3);
-}
-
-#[test]
-fn reanalyze_game_covers_all_nodes() {
-    let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(2, 2)));
-    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(6, 6)));
-    pump.drain_into(&mut ctrl, 10);
-    let base = engine.requests().len();
-    ctrl.dispatch(UserAction::ReAnalyzeGame {
-        visits: 800,
-        mistakes_only: false,
-        move_range: None,
-    });
-    let requests = engine.requests();
-    let reanalyzed: Vec<NodeId> = requests[base..].iter().map(|r| r.node).collect();
-    assert!(reanalyzed.contains(&NodeId(0)));
-    assert!(reanalyzed.contains(&NodeId(1)));
-    assert!(reanalyzed.contains(&NodeId(2)));
-    assert!(requests[base..].iter().all(|r| r.visits == Some(800)));
-}
-
-#[test]
-fn reanalyze_range_filters_by_depth() {
-    let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
-    for &(x, y) in &[(2u8, 2u8), (6, 6), (3, 3)] {
-        ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(x, y)));
-    }
-    pump.drain_into(&mut ctrl, 10);
-    let base = engine.requests().len();
-    ctrl.dispatch(UserAction::ReAnalyzeGame {
-        visits: 100,
-        mistakes_only: false,
-        move_range: Some((0, 1)),
-    });
-    let reanalyzed: Vec<NodeId> = engine.requests()[base..].iter().map(|r| r.node).collect();
-    assert!(reanalyzed.contains(&NodeId(0)) && reanalyzed.contains(&NodeId(1)));
-    assert!(
-        !reanalyzed.contains(&NodeId(2)),
-        "move 2 is outside range 0-1"
-    );
-    assert!(!reanalyzed.contains(&NodeId(3)));
 }
 
 #[test]
@@ -633,6 +518,7 @@ fn pv_animation_state_machine() {
 #[test]
 fn timers_count_down_and_flag() {
     let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.mode = AppMode::Play; // clocks only run in Play mode (P1-11)
     ctrl.config.timer.main_time = 0; // straight to byo-yomi
     ctrl.config.timer.byo_length = 30;
     ctrl.config.timer.byo_periods = 2;
@@ -641,11 +527,16 @@ fn timers_count_down_and_flag() {
         byo_periods_left: 2,
         byo_left: 1.0,
     };
-    // Black to move on an empty board.
+    // Black (human) to move on an empty board.
     let sound = ctrl.tick_timers(2.0);
     assert_eq!(sound, crate::controller::ClockSound::Flagged);
     assert_eq!(ctrl.clocks[0].byo_periods_left, 1);
     assert!((ctrl.clocks[0].byo_left - 30.0).abs() < 1e-9);
+    // Analyze mode never ticks the clock.
+    ctrl.mode = AppMode::Analyze;
+    ctrl.clocks[0].byo_left = 1.0;
+    assert_eq!(ctrl.tick_timers(2.0), crate::controller::ClockSound::None);
+    assert!((ctrl.clocks[0].byo_left - 1.0).abs() < 1e-9);
 }
 
 #[test]

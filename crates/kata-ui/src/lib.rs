@@ -4,6 +4,7 @@ pub mod board_geometry;
 pub mod bus;
 pub mod controller;
 pub mod cpui_compat;
+pub mod i18n;
 pub mod shortcuts;
 pub mod sound;
 pub mod theme;
@@ -17,7 +18,12 @@ pub use app::KataApp;
 pub use controller::AppController;
 
 /// Startup config: the user's `~/.katrain/config.json` when present, else
-/// defaults. (Never called from tests — they build `Config::default()`.)
+/// defaults, then migrated once so stale layouts never clobber saved
+/// preferences (P0-9). (Never called from tests — they build
+/// `Config::default()`.)
 pub fn load_start_config() -> kata_core::Config {
-    kata_core::Config::load_from(&kata_core::Config::default_config_path()).unwrap_or_default()
+    let mut config =
+        kata_core::Config::load_from(&kata_core::Config::default_config_path()).unwrap_or_default();
+    config.migrate();
+    config
 }

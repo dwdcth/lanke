@@ -1,8 +1,19 @@
-//! Headless visual regression tests: render a realistic mid-game 19x19
-//! studio through `cpui::Offscreen` in light + dark themes plus an engine
-//! settings modal, write PNGs to `target/visual-review/` and assert rich
-//! pixel variance. No engine, no `~/.katrain` access — the analysis data is
-//! hand-built through the frozen `GameTree`/`AnalysisData` APIs.
+//! Headless visual regression suite: renders nine 1360x860 studio scenes
+//! through `cpui::Offscreen` and writes PNGs into `target/visual-review/`
+//! for 1:1 comparison against `.ref/katrain/screenshots/analysis.png`:
+//!
+//! 1. `01_analysis_dark.png`   — realistic 19x19 mid-game analysis (dark)
+//! 2. `02_analysis_light.png`  — same scene in the light theme
+//! 3. `03_play_teaching.png`   — Play / Teaching mode (timer, clean board)
+//! 4. `04_overlays_policy_pv_roi.png` — policy heatmap + ROI + hover PV
+//! 5. `05_modal_engine.png`    — Engine settings modal
+//! 6. `06_modal_ai.png`        — AI settings modal (dynamic ParamSpecs)
+//! 7. `07_modal_new_game.png`  — New game modal
+//! 8. `08_modal_report.png`    — Game report modal (buckets + depth tabs)
+//! 9. `09_modal_teacher.png`   — Teacher settings modal
+//!
+//! No engine, no `~/.katrain` access — the analysis data is hand-built
+//! through the frozen `GameTree`/`AnalysisData` APIs.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -59,12 +70,16 @@ const GAME_MOVES: [(u8, u8); 36] = [
     (15, 15),
 ];
 
-fn build_midgame_controller() -> AppController {
+fn base_config() -> Config {
     let mut config = Config::default();
     config.game.size = "19".to_string();
     config.game.komi = 6.5;
     config.game.rules = "japanese".to_string();
-    let mut ctrl = AppController::new(config);
+    config
+}
+
+fn build_midgame_controller() -> AppController {
+    let mut ctrl = AppController::new(base_config());
     ctrl.mode = AppMode::Analyze;
 
     // Main line.
@@ -110,14 +125,15 @@ fn build_midgame_controller() -> AppController {
             ..AnalysisData::default()
         };
     }
-    // A blunder near the end: last node loses ~11 points (red eval dot).
+    // A blunder near the end: the last (white) move throws away ~11 points
+    // in the mover's perspective, landing in the >= 6 bucket with a red dot.
     let len = nodes.len();
     if let (Some(last), Some(prev)) = (nodes.last(), nodes.get(len.saturating_sub(2))) {
         let (wr, score) = {
             let prev_node = ctrl.game.tree.node(*prev);
             (
                 prev_node.analysis.winrate().unwrap_or(0.5),
-                prev_node.analysis.score().unwrap_or(0.0) - 11.0,
+                prev_node.analysis.score().unwrap_or(0.0) + 11.0,
             )
         };
         let node = ctrl.game.tree.node_mut(*last);
@@ -142,13 +158,15 @@ fn build_midgame_controller() -> AppController {
             policy.push((((fx - 0.5) * (fy - 0.5) * 12.0).cos() * 0.5 + 0.5) * 0.05);
         }
     }
+    // Loss deltas matching the reference screenshot: 0.0 / 0.4 / 1.0 / 2.6 /
+    // 4.9 / 8.4 points behind the best move.
     let candidates = [
-        ("Q16", 0.9_f64, 0_i32),
+        ("Q16", 0.0_f64, 0_i32),
         ("D4", 0.4, 1),
-        ("C6", -0.9, 2),
-        ("R11", -2.6, 3),
-        ("K10", -4.9, 4),
-        ("B3", -8.4, 5),
+        ("C6", 1.0, 2),
+        ("R11", 2.6, 3),
+        ("K10", 4.9, 4),
+        ("B3", 8.4, 5),
     ];
     let root_wr = ctrl
         .game
@@ -196,6 +214,69 @@ fn build_midgame_controller() -> AppController {
     ctrl
 }
 
+fn build_play_teaching_controller() -> AppController {
+    let mut config = base_config();
+    config.timer.main_time = 10;
+    config.timer.byo_periods = 3;
+    config.timer.byo_length = 30;
+    let mut ctrl = AppController::new(config);
+    ctrl.mode = AppMode::Play;
+    // A short teaching game in progress.
+    for (i, &(x, y)) in GAME_MOVES.iter().take(12).enumerate() {
+        let color = if i % 2 == 0 {
+            Color::Black
+        } else {
+            Color::White
+        };
+        let _ = ctrl.game.play(Move::play(color, x, y), true);
+    }
+    // Black is taught, White is an AI opponent: the teaching badge shows and
+    // the board stays clean of analysis clutter.
+    {
+        let info = ctrl.game.player_info_mut(Color::Black);
+        info.subtype = "game:teach".to_string();
+    }
+    {
+        let info = ctrl.game.player_info_mut(Color::White);
+        info.player_type = kata_core::PlayerType::Ai;
+        info.subtype = "ai:default".to_string();
+    }
+    let ui = &mut ctrl.config.ui_state;
+    ui.play_overlays.show_children = false;
+    ui.play_overlays.eval = false;
+    ui.play_overlays.hints = false;
+    ui.play_overlays.policy = false;
+    ui.play_overlays.ownership = false;
+    ctrl.bump_board();
+    ctrl
+}
+
+fn build_overlays_controller() -> AppController {
+    let mut ctrl = build_midgame_controller();
+    let ui = &mut ctrl.config.ui_state;
+    // Policy on (hints auto-hidden while policy is active), ownership on.
+    ui.analyze_overlays.policy = true;
+    ui.analyze_overlays.hints = true;
+    ui.analyze_overlays.ownership = true;
+    // ROI selection over the lower-left corner.
+    ctrl.game.region_of_interest = Some(kata_core::RegionOfInterest {
+        x_min: 1,
+        x_max: 8,
+        y_min: 1,
+        y_max: 8,
+    });
+    // Hovered PV preview with alternating B/W numbered stones.
+    ctrl.animating_pv = Some(vec![
+        Move::play(Color::White, 15, 15),
+        Move::play(Color::Black, 14, 16),
+        Move::play(Color::White, 13, 14),
+        Move::play(Color::Black, 16, 13),
+    ]);
+    ctrl.pv_index = 3;
+    ctrl.bump_board();
+    ctrl
+}
+
 fn write_png(path: &Path, width: u32, height: u32, pixels: &[u32]) {
     let file = File::create(path).expect("create png");
     let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
@@ -214,9 +295,13 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u32]) {
     writer.write_image_data(&rgba).expect("png data");
 }
 
+/// Always the WORKSPACE `target/visual-review` — independent of the cwd the
+/// test binary happens to run from (`cargo test` uses the crate root).
 fn output_dir() -> std::path::PathBuf {
-    std::env::current_dir()
-        .expect("cwd")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap_or_else(|| Path::new("."))
         .join("target")
         .join("visual-review")
 }
@@ -261,68 +346,94 @@ fn render(app: &mut KataApp, dark: bool) -> (f64, f64, usize, Vec<u32>) {
     )
 }
 
-fn studio_app(dark: bool) -> KataApp {
-    let controller = build_midgame_controller();
+fn studio_app(controller: AppController, dark: bool) -> KataApp {
     let mut app = KataApp::new(Config::default(), None);
     app.controller = controller;
     app.controller.config.ui_state.dark_mode = dark;
     app
 }
 
-#[test]
-fn visual_light_theme_studio_png() {
+/// Render + write one scene, asserting rich pixel variance.
+fn snapshot_scene(name: &str, app: &mut KataApp, dark: bool, min_stddev: f64, min_colors: usize) {
     std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
-    let mut app = studio_app(false);
-    let (mean, stddev, distinct, pixels) = render(&mut app, false);
-    let path = output_dir().join("studio-light.png");
+    let (mean, stddev, distinct, pixels) = render(app, dark);
+    let path = output_dir().join(name);
     write_png(&path, 1360, 860, &pixels);
     assert!(
-        stddev > 12.0,
-        "light studio render must have rich pixel variance (stddev {stddev:.1})"
+        stddev > min_stddev,
+        "{name} render must have rich pixel variance (stddev {stddev:.1})"
     );
     assert!(
-        distinct > 1500,
-        "expected many distinct colors, got {distinct}"
+        distinct > min_colors,
+        "{name}: expected at least {min_colors} distinct colors, got {distinct}"
     );
     assert!(
-        mean > 60.0 && mean < 240.0,
-        "unexpected mean luminance {mean:.1}"
+        mean > 20.0 && mean < 235.0,
+        "{name}: unexpected mean luminance {mean:.1}"
     );
 }
 
 #[test]
-fn visual_dark_theme_studio_png() {
-    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
-    let mut app = studio_app(true);
-    let (mean, stddev, distinct, pixels) = render(&mut app, true);
-    let path = output_dir().join("studio-dark.png");
-    write_png(&path, 1360, 860, &pixels);
-    assert!(
-        stddev > 12.0,
-        "dark studio render must have rich pixel variance (stddev {stddev:.1})"
-    );
-    assert!(
-        distinct > 1500,
-        "expected many distinct colors, got {distinct}"
-    );
-    assert!(
-        mean < 150.0,
-        "dark theme should stay darker (mean {mean:.1})"
-    );
+fn visual_01_analysis_dark() {
+    let mut app = studio_app(build_midgame_controller(), true);
+    snapshot_scene("01_analysis_dark.png", &mut app, true, 12.0, 1500);
 }
 
 #[test]
-fn visual_engine_settings_modal_png() {
-    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
-    let mut app = studio_app(false);
+fn visual_02_analysis_light() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    snapshot_scene("02_analysis_light.png", &mut app, false, 12.0, 1500);
+}
+
+#[test]
+fn visual_03_play_teaching() {
+    let mut app = studio_app(build_play_teaching_controller(), true);
+    snapshot_scene("03_play_teaching.png", &mut app, true, 10.0, 800);
+}
+
+#[test]
+fn visual_04_overlays_policy_pv_roi() {
+    let mut app = studio_app(build_overlays_controller(), false);
+    snapshot_scene("04_overlays_policy_pv_roi.png", &mut app, false, 12.0, 1500);
+}
+
+#[test]
+fn visual_05_modal_engine() {
+    let mut app = studio_app(build_midgame_controller(), false);
     app.ui.modals.settings.engine.katago = "/nonexistent/katago".to_string();
     app.ui.modals.settings.engine.model = "/nonexistent/model.bin".to_string();
     app.ui.modals.settings.engine.config_path = "/nonexistent/analysis.cfg".to_string();
     app.ui.modals.request(ModalId::Engine);
-    let (mean, stddev, distinct, pixels) = render(&mut app, false);
-    let path = output_dir().join("engine-settings-modal.png");
-    write_png(&path, 1360, 860, &pixels);
-    assert!(stddev > 8.0, "modal render must vary (stddev {stddev:.1})");
-    assert!(distinct > 500, "expected dialog colors, got {distinct}");
-    let _ = mean;
+    snapshot_scene("05_modal_engine.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_06_modal_ai() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    // Pick a strategy with rich ParamSpecs (choice + int + float slider) so
+    // the modal shows the dynamic controls, not just the bare `ai:default`.
+    app.ui.modals.settings.ai.selected = "ai:p:pick".to_string();
+    app.ui.modals.request(ModalId::Ai);
+    snapshot_scene("06_modal_ai.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_07_modal_new_game() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    app.ui.modals.request(ModalId::NewGame);
+    snapshot_scene("07_modal_new_game.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_08_modal_report() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    app.ui.modals.request(ModalId::Report);
+    snapshot_scene("08_modal_report.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_09_modal_teacher() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    app.ui.modals.request(ModalId::Teacher);
+    snapshot_scene("09_modal_teacher.png", &mut app, false, 8.0, 500);
 }

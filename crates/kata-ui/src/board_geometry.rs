@@ -219,19 +219,36 @@ impl BoardGeometry {
     }
 
     /// Edge coordinate labels of the rotated view: horizontal labels for each
-    /// column (left to right) and vertical labels for each row (top to bottom).
-    /// Labels are frame-fixed: letters on the horizontal axis skipping `I`,
-    /// numbers on the vertical axis.
+    /// column (left to right) and vertical labels for each row (top to
+    /// bottom), rotated with the board exactly like upstream
+    /// `badukpan.get_x_coordinate_text` / `get_y_coordinate_text`
+    /// (badukpan.py:567-588).
     pub fn edge_labels(&self) -> (Vec<String>, Vec<String>) {
         let view = self.view_size();
-        let horizontal = (0..view.x)
-            .map(|i| {
-                let ch = GTP_COLS.get(i as usize).copied().unwrap_or(b'?') as char;
-                ch.to_string()
-            })
-            .collect();
-        let vertical = (0..view.y).map(|i| (view.y - i).to_string()).collect();
-        (horizontal, vertical)
+        let letters = |n: u8| -> Vec<String> {
+            (0..n)
+                .map(|i| {
+                    let ch = GTP_COLS.get(i as usize).copied().unwrap_or(b'?') as char;
+                    ch.to_string()
+                })
+                .collect()
+        };
+        // Top-to-bottom row numbers: 19 at the top for rotation 0.
+        let numbers_desc = |n: u8| -> Vec<String> { (0..n).map(|i| (n - i).to_string()).collect() };
+        let numbers_asc = |n: u8| -> Vec<String> { (0..n).map(|i| (i + 1).to_string()).collect() };
+        match self.rotation % 4 {
+            0 => (letters(view.x), numbers_desc(view.y)),
+            1 => (numbers_asc(view.x), letters(view.y)),
+            2 => (
+                letters(view.x).into_iter().rev().collect(),
+                numbers_asc(view.y),
+            ),
+            _ => (numbers_desc(view.x), {
+                let mut v: Vec<String> = letters(view.y);
+                v.reverse();
+                v
+            }),
+        }
     }
 }
 
@@ -386,18 +403,57 @@ mod tests {
     }
 
     #[test]
-    fn edge_labels_are_frame_fixed() {
+    fn edge_labels_rotate_with_the_board() {
+        // Rotation 0: letters left-to-right, numbers descending top-to-bottom.
         let g = BoardGeometry::compute(
             BoardRect::new(0.0, 0.0, 400.0, 400.0),
             BoardSize::square(9),
-            90,
+            0,
             true,
         );
         let (horizontal, vertical) = g.edge_labels();
-        assert_eq!(horizontal.len(), 9);
         assert_eq!(horizontal[0], "A");
         assert_eq!(horizontal[8], "J");
         assert_eq!(vertical[0], "9");
         assert_eq!(vertical[8], "1");
+
+        // Rotation 90 (badukpan.py:572): x axis shows numbers, y axis letters.
+        let g = BoardGeometry::compute(
+            BoardRect::new(0.0, 0.0, 400.0, 400.0),
+            BoardSize::square(9),
+            1,
+            true,
+        );
+        let (horizontal, vertical) = g.edge_labels();
+        assert_eq!(horizontal[0], "1");
+        assert_eq!(horizontal[8], "9");
+        assert_eq!(vertical[0], "A");
+        assert_eq!(vertical[8], "J");
+
+        // Rotation 180 (badukpan.py:573-574): letters reversed, numbers ascend.
+        let g = BoardGeometry::compute(
+            BoardRect::new(0.0, 0.0, 400.0, 400.0),
+            BoardSize::square(9),
+            2,
+            true,
+        );
+        let (horizontal, vertical) = g.edge_labels();
+        assert_eq!(horizontal[0], "J");
+        assert_eq!(horizontal[8], "A");
+        assert_eq!(vertical[0], "1");
+        assert_eq!(vertical[8], "9");
+
+        // Rotation 270 (badukpan.py:575-576): numbers descend, letters reversed.
+        let g = BoardGeometry::compute(
+            BoardRect::new(0.0, 0.0, 400.0, 400.0),
+            BoardSize::square(9),
+            3,
+            true,
+        );
+        let (horizontal, vertical) = g.edge_labels();
+        assert_eq!(horizontal[0], "9");
+        assert_eq!(horizontal[8], "1");
+        assert_eq!(vertical[0], "J");
+        assert_eq!(vertical[8], "A");
     }
 }

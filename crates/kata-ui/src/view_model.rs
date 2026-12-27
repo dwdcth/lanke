@@ -3,8 +3,8 @@
 //! imports (colors are expressed as eval classes / kata-core `Color`s).
 
 use kata_core::{
-    BoardSize, CandidateMove, Color, Coord, Move, NodeId, RegionOfInterest, TopMoveDisplay,
-    evaluation_class, format_visits, var_to_grid,
+    BoardSize, CandidateMove, Color, Coord, GameCommentOptions, Move, NodeId,
+    RegionOfInterest, TopMoveDisplay, evaluation_class, format_visits, var_to_grid,
 };
 
 use crate::controller::AppController;
@@ -21,8 +21,8 @@ pub struct StoneView {
     pub last_move: bool,
     /// Evaluation tier of the move that placed this stone (for the dot color).
     pub eval_class: Option<usize>,
-    /// Dot size in [0.25, 1.0]: the realized penalty ratio relative to the
-    /// largest threshold (bigger blunders draw bigger dots).
+    /// Realized-penalty ratio in `[0, 1]` (badukpan.py:652-657); drives the
+    /// centered eval disc radius.
     pub eval_dot_scale: f32,
 }
 
@@ -37,6 +37,10 @@ pub struct CandidateView {
     pub secondary: String,
     pub pv: Vec<Move>,
     pub winrate: f64,
+    pub visits: u64,
+    /// Below `trainer.low_visits` and not the engine best: draw a small dot
+    /// without text (badukpan.py:938-944).
+    pub low_visits: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,15 +97,49 @@ pub struct BoardViewModel {
     pub next_player: Color,
     pub prisoners_black: u32,
     pub prisoners_white: u32,
+    /// Translucent stone previewed under the pointer (empty intersection).
+    pub hover_ghost: Option<(Coord, Color)>,
+    /// Pass / game-end badge drawn at the board center (`Pass` / `B+R` / `W+3.5`).
+    pub end_badge: Option<String>,
+    /// Dead stones under strong opposing ownership: `(coord, owner color)`.
+    pub dead_marks: Vec<(Coord, Color)>,
+    /// True while the last move was a pass (drives the center badge).
+    pub last_move_is_pass: bool,
 }
 
-fn top_move_text(display: TopMoveDisplay, cand: &CandidateMove, next: Color) -> String {
+/// Upstream `badukpan.format_loss` (badukpan.py:882-890).
+fn format_loss(x: f64, extra_precision: bool) -> String {
+    if extra_precision {
+        if x.abs() < 0.005 {
+            return "0.0".to_string();
+        }
+        if (0.0..=0.995).contains(&x) {
+            return format!("+{}", format!("{x:.2}").split_off(1));
+        }
+        if (-0.995..0.0).contains(&x) {
+            return format!("-{}", format!("{x:.2}").split_off(2));
+        }
+        return format!("{x:+.1}");
+    }
+    if x.abs() < 0.05 {
+        "0.0".to_string()
+    } else {
+        format!("{x:+.1}")
+    }
+}
+
+fn top_move_text(
+    display: TopMoveDisplay,
+    cand: &CandidateMove,
+    next: Color,
+    extra_precision: bool,
+) -> String {
     let wr = cand.info.winrate;
     let wr = if next == Color::White { 1.0 - wr } else { wr };
     match display {
-        TopMoveDisplay::Score => format!("{:+.1}", cand.info.score_lead),
-        TopMoveDisplay::DeltaScore => format!("{:+.1}", -cand.points_lost),
-        TopMoveDisplay::Winrate => format!("{:.0}%", wr * 100.0),
+        TopMoveDisplay::Score => format!("{:.1}", next.sign() * cand.info.score_lead),
+        TopMoveDisplay::DeltaScore => format_loss(-cand.points_lost, extra_precision),
+        TopMoveDisplay::Winrate => format!("{:.1}%", wr * 100.0),
         TopMoveDisplay::DeltaWinrate => format!("{:+.1}%", -cand.winrate_lost * 100.0),
         TopMoveDisplay::Visits => format_visits(cand.info.visits),
         TopMoveDisplay::Nothing => String::new(),
@@ -112,6 +150,14 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
     let node = ctrl.game.current;
     let next = ctrl.game.next_player();
     let thresholds = &ctrl.config.trainer.eval_thresholds;
+    let low_visits_threshold = ctrl.config.trainer.low_visits as u64;
+    let child_moves: Vec<Option<Coord>> = ctrl
+        .game
+        .tree
+        .ordered_children(node)
+        .iter()
+        .map(|&cid| ctrl.game.tree.node(cid).primary_move().and_then(|m| m.coords))
+        .collect();
     ctrl.game
         .tree
         .candidate_moves(node)
@@ -122,13 +168,27 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                 .ok()
                 .and_then(|m| m.coords);
             let eval_class = evaluation_class(c.points_lost, thresholds);
+            let is_best = c.info.order == 0;
+            let low_visits = !is_best
+                && c.info.visits < low_visits_threshold
+                && !child_moves.contains(&coord);
             CandidateView {
                 coord,
                 order: c.info.order,
                 eval_class,
-                is_best: c.info.order == 0,
-                primary: top_move_text(ctrl.config.trainer.top_moves_show, &c, next),
-                secondary: top_move_text(ctrl.config.trainer.top_moves_show_secondary, &c, next),
+                is_best,
+                primary: top_move_text(
+                    ctrl.config.trainer.top_moves_show,
+                    &c,
+                    next,
+                    ctrl.config.trainer.extra_precision,
+                ),
+                secondary: top_move_text(
+                    ctrl.config.trainer.top_moves_show_secondary,
+                    &c,
+                    next,
+                    ctrl.config.trainer.extra_precision,
+                ),
                 pv: c
                     .info
                     .pv
@@ -136,6 +196,8 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                     .filter_map(|g| Move::from_gtp(g, next).ok())
                     .collect(),
                 winrate: c.info.winrate,
+                visits: c.info.visits,
+                low_visits,
             }
         })
         .collect()
@@ -153,7 +215,9 @@ impl BoardViewModel {
         let size = game.tree.board_size;
 
         // Stones with move numbers / last move / eval dots.
-        let last_move = node.primary_move().and_then(|m| m.coords);
+        let primary = node.primary_move();
+        let last_move = primary.and_then(|m| m.coords);
+        let last_move_is_pass = primary.is_some_and(Move::is_pass);
         let mut stones = Vec::new();
         for mv in game.board.stones() {
             let Some(coord) = mv.coords else {
@@ -178,14 +242,16 @@ impl BoardViewModel {
                 }
             }
         }
-        // Eval dots on the last N real moves (per trainer config).
+        // Eval dots on the last N real moves (per trainer config). The dot
+        // radius uses the REALIZED loss: the penalty observed at the next move
+        // actually played (badukpan.py:652-657), 1.0 for the current leaf.
         if overlays.eval {
             let path = game.tree.nodes_from_root(node_id);
             let show_last = ctrl.config.trainer.eval_on_show_last;
             let show_ai = ctrl.config.trainer.eval_show_ai;
             let dots_configured = &ctrl.config.trainer.show_dots;
             let start = path.len().saturating_sub(show_last.max(1));
-            for &nid in &path[start..] {
+            for (idx, &nid) in path.iter().enumerate().skip(start) {
                 let mv = game.tree.node(nid).primary_move();
                 let Some(mv) = mv else { continue };
                 if mv.is_pass() {
@@ -199,22 +265,11 @@ impl BoardViewModel {
                     continue;
                 };
                 let class = evaluation_class(loss, &ctrl.config.trainer.eval_thresholds);
-                // Radius dimension from the REALIZED loss (parent-relative),
-                // clamped to [0.25, 1.0] of the largest threshold.
-                let realized = game
-                    .tree
-                    .parent_realized_points_lost(nid)
-                    .unwrap_or(loss)
-                    .abs();
-                let worst = ctrl
-                    .config
-                    .trainer
-                    .eval_thresholds
-                    .first()
-                    .copied()
-                    .unwrap_or(loss.abs());
-                let dot_scale = (realized / worst.max(1e-9)) as f32;
-                let dot_scale = dot_scale.clamp(0.25, 1.0);
+                let realized = match path.get(idx + 1) {
+                    Some(&child) => game.tree.parent_realized_points_lost(child),
+                    None => None,
+                };
+                let dot_scale = realized_dot_scale(loss, realized);
                 let shows = dots_configured.get(class).copied().unwrap_or(true);
                 if !shows {
                     continue;
@@ -269,6 +324,22 @@ impl BoardViewModel {
             })
             .unwrap_or_default();
 
+        // Dead stones: stones sitting on strongly opposing ownership get a
+        // small square mark in the owner's color (badukpan STONE_MARKS).
+        let dead_marks = ownership
+            .iter()
+            .filter_map(|cell| {
+                let owner = if cell.value > 0.0 {
+                    Color::Black
+                } else {
+                    Color::White
+                };
+                let stone = stones.iter().find(|s| s.coord == cell.coord)?;
+                (stone.color != owner && cell.value.abs() > 0.6)
+                    .then_some((cell.coord, owner))
+            })
+            .collect();
+
         // Children ghost stones.
         let ghosts = if overlays.show_children {
             game.tree
@@ -289,7 +360,8 @@ impl BoardViewModel {
             Vec::new()
         };
 
-        // PV preview stones (up to the animated index).
+        // PV preview stones (up to the animated index), alternating colors:
+        // move 0 is the candidate itself (mover), move 1 the reply, ...
         let next = game.next_player();
         let pv_preview = ctrl
             .animating_pv
@@ -301,7 +373,11 @@ impl BoardViewModel {
                     .filter_map(|(i, mv)| {
                         Some(PvStone {
                             coord: mv.coords?,
-                            color: mv.player,
+                            color: if i % 2 == 0 {
+                                next
+                            } else {
+                                next.opponent()
+                            },
                             number: i + 1,
                         })
                     })
@@ -309,11 +385,23 @@ impl BoardViewModel {
             })
             .unwrap_or_default();
 
-        let candidates = if overlays.hints {
+        // Hints are suppressed while the policy heatmap is up (badukpan.py:909).
+        let candidates = if overlays.hints && !overlays.policy {
             candidate_views(ctrl, 10)
         } else {
             Vec::new()
         };
+
+        // Hover ghost stone: pointer over an EMPTY intersection.
+        let hover_ghost = ctrl.hover_coord.filter(|coord| {
+            size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord)
+        });
+        let hover_ghost = hover_ghost.map(|coord| (coord, next));
+
+        // Pass / game-end center badge.
+        let end_badge = game
+            .end_result_with_lang(ctrl.config.general.parsed_lang())
+            .or_else(|| last_move_is_pass.then(|| "Pass".to_string()));
 
         Self {
             board_size: size,
@@ -322,7 +410,7 @@ impl BoardViewModel {
             show_move_numbers: ctrl.show_move_numbers,
             show_children: overlays.show_children,
             show_eval_dots: overlays.eval,
-            show_hints: overlays.hints,
+            show_hints: overlays.hints && !overlays.policy,
             show_policy: overlays.policy,
             show_ownership: overlays.ownership,
             stones,
@@ -338,7 +426,27 @@ impl BoardViewModel {
             next_player: next,
             prisoners_black: game.board.prisoners_black,
             prisoners_white: game.board.prisoners_white,
+            hover_ghost,
+            end_badge,
+            dead_marks,
+            last_move_is_pass,
         }
+    }
+}
+
+/// badukpan.py:652-657: `loss <= 0.5 && realized <= 1.5` counts as no mistake;
+/// otherwise the disc area scales with `realized / loss`. `None` (current
+/// leaf move) defaults to the full-size disc.
+fn realized_dot_scale(loss: f64, realized: Option<f64>) -> f32 {
+    let Some(realized) = realized else {
+        return 1.0;
+    };
+    if loss <= 0.5 && realized <= 1.5 {
+        0.0
+    } else if loss > 0.0 {
+        (realized / loss).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
     }
 }
 
@@ -399,7 +507,9 @@ pub struct GraphPoint {
 
 #[derive(Debug, Clone)]
 pub struct GraphViewModel {
-    /// One point per node along the path from the root to the current node.
+    /// One point per node along the path from the root to the current node,
+    /// then on through the mainline (`ordered_children`) so the curve still
+    /// shows the full game while rewound (upstream graphs the whole line).
     pub points: Vec<GraphPoint>,
     pub current: NodeId,
 }
@@ -407,7 +517,12 @@ pub struct GraphViewModel {
 impl GraphViewModel {
     pub fn build(ctrl: &AppController) -> Self {
         let game = &ctrl.game;
-        let path = game.tree.nodes_from_root(game.current);
+        let mut path = game.tree.nodes_from_root(game.current);
+        let mut cur = game.current;
+        while let Some(&first) = game.tree.ordered_children(cur).first() {
+            path.push(first);
+            cur = first;
+        }
         let points = path
             .iter()
             .enumerate()
@@ -528,8 +643,9 @@ pub struct CandidateLine {
     pub label: String,
     pub visits: String,
     pub score: String,
-    pub winrate: f64,
+    pub winrate: String,
     pub pv: String,
+    pub pv_moves: Vec<Move>,
     pub eval_class: usize,
 }
 
@@ -546,6 +662,8 @@ pub struct InfoViewModel {
     pub note: String,
     pub ai_thoughts: String,
     pub status: String,
+    /// Formatted analysis detail (`Game::format_comment_lang`).
+    pub detail_comment: String,
 }
 
 impl InfoViewModel {
@@ -553,25 +671,34 @@ impl InfoViewModel {
         let game = &ctrl.game;
         let node = game.tree.node(game.current);
         let analysis = &node.analysis;
+        let next = game.next_player();
         let candidates = candidate_views(ctrl, 5)
             .into_iter()
             .map(|c| {
-                let pv_text =
-                    c.pv.iter()
-                        .take(6)
-                        .filter_map(|m| m.coords.map(crate::board_geometry::gtp_label))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                let pv_text = c
+                    .pv
+                    .iter()
+                    .take(6)
+                    .filter_map(|m| m.coords.map(crate::board_geometry::gtp_label))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                // Winrate displayed from the MOVER's perspective (P0-2).
+                let wr = if next == Color::White {
+                    1.0 - c.winrate
+                } else {
+                    c.winrate
+                };
                 CandidateLine {
                     label: c
                         .coord
                         .map(crate::board_geometry::gtp_label)
                         .unwrap_or_else(|| "pass".into()),
                     coord: c.coord,
-                    visits: c.secondary.clone(),
+                    visits: format_visits(c.visits),
                     score: c.primary.clone(),
-                    winrate: c.winrate,
+                    winrate: format!("{:.1}%", wr * 100.0),
                     pv: pv_text,
+                    pv_moves: c.pv.clone(),
                     eval_class: c.eval_class,
                 }
             })
@@ -580,9 +707,18 @@ impl InfoViewModel {
             .engine
             .as_ref()
             .is_some_and(|e| e.queries_remaining() > 0 || !e.is_idle());
+        let detail_comment = game.format_comment_lang(
+            game.current,
+            GameCommentOptions {
+                sgf: true,
+                teach: true,
+                details: true,
+            },
+            ctrl.config.general.parsed_lang(),
+        );
         Self {
             move_number: node.depth,
-            next_player: game.next_player(),
+            next_player: next,
             score_lead: analysis.score(),
             winrate: analysis.winrate(),
             visits: analysis.root_visits(),
@@ -592,6 +728,7 @@ impl InfoViewModel {
             note: node.note.clone(),
             ai_thoughts: node.ai_thoughts.clone(),
             status: ctrl.status_message.clone(),
+            detail_comment,
         }
     }
 }
