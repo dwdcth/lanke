@@ -1,0 +1,569 @@
+//! The three settings dialogs: Engine (local / remote / custom with path
+//! browsing + status badges + one-shot autofill guards), AI (rendered
+//! dynamically from `AiRegistry::list_metadata()` ParamSpecs with a live rank
+//! estimate) and Teacher (evaluation thresholds & display options).
+
+use std::collections::BTreeMap;
+
+use cpui::Ui;
+use kata_ai::{ParamKind, ParamSpec};
+use kata_core::TopMoveDisplay;
+
+use crate::actions::UserAction;
+use crate::app::AppUiState;
+use crate::controller::AppController;
+
+use super::{DLG_AI, DLG_ENGINE, DLG_TEACHER, ModalId};
+
+// File-dialog keys for the engine path browsers.
+pub const FD_KATAGO: &str = "eng-katago";
+pub const FD_MODEL: &str = "eng-model";
+pub const FD_HUMAN_MODEL: &str = "eng-human";
+pub const FD_CONFIG: &str = "eng-config";
+
+/// Engine settings draft (with one-shot autofill guards).
+#[derive(Debug, Clone, Default)]
+pub struct EngineDraft {
+    pub backend: usize,
+    pub katago: String,
+    pub model: String,
+    pub human_model: String,
+    pub config_path: String,
+    pub remote_url: String,
+    pub altcommand: String,
+    pub visits: u32,
+    pub fast_visits: u32,
+    pub max_time: f64,
+    pub wide_root_noise: f64,
+    /// Set once a default was autofilled so re-opening never clobbers edits.
+    pub katago_autofilled: bool,
+    pub model_autofilled: bool,
+    pub human_autofilled: bool,
+    pub config_autofilled: bool,
+}
+
+/// AI settings draft: selected strategy + param values keyed `"{strategy}/{param}"`.
+#[derive(Debug, Clone, Default)]
+pub struct AiDraft {
+    pub selected: String,
+    pub values: BTreeMap<String, serde_json::Value>,
+}
+
+/// Teacher settings draft.
+#[derive(Debug, Clone)]
+pub struct TeacherDraft {
+    pub thresholds: Vec<f64>,
+    pub undo_prompts: Vec<f64>,
+    pub save_feedback: Vec<bool>,
+    pub show_dots: Vec<bool>,
+    pub eval_show_last: usize,
+    pub eval_show_ai: bool,
+    pub save_analysis: bool,
+    pub save_marks: bool,
+    pub top_moves_show: usize,
+    pub top_moves_show_secondary: usize,
+}
+
+impl Default for TeacherDraft {
+    fn default() -> Self {
+        let trainer = kata_core::TrainerConfig::default();
+        Self::from_trainer(&trainer)
+    }
+}
+
+impl TeacherDraft {
+    fn from_trainer(trainer: &kata_core::TrainerConfig) -> Self {
+        Self {
+            thresholds: trainer.eval_thresholds.clone(),
+            undo_prompts: trainer.num_undo_prompts.clone(),
+            save_feedback: trainer.save_feedback.clone(),
+            show_dots: trainer.show_dots.clone(),
+            eval_show_last: trainer.eval_on_show_last,
+            eval_show_ai: trainer.eval_show_ai,
+            save_analysis: trainer.save_analysis,
+            save_marks: trainer.save_marks,
+            top_moves_show: 1,
+            top_moves_show_secondary: 4,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SettingsDrafts {
+    pub engine: EngineDraft,
+    pub ai: AiDraft,
+    pub teacher: TeacherDraft,
+}
+
+impl SettingsDrafts {
+    pub fn sync_engine(&mut self, ctrl: &AppController) {
+        let engine = &ctrl.config.engine;
+        let draft = &mut self.engine;
+        draft.backend = match engine.resolve_backend() {
+            kata_core::EngineBackend::Local => 0,
+            kata_core::EngineBackend::Remote => 1,
+            kata_core::EngineBackend::Custom => 2,
+        };
+        // One-shot autofill: only fill fields that were never filled before.
+        if draft.katago.is_empty() && !draft.katago_autofilled {
+            draft.katago = engine.katago.clone();
+            draft.katago_autofilled = true;
+        }
+        if draft.model.is_empty() && !draft.model_autofilled {
+            draft.model = engine.model.clone();
+            draft.model_autofilled = true;
+        }
+        if draft.human_model.is_empty() && !draft.human_autofilled {
+            draft.human_model = engine.humanlike_model.clone();
+            draft.human_autofilled = true;
+        }
+        if draft.config_path.is_empty() && !draft.config_autofilled {
+            draft.config_path = engine.config.clone();
+            draft.config_autofilled = true;
+        }
+        draft.remote_url = engine.remote_url.clone();
+        draft.altcommand = engine.altcommand.clone();
+        draft.visits = engine.max_visits;
+        draft.fast_visits = engine.fast_visits;
+        draft.max_time = engine.max_time;
+        draft.wide_root_noise = engine.wide_root_noise;
+    }
+
+    pub fn sync_ai(&mut self, ctrl: &AppController) {
+        let metadata = ctrl.ai_registry.list_metadata();
+        if self.ai.selected.is_empty() || !metadata.iter().any(|m| m.key == self.ai.selected) {
+            self.ai.selected = metadata
+                .first()
+                .map(|m| m.key.to_string())
+                .unwrap_or_default();
+        }
+        // Seed defaults for every param of every strategy once.
+        for meta in &metadata {
+            for param in &meta.params {
+                let key = format!("{}/{}", meta.key, param.key);
+                self.ai
+                    .values
+                    .entry(key)
+                    .or_insert_with(|| param.default.clone());
+            }
+        }
+    }
+
+    pub fn sync_teacher(&mut self, ctrl: &AppController) {
+        self.teacher = TeacherDraft::from_trainer(&ctrl.config.trainer);
+        // Keep the top-move display selections in sync with config.
+        self.teacher.top_moves_show = top_move_index(ctrl.config.trainer.top_moves_show);
+        self.teacher.top_moves_show_secondary =
+            top_move_index(ctrl.config.trainer.top_moves_show_secondary);
+    }
+}
+
+fn top_move_index(display: TopMoveDisplay) -> usize {
+    match display {
+        TopMoveDisplay::Score => 0,
+        TopMoveDisplay::DeltaScore => 1,
+        TopMoveDisplay::Winrate => 2,
+        TopMoveDisplay::DeltaWinrate => 3,
+        TopMoveDisplay::Visits => 4,
+        TopMoveDisplay::Nothing => 5,
+    }
+}
+
+fn index_top_move(index: usize) -> TopMoveDisplay {
+    match index {
+        0 => TopMoveDisplay::Score,
+        2 => TopMoveDisplay::Winrate,
+        3 => TopMoveDisplay::DeltaWinrate,
+        4 => TopMoveDisplay::Visits,
+        5 => TopMoveDisplay::Nothing,
+        _ => TopMoveDisplay::DeltaScore,
+    }
+}
+
+/// Render the three settings dialogs.
+pub fn declare(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    if state.modals.consume_open(ModalId::Engine) {
+        state.modals.settings.sync_engine(ctrl);
+        ui.open_dialog(DLG_ENGINE);
+    }
+    if state.modals.consume_open(ModalId::Ai) {
+        state.modals.settings.sync_ai(ctrl);
+        ui.open_dialog(DLG_AI);
+    }
+    if state.modals.consume_open(ModalId::Teacher) {
+        state.modals.settings.sync_teacher(ctrl);
+        ui.open_dialog(DLG_TEACHER);
+    }
+    engine_dialog(ui, ctrl, state);
+    ai_dialog(ui, ctrl, state);
+    teacher_dialog(ui, ctrl, state);
+}
+
+fn path_status(path: &str) -> (&'static str, bool) {
+    if path.trim().is_empty() {
+        ("未设置", false)
+    } else if std::path::Path::new(path).exists() {
+        ("已识别", true)
+    } else {
+        ("未找到", false)
+    }
+}
+
+fn path_row(ui: &mut Ui<'_>, label: &str, value: &mut String, fd_key: &str) {
+    let t = ui.theme();
+    let (status, ok) = path_status(value);
+    ui.row().gap(8).children(|ui| {
+        ui.text(label).text_sm().w(88.0);
+        let mut buffer = value.clone();
+        ui.text_input(&mut buffer)
+            .w_fill()
+            .mono()
+            .placeholder("路径…");
+        if ui.button("浏览…").small().clicked() {
+            ui.show_file_dialog(fd_key, cpui::FileDialog::open_file().title("选择文件"));
+        }
+        let (dot, fg) = if ok {
+            (t.success, t.foreground)
+        } else {
+            (t.danger, t.foreground)
+        };
+        crate::cpui_compat::badge_pill(ui, status, dot, fg);
+        *value = buffer;
+    });
+}
+
+fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_ENGINE).title("引擎设置").children(|ui| {
+        let draft = &mut state.modals.settings.engine;
+        ui.column().gap(10).w(560.0).max_h(560.0).children(|ui| {
+            let mut backend = draft.backend;
+            let changed = ui.segmented(&mut backend).children(|group| {
+                group.item(0, "本地 KataGo");
+                group.item(1, "远程 WebSocket");
+                group.item(2, "自定义命令");
+            });
+            if changed {
+                draft.backend = backend;
+            }
+            match draft.backend {
+                1 => {
+                    let mut url = draft.remote_url.clone();
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("地址").text_sm().w(88.0);
+                        ui.text_input(&mut url)
+                            .w_fill()
+                            .mono()
+                            .placeholder("ws://…");
+                    });
+                    draft.remote_url = url;
+                }
+                2 => {
+                    let mut cmd = draft.altcommand.clone();
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("命令").text_sm().w(88.0);
+                        ui.text_input(&mut cmd).w_fill().mono();
+                    });
+                    draft.altcommand = cmd;
+                }
+                _ => {
+                    path_row(ui, "katago", &mut draft.katago, FD_KATAGO);
+                    path_row(ui, "模型", &mut draft.model, FD_MODEL);
+                    path_row(ui, "人类模型", &mut draft.human_model, FD_HUMAN_MODEL);
+                    path_row(ui, "配置文件", &mut draft.config_path, FD_CONFIG);
+                }
+            }
+            ui.separator();
+            ui.row().gap(8).children(|ui| {
+                ui.text("visits").text_sm().w(88.0);
+                let mut visits = draft.visits as i64;
+                ui.number_input(&mut visits, 1..=1_000_000).w(140);
+                draft.visits = visits.clamp(1, 1_000_000) as u32;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("fast visits").text_sm().w(88.0);
+                let mut fast = draft.fast_visits as i64;
+                ui.number_input(&mut fast, 1..=100_000).w(140);
+                draft.fast_visits = fast.clamp(1, 100_000) as u32;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("最大用时(秒)").text_sm().w(88.0);
+                let mut max_time = draft.max_time as f32;
+                ui.number_input(&mut max_time, 1.0..=600.0)
+                    .decimals(1)
+                    .w(140);
+                draft.max_time = max_time as f64;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("wideRootNoise").text_sm().w(88.0);
+                let mut noise = draft.wide_root_noise as f32;
+                ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w(140);
+                draft.wide_root_noise = noise as f64;
+            });
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_ENGINE);
+                }
+                if ui.button("保存并重启").primary().clicked() {
+                    let draft = state.modals.settings.engine.clone();
+                    let mut config = kata_core::EngineConfig {
+                        max_visits: draft.visits,
+                        fast_visits: draft.fast_visits,
+                        max_time: draft.max_time,
+                        wide_root_noise: draft.wide_root_noise,
+                        ..ctrl.config.engine.clone()
+                    };
+                    config.katago = draft.katago.clone();
+                    config.model = draft.model.clone();
+                    config.humanlike_model = draft.human_model.clone();
+                    config.config = draft.config_path.clone();
+                    config.remote_url = draft.remote_url.clone();
+                    config.altcommand = draft.altcommand.clone();
+                    config.backend = match draft.backend {
+                        1 => "remote".to_string(),
+                        2 => "custom".to_string(),
+                        _ => "local".to_string(),
+                    };
+                    ctrl.dispatch(UserAction::UpdateEngineConfig(config));
+                    ui.close_dialog(DLG_ENGINE);
+                }
+            });
+        });
+    });
+}
+
+fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_AI).title("AI 设置").children(|ui| {
+        // Build the strategy list from the registry metadata (dynamic!).
+        let metadata = ctrl.ai_registry.list_metadata();
+        let draft = &mut state.modals.settings.ai;
+        if metadata.is_empty() {
+            ui.text("（当前构建未注册任何 AI 策略）").text_sm().muted();
+            if ui.button("关闭").primary().clicked() {
+                ui.close_dialog(DLG_AI);
+            }
+            return;
+        }
+        let options: Vec<(String, String)> = metadata
+            .iter()
+            .map(|m| (m.key.to_string(), m.key.to_string()))
+            .collect();
+        ui.column().gap(10).w(520.0).max_h(560.0).children(|ui| {
+            let mut selected = draft.selected.clone();
+            ui.select(&mut selected, &options).w_fill();
+            draft.selected = selected;
+            // Live estimated rank readout.
+            let settings = ai_settings_of(ctrl, draft);
+            let rank = ctrl
+                .ai_registry
+                .estimate_rank(&draft.selected, &settings)
+                .map(|r| kata_ai::format_rank_label(r, kata_core::Lang::ZhCn))
+                .unwrap_or_else(|| "-".to_string());
+            let t = ui.theme();
+            crate::cpui_compat::badge_pill(ui, &format!("估计棋力 {rank}"), t.accent, t.foreground);
+            // Render the selected strategy's params.
+            if let Some(meta) = metadata.iter().find(|m| m.key == draft.selected) {
+                ui.key(meta.key, |ui| {
+                    ui.column().gap(8).children(|ui| {
+                        for param in &meta.params {
+                            param_row(ui, draft, meta.key, param);
+                        }
+                    });
+                });
+            }
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("关闭").clicked() {
+                    ui.close_dialog(DLG_AI);
+                }
+                if ui.button("保存").primary().clicked() {
+                    // Write values back into config.ai.strategies.
+                    for meta in &metadata {
+                        let mut map = serde_json::Map::new();
+                        for param in &meta.params {
+                            let key = format!("{}/{}", meta.key, param.key);
+                            if let Some(v) = draft.values.get(&key) {
+                                map.insert(param.key.to_string(), v.clone());
+                            }
+                        }
+                        ctrl.config
+                            .ai
+                            .strategies
+                            .insert(meta.key.to_string(), serde_json::Value::Object(map));
+                    }
+                    ui.close_dialog(DLG_AI);
+                }
+            });
+        });
+    });
+}
+
+fn ai_settings_of(ctrl: &AppController, draft: &AiDraft) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (key, value) in &draft.values {
+        if let Some(param) = key.strip_prefix(&format!("{}/", draft.selected)) {
+            map.insert(param.to_string(), value.clone());
+        }
+    }
+    let _ = ctrl;
+    serde_json::Value::Object(map)
+}
+
+fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &ParamSpec) {
+    let key = format!("{strategy}/{}", param.key);
+    let label: String = param
+        .label_key
+        .split('/')
+        .last()
+        .unwrap_or(param.label_key)
+        .to_string();
+    match &param.kind {
+        ParamKind::Bool => {
+            let mut value = draft
+                .values
+                .get(&key)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            ui.switch(&mut value, &label);
+            draft.values.insert(key, serde_json::json!(value));
+        }
+        ParamKind::Float { min, max, step } => {
+            let mut value = draft
+                .values
+                .get(&key)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(param.default.as_f64().copied().unwrap_or(*min))
+                as f32;
+            ui.row().gap(8).children(|ui| {
+                ui.text(format!("{label} ({min:.1}-{max:.1})"))
+                    .text_sm()
+                    .w(180.0);
+                ui.slider(&mut value, (*min as f32)..=(*max as f32))
+                    .step(*step as f32)
+                    .w_fill();
+                ui.text(format!("{value:.2}")).text_sm().w(52.0);
+            });
+            draft.values.insert(key, serde_json::json!(value as f64));
+        }
+        ParamKind::Int { min, max, step } => {
+            let mut value = draft
+                .values
+                .get(&key)
+                .and_then(|v| v.as_i64())
+                .unwrap_or(param.default.as_i64().unwrap_or(*min));
+            ui.row().gap(8).children(|ui| {
+                ui.text(format!("{label}")).text_sm().w(180.0);
+                ui.number_input(&mut value, (*min)..=(*max))
+                    .step(*step)
+                    .w(160);
+            });
+            draft.values.insert(key, serde_json::json!(value));
+        }
+        ParamKind::Choice(options) => {
+            let current = draft
+                .values
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| param.default.clone());
+            let option_values: Vec<serde_json::Value> =
+                options.iter().map(|(v, _)| v.clone()).collect();
+            let index = option_values
+                .iter()
+                .position(|v| *v == current)
+                .unwrap_or(0);
+            let mut selection = index;
+            let pairs: Vec<(usize, String)> = options
+                .iter()
+                .enumerate()
+                .map(|(i, (_, label))| (i, label.clone()))
+                .collect();
+            ui.row().gap(8).children(|ui| {
+                ui.text(label).text_sm().w(180.0);
+                ui.select(&mut selection, &pairs).w(220);
+            });
+            if let Some(v) = option_values.get(selection) {
+                draft.values.insert(key, v.clone());
+            }
+        }
+    }
+}
+
+fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_TEACHER).title("教学设置").children(|ui| {
+        let draft = &mut state.modals.settings.teacher;
+        ui.column().gap(10).w(520.0).max_h(560.0).children(|ui| {
+            ui.text("评价阈值（损失点数分档）")
+                .text_sm()
+                .font_semibold();
+            for (i, threshold) in draft.thresholds.iter_mut().enumerate() {
+                ui.row().gap(8).children(|ui| {
+                    ui.text(format!("档位 {}", i + 1)).text_sm().w(60.0);
+                    let mut value = *threshold as f32;
+                    ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
+                    *threshold = value as f64;
+                    let mut prompts = *draft.undo_prompts.get(i).unwrap_or(&0.0);
+                    ui.number_input(&mut prompts, 0.0..=3.0).decimals(1).w(80);
+                    if i < draft.undo_prompts.len() {
+                        draft.undo_prompts[i] = prompts;
+                    }
+                });
+            }
+            ui.separator();
+            ui.row().gap(8).children(|ui| {
+                ui.text("显示最近 N 手评价").text_sm().w(150.0);
+                let mut last = draft.eval_show_last as i64;
+                ui.number_input(&mut last, 1..=100).w(100);
+                draft.eval_show_last = last.clamp(1, 100) as usize;
+                let mut show_ai = draft.eval_show_ai;
+                ui.switch(&mut show_ai, "评价 AI 着法");
+                draft.eval_show_ai = show_ai;
+            });
+            let displays = [
+                (0usize, "目数"),
+                (1, "目数差"),
+                (2, "胜率"),
+                (3, "胜率差"),
+                (4, "visits"),
+                (5, "无"),
+            ];
+            ui.row().gap(8).children(|ui| {
+                ui.text("着法主显示").text_sm().w(110.0);
+                let mut primary = draft.top_moves_show;
+                ui.select(&mut primary, &displays).w(140);
+                draft.top_moves_show = primary;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("着法副显示").text_sm().w(110.0);
+                let mut secondary = draft.top_moves_show_secondary;
+                ui.select(&mut secondary, &displays).w(140);
+                draft.top_moves_show_secondary = secondary;
+            });
+            ui.row().gap(8).children(|ui| {
+                let mut save_analysis = draft.save_analysis;
+                ui.checkbox(&mut save_analysis, "保存分析数据");
+                draft.save_analysis = save_analysis;
+                let mut save_marks = draft.save_marks;
+                ui.checkbox(&mut save_marks, "保存标记");
+                draft.save_marks = save_marks;
+            });
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_TEACHER);
+                }
+                if ui.button("保存").primary().clicked() {
+                    let draft = state.modals.settings.teacher.clone();
+                    let trainer = &mut ctrl.config.trainer;
+                    trainer.eval_thresholds = draft.thresholds.clone();
+                    trainer.num_undo_prompts = draft.undo_prompts.clone();
+                    trainer.eval_on_show_last = draft.eval_show_last;
+                    trainer.eval_show_ai = draft.eval_show_ai;
+                    trainer.save_analysis = draft.save_analysis;
+                    trainer.save_marks = draft.save_marks;
+                    trainer.top_moves_show = index_top_move(draft.top_moves_show);
+                    trainer.top_moves_show_secondary =
+                        index_top_move(draft.top_moves_show_secondary);
+                    ctrl.bump_board();
+                    ui.close_dialog(DLG_TEACHER);
+                }
+            });
+        });
+    });
+}

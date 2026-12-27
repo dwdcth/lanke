@@ -1,4 +1,6 @@
-use kata_core::{BoardSize, Color, Coord, EngineConfig, NodeId, PlayerType, RegionOfInterest, Ruleset};
+use kata_core::{
+    BoardSize, Color, Coord, EngineConfig, NodeId, PlayerType, RegionOfInterest, Ruleset,
+};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +69,10 @@ pub enum UserAction {
     LoadSgfFile(PathBuf),
     LoadSgfContent(String),
     SaveSgf(PathBuf),
-    ApplyTsumegoFrame { ko: bool, margin: i32 },
+    ApplyTsumegoFrame {
+        ko: bool,
+        margin: i32,
+    },
     UpdateEngineConfig(EngineConfig),
     RestartEngine,
     UpdatePlayer {

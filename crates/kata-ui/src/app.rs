@@ -1,38 +1,221 @@
+//! The CPUI application shell: window layout, engine-event bus wiring,
+//! file-dialog / drag-drop plumbing, keyboard shortcut entry and the
+//! `App::paint` dispatch into the board painter.
+
 use cpui::{App, AppControl, Frame, Options, Rect, Style, Ui};
 use kata_core::Config;
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::bus::{AppMsg, UiBus};
-use crate::controller::AppController;
-use crate::theme::build_theme;
+use crate::controller::{AppController, ClockSound};
+use crate::sound::SoundPlayer;
+use crate::theme::{BoardTheme, build_theme};
+use crate::view_model::BoardViewModel;
+use crate::views::board::{self, BoardInteraction, BoardRenderCache, TAG_BOARD};
+use crate::views::graph::GraphState;
+use crate::views::modals::{MODAL_IDS, ModalState};
+use crate::views::{controls, modals};
+
+/// File dialog keys (polled unconditionally at the top of every frame).
+const FD_SGF_OPEN: &str = "sgf-open";
+const FD_SGF_SAVE: &str = "sgf-save";
+
+/// UI-only state: interaction bookkeeping, caches and modal drafts.
+pub struct AppUiState {
+    pub board: BoardInteraction,
+    pub graph: GraphState,
+    pub board_cache: BoardRenderCache,
+    pub file: FileUiState,
+    pub modals: ModalState,
+    info_tab: usize,
+    pub note_draft: String,
+    pub note_node: Option<kata_core::NodeId>,
+}
+
+#[derive(Default)]
+pub struct FileUiState {
+    /// One-shot trigger for the "open SGF" system file dialog.
+    pub open_request: bool,
+    /// One-shot trigger for the "save SGF as" system file dialog.
+    pub save_request: bool,
+}
+
+impl AppUiState {
+    pub fn new() -> Self {
+        Self {
+            board: BoardInteraction::default(),
+            graph: GraphState::default(),
+            board_cache: BoardRenderCache::default(),
+            file: FileUiState::default(),
+            modals: ModalState::new(),
+            info_tab: 0,
+            note_draft: String::new(),
+            note_node: None,
+        }
+    }
+
+    pub fn info_tab_index(&self) -> usize {
+        self.info_tab
+    }
+
+    pub fn set_info_tab_index(&mut self, index: usize) {
+        self.info_tab = index;
+    }
+}
 
 pub struct KataApp {
     pub controller: AppController,
-    tx: mpsc::Sender<AppMsg>,
-    rx: mpsc::Receiver<AppMsg>,
+    tx: std::sync::mpsc::Sender<AppMsg>,
+    rx: std::sync::mpsc::Receiver<AppMsg>,
     bus: Option<UiBus>,
+    pub ui: AppUiState,
+    /// Board view model snapshot computed in `ui` for `paint`.
+    board_vm: BoardViewModel,
+    /// SGF path given on the command line, loaded on the first frame.
+    start_sgf: Option<PathBuf>,
+    sound: SoundPlayer,
+    last_tick: Option<Instant>,
 }
 
 impl KataApp {
     pub fn new_default() -> Self {
-        let (tx, rx) = mpsc::channel();
+        Self::new(Config::default(), None)
+    }
+
+    pub fn new(config: Config, start_sgf: Option<PathBuf>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let controller = AppController::new(config);
+        let board_vm = BoardViewModel::build(&controller);
         Self {
-            controller: AppController::new(Config::default()),
+            controller,
             tx,
             rx,
             bus: None,
+            ui: AppUiState::new(),
+            board_vm,
+            start_sgf,
+            sound: SoundPlayer::new(),
+            last_tick: None,
         }
     }
 
     pub fn main_window_options(&self) -> Options {
         Options::new("KaTrain RS").size(1360, 860)
     }
+
+    fn poll_file_dialogs(&mut self, ui: &mut Ui<'_>) {
+        // Unconditional top-of-frame polling: the result is Some only on the
+        // single frame the dialog closes.
+        if let Some(paths) = ui.file_dialog_result(FD_SGF_OPEN).map(|p| p.to_vec()) {
+            if let Some(path) = paths.first() {
+                self.controller
+                    .dispatch(crate::actions::UserAction::LoadSgfFile(path.clone()));
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(FD_SGF_SAVE).map(|p| p.to_vec()) {
+            if let Some(path) = paths.first() {
+                self.controller
+                    .dispatch(crate::actions::UserAction::SaveSgf(path.clone()));
+            }
+        }
+        // Engine settings path browsers.
+        let engine = &mut self.ui.modals.settings.engine;
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_KATAGO) {
+            if let Some(p) = paths.first() {
+                engine.katago = p.display().to_string();
+                engine.katago_autofilled = true;
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_MODEL) {
+            if let Some(p) = paths.first() {
+                engine.model = p.display().to_string();
+                engine.model_autofilled = true;
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_HUMAN_MODEL) {
+            if let Some(p) = paths.first() {
+                engine.human_model = p.display().to_string();
+                engine.human_autofilled = true;
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_CONFIG) {
+            if let Some(p) = paths.first() {
+                engine.config_path = p.display().to_string();
+                engine.config_autofilled = true;
+            }
+        }
+
+        // One-shot triggers for opening the dialogs.
+        if std::mem::take(&mut self.ui.file.open_request) {
+            ui.show_file_dialog(
+                FD_SGF_OPEN,
+                cpui::FileDialog::open_file()
+                    .title("打开 SGF 棋谱")
+                    .filter("SGF 棋谱", &["sgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.save_request) {
+            let file_name = self
+                .controller
+                .game
+                .sgf_filename
+                .as_ref()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let mut dialog = cpui::FileDialog::save_file().title("保存 SGF 棋谱");
+            if let Some(name) = file_name {
+                dialog = dialog.file_name(name);
+            }
+            ui.show_file_dialog(FD_SGF_SAVE, dialog);
+        }
+
+        // Drag & drop .sgf loading.
+        for path in ui.dropped_files().to_vec() {
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("sgf"))
+            {
+                self.controller
+                    .dispatch(crate::actions::UserAction::LoadSgfFile(path));
+            }
+        }
+    }
+
+    fn tick(&mut self, ui: &mut Ui<'_>) {
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map(|last| now.duration_since(last).as_secs_f64().min(1.0))
+            .unwrap_or(0.0);
+        self.last_tick = Some(now);
+        let sound = self.controller.tick_timers(dt);
+        match sound {
+            ClockSound::Countdown if self.controller.config.timer.sound => {
+                self.sound.play_countdown()
+            }
+            ClockSound::Flagged if self.controller.config.timer.sound => {
+                self.sound.play_time_exceeded()
+            }
+            _ => {}
+        }
+        // Keep the clocks / PV animation ticking while a game is running.
+        let clocks_active = self.controller.config.timer.main_time > 0
+            || self.controller.config.timer.byo_periods > 0;
+        if clocks_active || self.controller.animating_pv.is_some() {
+            ui.request_repaint_after(Duration::from_millis(80));
+        }
+    }
 }
 
 impl App for KataApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if self.bus.is_none() {
-            self.bus = Some(UiBus::new(self.tx.clone(), app.waker()));
+            let bus = UiBus::new(self.tx.clone(), app.waker());
+            let sink_bus = bus.clone();
+            self.controller
+                .attach_engine_sink(Arc::new(move |ev| sink_bus.send(AppMsg::Engine(ev))));
+            self.bus = Some(bus);
         }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -50,10 +233,60 @@ impl App for KataApp {
             self.controller.config.ui_state.dark_mode,
             self.controller.config.ui_state.accent_seed,
         ));
-        ui.container(Style::column().w_fill().h_fill().p(16)).children(|ui| {
-            ui.text("KaTrain RS").text_size(20).font_bold();
-        });
+
+        // 1. File dialogs / drag-drop plumbing (unconditional polling first).
+        self.poll_file_dialogs(ui);
+
+        // 2. Load a command-line SGF once, on the first frame.
+        if let Some(path) = self.start_sgf.take() {
+            self.controller
+                .dispatch(crate::actions::UserAction::LoadSgfFile(path));
+        }
+
+        // 3. Escape guard: record modal state BEFORE rendering them.
+        let modal_was_open = MODAL_IDS.iter().any(|id| ui.is_dialog_open(*id));
+
+        // 4. Global shortcuts (skipped while a modal is open / typing).
+        crate::shortcuts::handle(ui, &mut self.controller, &mut self.ui, modal_was_open);
+
+        // 5. Clocks + PV animation.
+        self.tick(ui);
+
+        // 6. Layout: top bar, board + studio panel, modals on top.
+        let vm = BoardViewModel::build(&self.controller);
+        self.board_vm = vm.clone();
+        let background = ui.theme().background;
+        ui.container(Style::column().w_fill().h_fill().bg(background))
+            .children(|ui| {
+                controls::top_bar(ui, &mut self.controller, &mut self.ui);
+                ui.container(Style::row().w_fill().h_fill().p(10).gap(10).items_stretch())
+                    .children(|ui| {
+                        // The goban fills the remaining width next to the
+                        // fixed-width studio panel.
+                        crate::views::board::declare(
+                            ui,
+                            &mut self.controller,
+                            vm,
+                            &mut self.ui.board,
+                        );
+                        controls::studio_panel(ui, &mut self.controller, &mut self.ui);
+                    });
+                modals::declare_all(ui, &mut self.controller, &mut self.ui);
+            });
     }
 
-    fn paint(&mut self, _tag: u32, _frame: &mut Frame<'_>, _rect: Rect) {}
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        if tag != TAG_BOARD {
+            return;
+        }
+        let theme = BoardTheme::from_config(&self.controller.config.trainer.theme);
+        board::paint(
+            &self.board_vm,
+            &mut self.ui.board_cache,
+            theme,
+            &self.ui.board,
+            frame,
+            rect,
+        );
+    }
 }

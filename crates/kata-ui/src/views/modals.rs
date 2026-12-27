@@ -1,1 +1,589 @@
-//! All KaTrain modal dialogs (New Game, Engine, AI, Teacher, Timer, Report, Tsumego, Recovery).
+//! All modal dialogs: one-shot open triggers + Escape-safe rendering.
+//!
+//! The heavy settings dialogs (engine / AI / teacher) live in
+//! `modals/settings.rs`; this file holds the modal state machine and the
+//! remaining dialogs (new game, timer, re-analyze, tsumego, report,
+//! engine recovery).
+
+pub mod settings;
+
+use cpui::Ui;
+use kata_core::{PlayerType, Ruleset};
+
+use crate::actions::{NewGameParams, UserAction};
+use crate::app::AppUiState;
+use crate::controller::AppController;
+
+pub const DLG_NEW_GAME: &str = "new-game";
+pub const DLG_ENGINE: &str = "engine";
+pub const DLG_AI: &str = "ai";
+pub const DLG_TEACHER: &str = "teacher";
+pub const DLG_TIMER: &str = "timer";
+pub const DLG_REANALYZE: &str = "reanalyze";
+pub const DLG_TSUMEGO: &str = "tsumego";
+pub const DLG_REPORT: &str = "report";
+pub const DLG_RECOVERY: &str = "recovery";
+
+pub const MODAL_IDS: &[&str] = &[
+    DLG_NEW_GAME,
+    DLG_ENGINE,
+    DLG_AI,
+    DLG_TEACHER,
+    DLG_TIMER,
+    DLG_REANALYZE,
+    DLG_TSUMEGO,
+    DLG_REPORT,
+    DLG_RECOVERY,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalId {
+    NewGame,
+    Engine,
+    Ai,
+    Teacher,
+    Timer,
+    Reanalyze,
+    Tsumego,
+    Report,
+    Recovery,
+}
+
+/// New game dialog draft state.
+#[derive(Debug, Clone)]
+pub struct NewGameDraft {
+    pub size_index: usize,
+    pub custom_w: u32,
+    pub custom_h: u32,
+    pub komi: f64,
+    pub handicap: u32,
+    pub ruleset: usize,
+    pub black_kind: usize,
+    pub white_kind: usize,
+    pub ai_strategy: String,
+}
+
+impl Default for NewGameDraft {
+    fn default() -> Self {
+        Self {
+            size_index: 2,
+            custom_w: 19,
+            custom_h: 19,
+            komi: 6.5,
+            handicap: 0,
+            ruleset: 0,
+            black_kind: 0,
+            white_kind: 0,
+            ai_strategy: "ai:default".into(),
+        }
+    }
+}
+
+/// Timer dialog draft.
+#[derive(Debug, Clone)]
+pub struct TimerDraft {
+    pub main_time_min: u32,
+    pub byo_length: u32,
+    pub byo_periods: u32,
+    pub sound: bool,
+}
+
+/// Re-analyze dialog draft.
+#[derive(Debug, Clone)]
+pub struct ReanalyzeDraft {
+    pub visits: u32,
+    pub mistakes_only: bool,
+    pub use_range: bool,
+    pub range_start: u32,
+    pub range_end: u32,
+}
+
+/// Tsumego frame dialog draft.
+#[derive(Debug, Clone, Copy)]
+pub struct TsumegoDraft {
+    pub ko: bool,
+    pub margin: i32,
+}
+
+/// All modal UI state (one-shot open flags + input drafts).
+pub struct ModalState {
+    open_once: Option<ModalId>,
+    pub new_game: NewGameDraft,
+    pub timer: TimerDraft,
+    pub reanalyze: ReanalyzeDraft,
+    pub tsumego: TsumegoDraft,
+    pub recovery_message: String,
+    pub settings: settings::SettingsDrafts,
+}
+
+impl ModalState {
+    pub fn new() -> Self {
+        Self {
+            open_once: None,
+            new_game: NewGameDraft::default(),
+            timer: TimerDraft {
+                main_time_min: 10,
+                byo_length: 30,
+                byo_periods: 5,
+                sound: true,
+            },
+            reanalyze: ReanalyzeDraft {
+                visits: 500,
+                mistakes_only: false,
+                use_range: false,
+                range_start: 0,
+                range_end: 50,
+            },
+            tsumego: TsumegoDraft {
+                ko: false,
+                margin: 0,
+            },
+            recovery_message: String::new(),
+            settings: settings::SettingsDrafts::default(),
+        }
+    }
+
+    pub fn request(&mut self, id: ModalId) {
+        self.open_once = Some(id);
+    }
+
+    pub fn consume_open(&mut self, id: ModalId) -> bool {
+        if self.open_once == Some(id) {
+            self.open_once = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn player_type_from_kind(kind: usize, ai_strategy: &str) -> (PlayerType, String) {
+    match kind {
+        1 => (PlayerType::Human, "game:teach".to_string()),
+        2 => (PlayerType::Ai, ai_strategy.to_string()),
+        _ => (PlayerType::Human, "game:normal".to_string()),
+    }
+}
+
+/// Render every modal. Called once per frame near the end of `App::ui`.
+pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    // One-shot opens (never call ui.open_dialog every frame). The three
+    // settings dialogs handle their own triggers in `settings::declare`.
+    if state.modals.consume_open(ModalId::NewGame) {
+        sync_new_game(ctrl, state);
+        ui.open_dialog(DLG_NEW_GAME);
+    }
+    if state.modals.consume_open(ModalId::Timer) {
+        let timer = &ctrl.config.timer;
+        state.modals.timer = TimerDraft {
+            main_time_min: timer.main_time,
+            byo_length: timer.byo_length,
+            byo_periods: timer.byo_periods,
+            sound: timer.sound,
+        };
+        ui.open_dialog(DLG_TIMER);
+    }
+    if state.modals.consume_open(ModalId::Reanalyze) {
+        let visits = ctrl.config.engine.max_visits;
+        state.modals.reanalyze.visits = visits;
+        ui.open_dialog(DLG_REANALYZE);
+    }
+    if state.modals.consume_open(ModalId::Tsumego) {
+        ui.open_dialog(DLG_TSUMEGO);
+    }
+    if state.modals.consume_open(ModalId::Report) {
+        ui.open_dialog(DLG_REPORT);
+    }
+    if state.modals.consume_open(ModalId::Recovery) {
+        ui.open_dialog(DLG_RECOVERY);
+    }
+
+    // Engine death -> recovery dialog.
+    if let Some(recovery) = ctrl.take_engine_error() {
+        state.modals.recovery_message = format!(
+            "{}\n{}",
+            recovery.message,
+            recovery.code.as_deref().unwrap_or("")
+        );
+        state.modals.recovery_message = state.modals.recovery_message.trim().to_string();
+        ui.open_dialog(DLG_RECOVERY);
+    }
+
+    new_game_dialog(ui, ctrl, state);
+    timer_dialog(ui, ctrl, state);
+    reanalyze_dialog(ui, ctrl, state);
+    tsumego_dialog(ui, ctrl, state);
+    report_dialog(ui, ctrl, state);
+    recovery_dialog(ui, ctrl, state);
+    settings::declare(ui, ctrl, state);
+}
+
+fn sync_new_game(ctrl: &AppController, state: &mut AppUiState) {
+    let size = ctrl.game.tree.board_size;
+    let draft = &mut state.modals.new_game;
+    draft.size_index = match (size.x, size.y) {
+        (9, 9) => 0,
+        (13, 13) => 1,
+        (19, 19) => 2,
+        _ => 3,
+    };
+    draft.custom_w = size.x as u32;
+    draft.custom_h = size.y as u32;
+    draft.komi = ctrl.game.tree.komi;
+    draft.handicap = ctrl.config.game.handicap as u32;
+}
+
+fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_NEW_GAME).title("新对局").children(|ui| {
+        let draft = &mut state.modals.new_game;
+        ui.column().gap(10).w(420.0).children(|ui| {
+            let mut size_value = draft.size_index;
+            let changed = ui.segmented(&mut size_value).children(|group| {
+                group.item(0, "9路");
+                group.item(1, "13路");
+                group.item(2, "19路");
+                group.item(3, "自定义");
+            });
+            if changed {
+                draft.size_index = size_value;
+            }
+            if draft.size_index == 3 {
+                ui.row().gap(8).children(|ui| {
+                    ui.text("宽").text_sm();
+                    let mut w = draft.custom_w as i64;
+                    ui.number_input(&mut w, 5..=37).w(90);
+                    draft.custom_w = w.clamp(5, 37) as u32;
+                    ui.text("高").text_sm();
+                    let mut h = draft.custom_h as i64;
+                    ui.number_input(&mut h, 5..=37).w(90);
+                    draft.custom_h = h.clamp(5, 37) as u32;
+                });
+            }
+            ui.row().gap(8).children(|ui| {
+                ui.text("贴目").text_sm();
+                let mut komi = draft.komi as f32;
+                ui.number_input(&mut komi, -30.0..=30.0).decimals(1).w(110);
+                draft.komi = komi as f64;
+                ui.text("让子").text_sm();
+                let mut handicap = draft.handicap as i64;
+                ui.number_input(&mut handicap, 0..=9).w(90);
+                draft.handicap = handicap.clamp(0, 9) as u32;
+            });
+            let rulesets = [
+                (0usize, "日本规则"),
+                (1, "中国规则"),
+                (2, "韩国规则"),
+                (3, "美国规则"),
+                (4, " Tromp-Taylor"),
+                (5, "新西兰规则"),
+            ];
+            let mut ruleset = draft.ruleset;
+            ui.select(&mut ruleset, &rulesets).w(180);
+            draft.ruleset = ruleset;
+            ui.separator();
+            player_selector(ui, draft, "黑方", true);
+            player_selector(ui, draft, "白方", false);
+            if draft.black_kind == 2 || draft.white_kind == 2 {
+                let metadata = ctrl.ai_registry.list_metadata();
+                if !metadata.is_empty() {
+                    let options: Vec<(String, String)> = metadata
+                        .iter()
+                        .map(|m| (m.key.to_string(), m.key.to_string()))
+                        .collect();
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("AI 策略").text_sm();
+                        let mut strategy = draft.ai_strategy.clone();
+                        ui.select(&mut strategy, &options).w_fill();
+                        draft.ai_strategy = strategy;
+                    });
+                }
+            }
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_NEW_GAME);
+                }
+                if ui.button("开始对局").primary().clicked() {
+                    let draft = state.modals.new_game.clone();
+                    let size = match draft.size_index {
+                        0 => kata_core::BoardSize::square(9),
+                        1 => kata_core::BoardSize::square(13),
+                        2 => kata_core::BoardSize::square(19),
+                        _ => kata_core::BoardSize::new(
+                            draft.custom_w.clamp(5, 37) as u8,
+                            draft.custom_h.clamp(5, 37) as u8,
+                        ),
+                    };
+                    let ruleset = match draft.ruleset {
+                        1 => Ruleset::Chinese,
+                        2 => Ruleset::Korean,
+                        3 => Ruleset::Aga,
+                        4 => Ruleset::TrompTaylor,
+                        5 => Ruleset::NewZealand,
+                        _ => Ruleset::Japanese,
+                    };
+                    let (black_type, black_subtype) =
+                        player_type_from_kind(draft.black_kind, &draft.ai_strategy);
+                    let (white_type, white_subtype) =
+                        player_type_from_kind(draft.white_kind, &draft.ai_strategy);
+                    ctrl.dispatch(UserAction::NewGame(NewGameParams {
+                        board_size: size,
+                        komi: draft.komi,
+                        handicap: draft.handicap.clamp(0, 9) as u8,
+                        ruleset,
+                        black_type,
+                        black_subtype,
+                        white_type,
+                        white_subtype,
+                    }));
+                    ui.close_dialog(DLG_NEW_GAME);
+                }
+            });
+        });
+    });
+}
+
+fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black: bool) {
+    ui.row().gap(8).children(|ui| {
+        let stone_fill = if black {
+            cpui::Color::hex(0x1A1A1E)
+        } else {
+            cpui::Color::hex(0xF4F2EC)
+        };
+        ui.canvas(18, 18).pointer_events_none().paint(move |p| {
+            p.circle((9.0, 9.0), 7.5, 2.0, stone_fill);
+        });
+        ui.text(label).text_sm();
+        let mut kind = if black {
+            draft.black_kind
+        } else {
+            draft.white_kind
+        };
+        let changed = ui.segmented(&mut kind).small().children(|group| {
+            group.item(0, "人类");
+            group.item(1, "教学");
+            group.item(2, "AI");
+        });
+        if changed {
+            if black {
+                draft.black_kind = kind;
+            } else {
+                draft.white_kind = kind;
+            }
+        }
+    });
+}
+
+fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_TIMER).title("计时设置").children(|ui| {
+        let draft = &mut state.modals.timer;
+        ui.column().gap(10).w(360.0).children(|ui| {
+            ui.row().gap(8).children(|ui| {
+                ui.text("主用时(分)").text_sm().w(110.0);
+                let mut main = draft.main_time_min as i64;
+                ui.number_input(&mut main, 0..=600).w(120);
+                draft.main_time_min = main.clamp(0, 600) as u32;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("读秒(秒)").text_sm().w(110.0);
+                let mut len = draft.byo_length as i64;
+                ui.number_input(&mut len, 5..=120).w(120);
+                draft.byo_length = len.clamp(5, 120) as u32;
+            });
+            ui.row().gap(8).children(|ui| {
+                ui.text("读秒次数").text_sm().w(110.0);
+                let mut periods = draft.byo_periods as i64;
+                ui.number_input(&mut periods, 0..=10).w(120);
+                draft.byo_periods = periods.clamp(0, 10) as u32;
+            });
+            let mut sound = draft.sound;
+            ui.switch(&mut sound, "读秒提示音");
+            draft.sound = sound;
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_TIMER);
+                }
+                if ui.button("保存").primary().clicked() {
+                    let draft = state.modals.timer.clone();
+                    ctrl.config.timer.main_time = draft.main_time_min;
+                    ctrl.config.timer.byo_length = draft.byo_length;
+                    ctrl.config.timer.byo_periods = draft.byo_periods;
+                    ctrl.config.timer.sound = draft.sound;
+                    ui.close_dialog(DLG_TIMER);
+                }
+            });
+        });
+    });
+}
+
+fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_REANALYZE).title("重新分析").children(|ui| {
+        let draft = &mut state.modals.reanalyze;
+        ui.column().gap(10).w(380.0).children(|ui| {
+            ui.row().gap(8).children(|ui| {
+                ui.text("visits").text_sm();
+                let mut visits = draft.visits as i64;
+                ui.number_input(&mut visits, 10..=100_000).w(140);
+                draft.visits = visits.clamp(10, 100_000) as u32;
+            });
+            let mut mistakes = draft.mistakes_only;
+            ui.checkbox(&mut mistakes, "仅分析失误着法");
+            draft.mistakes_only = mistakes;
+            let mut use_range = draft.use_range;
+            ui.checkbox(&mut use_range, "限定手数范围");
+            draft.use_range = use_range;
+            if draft.use_range {
+                ui.row().gap(8).children(|ui| {
+                    let mut start = draft.range_start as i64;
+                    ui.number_input(&mut start, 0..=999).w(100);
+                    draft.range_start = start.clamp(0, 999) as u32;
+                    ui.text("至").text_sm();
+                    let mut end = draft.range_end as i64;
+                    ui.number_input(&mut end, 0..=999).w(100);
+                    draft.range_end = end.clamp(0, 999) as u32;
+                });
+            }
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_REANALYZE);
+                }
+                if ui.button("开始分析").primary().clicked() {
+                    let draft = state.modals.reanalyze.clone();
+                    let range = draft.use_range.then(|| {
+                        let (a, b) = (draft.range_start, draft.range_end);
+                        (a.min(b) as usize, a.max(b) as usize)
+                    });
+                    ctrl.dispatch(UserAction::ReAnalyzeGame {
+                        visits: draft.visits,
+                        mistakes_only: draft.mistakes_only,
+                        move_range: range,
+                    });
+                    ui.close_dialog(DLG_REANALYZE);
+                }
+            });
+        });
+    });
+}
+
+fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_TSUMEGO).title("死活题框架").children(|ui| {
+        let draft = &mut state.modals.tsumego;
+        ui.column().gap(10).w(320.0).children(|ui| {
+            let mut ko = draft.ko;
+            ui.checkbox(&mut ko, "保留打劫（允许劫材）");
+            draft.ko = ko;
+            ui.row().gap(8).children(|ui| {
+                ui.text("边距").text_sm();
+                let mut margin = draft.margin as f32;
+                ui.slider(&mut margin, -2.0..=5.0).w_fill();
+                draft.margin = margin.round() as i32;
+                ui.text(format!("{}", draft.margin)).text_sm().w(24.0);
+            });
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").clicked() {
+                    ui.close_dialog(DLG_TSUMEGO);
+                }
+                if ui.button("生成").primary().clicked() {
+                    let draft = state.modals.tsumego;
+                    ctrl.dispatch(UserAction::ApplyTsumegoFrame {
+                        ko: draft.ko,
+                        margin: draft.margin,
+                    });
+                    ui.close_dialog(DLG_TSUMEGO);
+                }
+            });
+        });
+    });
+}
+
+fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_REPORT).title("对局报告").children(|ui| {
+        let _ = state;
+        let report = ctrl.game_report();
+        let thresholds = &report.thresholds;
+        ui.column().gap(10).w(460.0).max_h(520.0).children(|ui| {
+            ui.row().gap(12).children(|ui| {
+                report_player_card(ui, "黑", &report.black, thresholds);
+                report_player_card(ui, "白", &report.white, thresholds);
+            });
+            ui.text("失误分布（按损失点数分级）")
+                .text_sm()
+                .font_semibold();
+            ui.column().gap(4).children(|ui| {
+                for (i, bucket) in thresholds.iter().enumerate() {
+                    let black = report.black.mistake_buckets.get(i).copied().unwrap_or(0);
+                    let white = report.white.mistake_buckets.get(i).copied().unwrap_or(0);
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text(format!(">{bucket:.1} 目")).text_sm().w(90.0);
+                        ui.text(format!("黑 {black}")).text_sm().w(80.0);
+                        ui.text(format!("白 {white}")).text_sm().w(80.0);
+                    });
+                }
+            });
+            if ui.button("关闭").primary().clicked() {
+                ui.close_dialog(DLG_REPORT);
+            }
+        });
+    });
+}
+
+fn report_player_card(
+    ui: &mut Ui<'_>,
+    label: &str,
+    stats: &kata_ai::PlayerReportStats,
+    _thresholds: &[f64],
+) {
+    use cpui::Style;
+    let t = ui.theme();
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(12)
+            .gap(6)
+            .bg(t.muted)
+            .rounded(t.radius),
+    )
+    .children(|ui| {
+        ui.text(label).font_semibold();
+        crate::cpui_compat::stat_card(
+            ui,
+            "准确率",
+            &stats
+                .accuracy
+                .map(|a| format!("{a:.1}%"))
+                .unwrap_or_else(|| "-".into()),
+        );
+        crate::cpui_compat::stat_card(
+            ui,
+            "估计段位",
+            &stats
+                .estimated_rank
+                .map(|r| kata_ai::format_rank_label(r, kata_core::Lang::ZhCn))
+                .unwrap_or_else(|| "-".into()),
+        );
+        crate::cpui_compat::stat_card(ui, "着数", &stats.num_moves.to_string());
+        crate::cpui_compat::stat_card(ui, "平均损失", &format!("{:.2}", stats.mean_point_loss));
+        crate::cpui_compat::stat_card(ui, "最大损失", &format!("{:.2}", stats.max_point_loss));
+    });
+}
+
+fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    ui.dialog(DLG_RECOVERY).title("引擎异常").children(|ui| {
+        let message = state.modals.recovery_message.clone();
+        ui.column().gap(12).w(420.0).children(|ui| {
+            ui.text(&message).text_sm();
+            ui.row().gap(8).justify_end().children(|ui| {
+                if ui.button("重启引擎").primary().clicked() {
+                    ctrl.dispatch(UserAction::RestartEngine);
+                    ui.close_dialog(DLG_RECOVERY);
+                }
+                if ui.button("打开引擎设置").clicked() {
+                    ui.close_dialog(DLG_RECOVERY);
+                    state.modals.request(ModalId::Engine);
+                }
+                if ui.button("忽略").clicked() {
+                    ui.close_dialog(DLG_RECOVERY);
+                }
+            });
+        });
+    });
+}
