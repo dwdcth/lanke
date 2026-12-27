@@ -18,7 +18,6 @@ mod comment;
 
 pub(crate) use comment::node_comment;
 
-const PROGRAM_NAME: &str = "KaTrainRS";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GameCommentOptions {
@@ -85,10 +84,11 @@ impl Game {
     /// including the handicap fallback for Fox-style SGFs and shortcut
     /// restoration from `KTSID`/`KTSF`.
     pub fn from_tree(mut tree: GameTree, sgf_filename: Option<PathBuf>) -> Result<Self, CoreError> {
+        // recognize both "KaTrain" and "KaTrainRS" as our own saves
         let external_game = !tree
             .node(tree.root)
             .get_property("AP")
-            .is_some_and(|ap| ap.contains(PROGRAM_NAME));
+            .is_some_and(|ap| ap.contains("KaTrain"));
         let handicap = tree
             .node(tree.root)
             .get_property("HA")
@@ -118,14 +118,15 @@ impl Game {
         {
             tree.place_handicap_stones(handicap);
         }
-        // restore shortcuts from KTSID/KTSF
+        // restore shortcuts from KTSID/KTSF (upstream keys the map by the raw
+        // string value, so non-numeric ids work too)
         let nodes = tree.nodes_in_tree();
-        let shortcut_ids: Vec<(usize, NodeId)> = nodes
+        let shortcut_ids: Vec<(String, NodeId)> = nodes
             .iter()
             .filter_map(|&n| {
                 tree.node(n)
                     .get_property("KTSID")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .map(|v| v.trim().to_string())
                     .map(|id| (id, n))
             })
             .collect();
@@ -133,7 +134,7 @@ impl Game {
             if let Some(sid) = tree
                 .node(n)
                 .get_property("KTSF")
-                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|v| v.trim().to_string())
                 && let Some(&(_, from)) = shortcut_ids.iter().find(|(id, _)| *id == sid)
             {
                 tree.add_shortcut(from, n);
@@ -185,6 +186,15 @@ impl Game {
     pub fn play(&mut self, mv: Move, ignore_ko: bool) -> Result<NodeId, CoreError> {
         self.board.play_move(mv, &self.tree.ruleset, ignore_ko)?;
         let child = self.tree.play_child(self.current, mv);
+        let child_has_setup = !self.tree.node(child).placements.is_empty()
+            || !self.tree.node(child).clear_placements.is_empty();
+        if child_has_setup {
+            // placements/AE change the board beyond the played move: the
+            // incrementally-updated board (and any cached snapshot for this
+            // child) would be stale — rebuild from scratch instead
+            let _ = self.board.rebuild_from_path(&self.tree, child);
+            self.board_cache.remove(&child);
+        }
         self.board_cache.insert(child, self.board.clone());
         self.current = child;
         Ok(child)
@@ -205,9 +215,15 @@ impl Game {
             self.board = cached;
             return Ok(());
         }
-        self.current = id;
-        let result = self.board.rebuild_from_path(&self.tree, id);
-        self.board_cache.insert(id, self.board.clone());
+        // rebuild into a scratch board and commit only on success so a failed
+        // replay never leaves a half-mutated state
+        let mut rebuilt = BoardState::new(self.tree.board_size);
+        let result = rebuilt.rebuild_from_path(&self.tree, id);
+        if result.is_ok() {
+            self.current = id;
+            self.board = rebuilt;
+            self.board_cache.insert(id, self.board.clone());
+        }
         result
     }
 
@@ -236,6 +252,7 @@ impl Game {
                     self.tree.node_mut(parent).children.retain(|&c| c != cn);
                     self.current = parent;
                     let _ = self.board.rebuild_from_path(&self.tree, parent);
+                    self.invalidate_board_cache();
                 }
             }
             return;
@@ -325,6 +342,9 @@ impl Game {
     /// Navigate to the previous/next mistake (>= `threshold` points lost),
     /// skipping AI moves. Mirrors upstream `undo/redo(stop_on_mistake=...)`.
     pub fn find_mistake(&mut self, dir: MistakeNavigation, threshold: f64) -> bool {
+        if self.insert_mode {
+            return false;
+        }
         let is_player_checked = |game: &Game, node: NodeId| -> bool {
             game.tree
                 .node(node)
@@ -426,13 +446,13 @@ impl Game {
                 let mut num_copied = 0usize;
                 loop {
                     let node = self.tree.node(copy_from);
-                    let moves: Vec<Move> = node
-                        .placements
-                        .iter()
-                        .chain(node.moves.iter())
-                        .copied()
-                        .collect();
-                    let properties = node.properties.clone();
+                    // keep AB/AW setup stones separate from played moves
+                    // (upstream copies move_with_placements but stores AB/AW
+                    // back as properties, not as moves)
+                    let moves: Vec<Move> = node.moves.clone();
+                    let mut properties = node.properties.clone();
+                    properties.remove("AB");
+                    properties.remove("AW");
                     let mut stop = false;
                     for m in moves {
                         if already_inserted.contains(&m) {
@@ -465,8 +485,12 @@ impl Game {
                 }
                 // recompute the board from the (possibly extended) path
                 let _ = self.board.rebuild_from_path(&self.tree, self.current);
+                self.insert_after = None;
+                self.invalidate_board_cache();
                 Ok(Some(num_copied))
             } else {
+                self.insert_after = None;
+                self.invalidate_board_cache();
                 Ok(Some(0))
             }
         }
@@ -546,7 +570,9 @@ impl Game {
         }
         let prisoners_w = self.board.prisoners_white;
         let prisoners_b = self.board.prisoners_black;
-        let score = (num_sq[4] as f64 - num_sq[0] as f64)
+        // upstream game.py:368: sum(t * n) = 2*(dead B - dead W counted as
+        // ±2) + (territory ±1) — dead stones count double against the owner
+        let score = 2.0 * (num_sq[4] as f64 - num_sq[0] as f64)
             + (num_sq[3] as f64 - num_sq[1] as f64)
             + prisoners_w as f64
             - prisoners_b as f64
@@ -646,8 +672,46 @@ impl Game {
         path: &std::path::Path,
         opts: &SgfSaveOptions,
     ) -> Result<(), CoreError> {
+        // refresh root player info (upstream does this in save; skipped for
+        // external games so their original player names survive)
+        if !self.external_game {
+            let root = self.tree.root;
+            let (b_name, w_name, b_rank, w_rank) = {
+                let b = self.player_info(crate::types::Color::Black);
+                let w = self.player_info(crate::types::Color::White);
+                (
+                    b.name.clone(),
+                    w.name.clone(),
+                    b.sgf_rank.clone(),
+                    w.sgf_rank.clone(),
+                )
+            };
+            if !b_name.is_empty() {
+                self.tree.node_mut(root).set_property("PB", b_name);
+            }
+            if !w_name.is_empty() {
+                self.tree.node_mut(root).set_property("PW", w_name);
+            }
+            if let Some(rank) = b_rank {
+                self.tree.node_mut(root).set_property("BR", rank);
+            }
+            if let Some(rank) = w_rank {
+                self.tree.node_mut(root).set_property("WR", rank);
+            }
+            if let Some(end) = self
+                .tree
+                .node(self.current)
+                .end_state
+                .clone()
+                .or_else(|| self.end_result_with_lang(crate::i18n::Lang::default()))
+            {
+                self.tree.node_mut(root).set_property("RE", end);
+            }
+        }
         let sgf = crate::sgf::serialize_sgf(&self.tree, opts);
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, sgf)?;

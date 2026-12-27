@@ -311,3 +311,103 @@ fn next_player_and_depth() {
     assert_eq!(tree.node(n2).get_property("W"), Some(""));
     assert!(tree.node(n2).is_pass());
 }
+
+use crate::sgf::{SgfSaveOptions, parse_sgf};
+
+#[test]
+fn set_analysis_kt_roundtrip_parent_child_no_duplicate_pv() {
+    // set_analysis syncs the child's move into the PARENT's move map; the
+    // KT payload must never carry a duplicate "pv" JSON key after that.
+    let mut tree = GameTree::new(BoardSize::square(9), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 4, 4));
+    let response = crate::analysis::AnalysisResponse {
+        id: "q1".into(),
+        move_infos: vec![crate::analysis::MoveInfo {
+            move_gtp: "C3".into(),
+            order: 0,
+            visits: 10,
+            score_lead: 1.0,
+            pv: vec!["C3".into(), "E5".into()],
+            ..Default::default()
+        }],
+        root_info: Some(RootInfo {
+            score_lead: 1.0,
+            winrate: 0.55,
+            visits: 10,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    tree.set_analysis(n1, &response, None, false, None, false);
+    // give the ROOT its own complete analysis so its KT is saved too
+    let root_response = crate::analysis::AnalysisResponse {
+        id: "q0".into(),
+        move_infos: vec![crate::analysis::MoveInfo {
+            move_gtp: "E5".into(),
+            order: 0,
+            visits: 12,
+            score_lead: 1.2,
+            pv: vec!["E5".into(), "C3".into()],
+            ..Default::default()
+        }],
+        root_info: Some(RootInfo {
+            score_lead: 1.2,
+            winrate: 0.56,
+            visits: 12,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    tree.set_analysis(tree.root, &root_response, None, false, None, false);
+    // child's root extra carries pv; parent's move entry must NOT carry it twice
+    let parent_move = tree
+        .node(tree.root)
+        .analysis
+        .moves
+        .get("E5")
+        .expect("parent move entry synced")
+        .clone();
+    assert!(!parent_move.extra.contains_key("pv"));
+    let serialized = serde_json::to_string(&parent_move).unwrap();
+    assert_eq!(
+        serialized.matches("\"pv\"").count(),
+        1,
+        "duplicate pv key: {serialized}"
+    );
+    // full KT SGF round-trip through both nodes
+    let opts = SgfSaveOptions {
+        save_analysis: true,
+        ..SgfSaveOptions::default()
+    };
+    let sgf = crate::sgf::serialize_sgf(&tree, &opts);
+    assert!(sgf.contains("KT["), "{sgf}");
+    let re = crate::sgf::parse_sgf(&sgf).unwrap();
+    let mut re = re;
+    let root_child = re.node(re.root).children[0];
+    assert!(re.load_sgf_analysis(re.root));
+    assert!(re.load_sgf_analysis(root_child));
+    assert!(re.node(re.root).analysis.is_complete());
+    assert!(re.node(root_child).analysis.is_complete());
+}
+
+#[test]
+fn handicap_game_sets_initial_player_white() {
+    let mut tree = GameTree::new(BoardSize::square(19), 0.5, Ruleset::Japanese);
+    tree.place_handicap_stones(4);
+    assert_eq!(tree.initial_player, Color::White, "4-stone handicap: W first");
+    assert_eq!(tree.next_player(tree.root), Color::White);
+    let n1 = tree.play_child(tree.root, Move::play(Color::White, 3, 3));
+    assert_eq!(tree.node(n1).player(), Some(Color::White));
+    assert_eq!(tree.next_player(n1), Color::Black);
+}
+
+#[test]
+fn tsumego_pl_and_ab_first_move_black() {
+    // AB[dd][pd];B[qf] — explicit black continuation wins over the AB heuristic
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]AB[dd][pd];B[qf])").unwrap();
+    assert_eq!(tree.initial_player, Color::Black);
+    assert_eq!(tree.next_player(tree.root), Color::Black);
+    // explicit PL on root
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]PL[W];B[aa])").unwrap();
+    assert_eq!(tree.initial_player, Color::White);
+}

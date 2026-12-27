@@ -506,7 +506,9 @@ impl Config {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
@@ -542,6 +544,12 @@ fn migrate_mode_overlays(
     if let Some(v) = get_bool("ownership") {
         overlays.ownership = v;
     }
+    // remove the migrated section so a later save + restart never re-applies
+    // the legacy values over the user's newer toggles
+    mode.remove("analysis_controls");
+    if mode.is_empty() {
+        extra.remove(mode_key);
+    }
 }
 
 /// Default AI strategy settings, mirroring the `ai` section of upstream
@@ -568,7 +576,7 @@ fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
                 "tenuki_penalty": 0.5
             }),
         ),
-        ("ai:settle", serde_json::json!({})),
+        ("ai:settle", serde_json::json!({"pick_override": 0.95, "stddev": 1.5, "pick_n": 5, "pick_frac": 0.3, "attach_penalty": 1.0, "tenuki_penalty": 0.5, "settled_weight": 1.0, "opponent_fac": 0.5, "max_points_lost": 1.75, "min_visits": 3})),
         (
             "ai:p:weighted",
             serde_json::json!({"weaken_fac": 1.25, "pick_override": 1.0, "lower_bound": 0.001}),
@@ -593,7 +601,7 @@ fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
             "ai:p:territory",
             serde_json::json!({"pick_override": 0.95, "pick_n": 5, "pick_frac": 0.3, "threshold": 3.5, "line_weight": 2, "endgame": 0.4}),
         ),
-        ("ai:p:rank", serde_json::json!({"kyu_rank": 4.0})),
+        ("ai:p:rank", serde_json::json!({"kyu_rank": 4})),
         (
             "ai:human",
             serde_json::json!({"human_kyu_rank": 8, "modern_style": false}),

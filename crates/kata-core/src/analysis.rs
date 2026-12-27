@@ -157,7 +157,35 @@ impl AnalysisData {
             Some(cur) => {
                 let min_order = cur.order.min(info.order);
                 if cur.visits < info.visits {
+                    // upstream `cur.update(move_analysis)` only overwrites keys
+                    // PRESENT in the incoming dict; a MoveInfo built from
+                    // RootInfo lacks prior/lcb/pv etc, so keep the existing
+                    // values for fields the new info does not carry
                     info.order = min_order;
+                    if info.prior == 0.0 {
+                        info.prior = cur.prior;
+                    }
+                    if info.lcb == 0.0 {
+                        info.lcb = cur.lcb;
+                    }
+                    if info.utility_lcb == 0.0 {
+                        info.utility_lcb = cur.utility_lcb;
+                    }
+                    if info.edge_visits == 0 {
+                        info.edge_visits = cur.edge_visits;
+                    }
+                    if info.score_mean == 0.0 {
+                        info.score_mean = cur.score_mean;
+                    }
+                    if info.human_prior.is_none() {
+                        info.human_prior = cur.human_prior;
+                    }
+                    if info.ownership.is_none() {
+                        info.ownership = cur.ownership.clone();
+                    }
+                    if info.pv.is_empty() {
+                        info.pv = cur.pv.clone();
+                    }
                     *cur = info;
                 } else {
                     cur.order = min_order;

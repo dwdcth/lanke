@@ -149,6 +149,11 @@ impl Parser {
                         .chars()
                         .filter(|ch| !ch.is_ascii_lowercase())
                         .collect();
+                    if normalized.is_empty() {
+                        return Err(CoreError::SgfParse(format!(
+                            "Property {ident:?} normalizes to an empty identifier"
+                        )));
+                    }
                     raw[current].add_list(&normalized, values);
                 }
                 other => {

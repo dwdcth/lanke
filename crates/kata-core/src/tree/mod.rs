@@ -55,7 +55,11 @@ impl GameNode {
             note: String::new(),
             move_number: 0,
             time_used: 0.0,
-            undo_threshold: 0.5,
+            // upstream game_node.py:51: random draw for fractional undo prompts
+            undo_threshold: {
+                // `gen` is a reserved keyword in edition 2024; uniform draw
+                rand::Rng::gen_range(&mut rand::thread_rng(), 0.0..1.0)
+            },
             end_state: None,
             shortcuts_to: Vec::new(),
             shortcut_from: None,
@@ -132,19 +136,17 @@ impl GameTree {
 
     pub fn next_player(&self, id: NodeId) -> Color {
         let node = self.node(id);
-        if let Some(p) = node.player() {
-            return p.opponent();
-        }
+        // explicit PL wins over everything (pysgf semantics) — tsumego frames
+        // and handicap SGFs rely on it
         if let Some(pl) = node.get_property("PL").and_then(Color::from_str_code) {
             return pl;
         }
+        if let Some(p) = node.player() {
+            return p.opponent();
+        }
         if node.is_root() {
-            if !node.placements.is_empty()
-                && node.placements.iter().all(|m| m.player == Color::Black)
-                && node.placements.len() >= 2
-            {
-                return Color::White;
-            }
+            // handicap / AB-only games set initial_player at parse or via
+            // place_handicap_stones; do not second-guess it here
             return self.initial_player;
         }
         node.parent
@@ -258,12 +260,19 @@ impl GameTree {
                     node.analysis.human_policy = response.human_policy.clone();
                 }
                 if !additional_moves && roi.is_none() {
-                    let mut rinfo = root_info.clone().unwrap_or_default();
+                    // Do NOT fabricate an all-zero RootInfo when the response
+                    // carried none (e.g. terminate acknowledgements).
+                    let Some(mut rinfo) = root_info.clone() else {
+                        return;
+                    };
                     if let (Some(parent_id), Some(mv)) = (parent, primary) {
                         let mut pv = vec![mv.to_gtp()];
                         if let Some(first) = response.move_infos.first() {
                             pv.extend(first.pv.iter().cloned());
                         }
+                        // build the parent's move entry BEFORE storing the pv
+                        // on the root so the two never share a key
+                        let info = root_info_move(&rinfo, mv.to_gtp(), pv.clone());
                         let pv_json: Vec<serde_json::Value> = pv
                             .iter()
                             .map(|s| serde_json::Value::String(s.clone()))
@@ -273,7 +282,6 @@ impl GameTree {
                         rinfo
                             .extra
                             .insert("pv".to_string(), serde_json::Value::Array(pv_json));
-                        let info = root_info_move(&rinfo, mv.to_gtp(), pv);
                         self.node_mut(node_id).analysis.root = Some(rinfo);
                         // update analysis in parent for consistency
                         self.node_mut(parent_id).analysis.update_move_analysis(info);
@@ -340,6 +348,7 @@ impl GameTree {
     /// `place_handicap_stones` (standard hoshi for any board size, square
     /// grid layout for >9 handicaps on square boards).
     pub fn place_handicap_stones(&mut self, handicap: u8) {
+        let handicap_before = self.node(self.root).placements.len();
         let bx = self.board_size.x;
         let by = self.board_size.y;
         if bx.min(by) < 3 {
@@ -412,9 +421,27 @@ impl GameTree {
             .iter()
             .filter_map(|v| Move::from_sgf(v, board_size, Color::Black).ok())
             .collect();
-        let node = self.node_mut(root);
-        node.properties.insert("AB".to_string(), values);
-        node.placements = placements;
+        {
+            let node = self.node_mut(root);
+            node.properties.insert("AB".to_string(), values);
+            node.placements = placements;
+        }
+        // >= 2 black handicap stones with no PL / AW / first-B-move: white
+        // plays first (upstream sends initialPlayer "W" for handicap games)
+        let root_node = self.node(self.root);
+        let placed = root_node.placements.len() - handicap_before;
+        let has_pl = root_node.get_property("PL").is_some();
+        let has_aw = root_node
+            .properties
+            .get("AW")
+            .is_some_and(|v| !v.is_empty());
+        let first_child_is_black = root_node
+            .children
+            .first()
+            .is_some_and(|&c| self.node(c).player() == Some(Color::Black));
+        if placed >= 2 && !has_pl && !has_aw && !first_child_is_black {
+            self.initial_player = Color::White;
+        }
     }
 
     /// Collapse the branch between `from` and `to` into a shortcut
@@ -512,6 +539,19 @@ impl GameTree {
 /// Build the `MoveInfo` shape upstream creates with
 /// `{"pv": pv, **analysis_json["rootInfo"]}`.
 fn root_info_move(r: &RootInfo, move_gtp: String, pv: Vec<String>) -> MoveInfo {
+    // Strip keys colliding with MoveInfo's named (camelCase) fields so the
+    // serialized KT payload never carries duplicate JSON keys.
+    const MOVE_INFO_KEYS: &[&str] = &[
+        "move", "visits", "edgeVisits", "winrate", "scoreLead", "scoreMean",
+        "scoreSelfplay", "scoreStdev", "prior", "humanPrior", "utility",
+        "utilityLcb", "lcb", "order", "pv", "ownership", "isSymmetryOf",
+    ];
+    let extra = r
+        .extra
+        .iter()
+        .filter(|(k, _)| !MOVE_INFO_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     MoveInfo {
         move_gtp,
         visits: r.visits,
@@ -522,7 +562,7 @@ fn root_info_move(r: &RootInfo, move_gtp: String, pv: Vec<String>) -> MoveInfo {
         utility: r.utility,
         order: ADDITIONAL_MOVE_ORDER,
         pv,
-        extra: r.extra.clone(),
+        extra,
         ..MoveInfo::default()
     }
 }

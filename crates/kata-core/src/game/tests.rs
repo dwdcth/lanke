@@ -464,3 +464,48 @@ fn region_of_interest_normalized() {
 }
 
 
+
+#[test]
+fn manual_score_counts_dead_stones_double() {
+    // 5x5: black owns the left (2 territory points at 1.0), white the right;
+    // one DEAD black stone sits in white territory (-1.0) and one dead white
+    // stone sits in black territory (+1.0).
+    let mut game = Game::new(BoardSize::square(5), 0.5, Ruleset::Japanese, 0);
+    for mv in [b(0, 1), w(4, 3), b(1, 0), w(3, 4), b(0, 4), w(4, 4), b(2, 2), w(2, 3)] {
+        game.play(mv, false).unwrap();
+    }
+    let current = game.current;
+    // stones on board: B(0,1) B(1,0) B(0,4) B(2,2) / W(4,3) W(3,4) W(4,4) W(2,3)
+    // dead: B(0,4) and B(2,2) under white ownership, W(2,3) under black
+    let mut ownership = vec![0.0f32; 25];
+    for y in 0..5u8 {
+        for x in 0..5u8 {
+            let ix = (4 - y) as usize * 5 + x as usize; // katago top-first
+            let val = match (x, y) {
+                // empty territory: 6 black points, 4 white points
+                (0, 0) | (0, 2) | (1, 1) | (1, 2) | (1, 3) | (2, 4) => 0.95,
+                (3, 3) | (3, 1) | (4, 1) | (4, 2) => -0.95,
+                // dead stones (opposing ownership on real stones)
+                (0, 4) | (2, 2) => -0.95, // dead black
+                (2, 3) => 0.95,           // dead white
+                // living stones' own areas
+                (0, 1) | (1, 0) => 0.95,
+                (4, 3) | (3, 4) | (4, 4) => -0.95,
+                _ => 0.0,
+            };
+            ownership[ix] = val;
+        }
+    }
+    let parent = game.tree.node(current).parent.unwrap();
+    game.tree.node_mut(parent).analysis.ownership = Some(ownership.clone());
+    game.tree.node_mut(current).analysis.ownership = Some(ownership);
+    game.tree.node_mut(current).analysis.root = Some(RootInfo {
+        score_lead: 0.0,
+        ..RootInfo::default()
+    });
+    let score = game.manual_score_with_lang(Lang::En).expect("scorable");
+    // territory: 6 black - 4 white = +2; dead stones: 2 dead B (-2x2) + 1 dead
+    // W (+2x1) = -2; komi 0.5 for white => 2 - 2 - 0.5 = -0.5 -> W+0.5.
+    // (Without the x2 factor the buggy code would produce B+0.5.)
+    assert_eq!(score, "W+0.5", "dead stones must count double");
+}

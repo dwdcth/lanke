@@ -21,6 +21,9 @@ pub struct BoardState {
     /// Number of white stones captured (by black).
     pub prisoners_white: u32,
     pub last_capture: Vec<Coord>,
+    /// Colour of the stones in `last_capture` (ko must recapture the SAME
+    /// colour; frozen `last_capture` keeps coords only).
+    last_capture_color: Option<Color>,
     /// chain id per intersection (`EMPTY_CHAIN` = empty), same indexing as `grid`.
     chain_ids: Vec<i32>,
     /// chain id -> stones of the chain (empty once captured / merged away).
@@ -36,6 +39,7 @@ impl BoardState {
             prisoners_black: 0,
             prisoners_white: 0,
             last_capture: Vec::new(),
+            last_capture_color: None,
             chain_ids: vec![EMPTY_CHAIN; len],
             chains: Vec::new(),
         }
@@ -87,6 +91,7 @@ impl BoardState {
         self.prisoners_black = 0;
         self.prisoners_white = 0;
         self.last_capture.clear();
+        self.last_capture_color = None;
     }
 
     fn neighbours(&self, c: Coord) -> Vec<Coord> {
@@ -129,17 +134,22 @@ impl BoardState {
     }
 
     fn remove_stones(&mut self, stones: &[Coord]) {
+        let mut captured_color = None;
         for &s in stones {
-            if let Some(color) = self.grid[self.idx(s)] {
+            let i = self.idx(s);
+            if let Some(color) = self.grid[i] {
                 match color {
                     Color::Black => self.prisoners_black += 1,
                     Color::White => self.prisoners_white += 1,
                 }
+                captured_color = Some(color);
             }
-            let i = self.idx(s);
             self.grid[i] = None;
             self.chain_ids[i] = EMPTY_CHAIN;
             self.last_capture.push(s);
+        }
+        if !stones.is_empty() {
+            self.last_capture_color = captured_color;
         }
     }
 
@@ -156,8 +166,10 @@ impl BoardState {
         // same point and by the same colour, is either ko or snapback.
         let ko_or_snapback = mv.coords.is_some()
             && self.last_capture.len() == 1
-            && self.last_capture[0] == mv.coords.expect("checked");
+            && self.last_capture[0] == mv.coords.expect("checked")
+            && self.last_capture_color == Some(mv.player);
         self.last_capture.clear();
+        self.last_capture_color = None;
 
         let Some(c) = mv.coords else {
             return Ok(()); // pass: only clears the ko marker (done above)

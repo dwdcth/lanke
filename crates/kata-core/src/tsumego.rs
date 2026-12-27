@@ -6,7 +6,7 @@
 
 use crate::error::CoreError;
 use crate::game::Game;
-use crate::types::{Color, Move};
+use crate::types::{Color, Move, RegionOfInterest};
 
 const NEAR_TO_EDGE: i32 = 2;
 const OFFENCE_TO_WIN: f64 = 5.0;
@@ -16,6 +16,9 @@ pub struct TsumegoFrameResult {
     pub placements: Vec<Move>,
     pub next_player: Color,
     pub komi: f64,
+    /// Bounding region of the problem (upstream `katrain_region`), for the
+    /// automatic ROI after framing.
+    pub analysis_region: Option<RegionOfInterest>,
 }
 
 /// Stones of the problem before framing (`stone_from_str`).
@@ -64,13 +67,23 @@ pub fn tsumego_frame_nodes(
             whites.push(mv);
         }
     }
-    let _analysis_region = get_analysis_region(&region_pos);
+    // upstream tsumego_frame.py:25-27 returns (region_j, region_i)
+    let analysis_region = get_analysis_region(&region_pos).and_then(|(ri, rj)| {
+        RegionOfInterest::normalized(
+            rj.0.clamp(0, 255) as u8,
+            rj.1.clamp(0, 255) as u8,
+            ri.0.clamp(0, 255) as u8,
+            ri.1.clamp(0, 255) as u8,
+            game.tree.board_size,
+        )
+    });
     let mut placements = blacks;
     placements.extend(whites);
     Ok(TsumegoFrameResult {
         placements,
         next_player: game.next_player(),
         komi,
+        analysis_region,
     })
 }
 

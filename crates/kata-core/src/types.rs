@@ -217,6 +217,10 @@ impl Move {
         if x >= board_size.x || y_top >= board_size.y {
             return Err(CoreError::InvalidCoord(s.into()));
         }
+        // reject trailing garbage like "abcd" or "a1"
+        if chars.next().is_some() {
+            return Err(CoreError::InvalidCoord(s.into()));
+        }
         Ok(Self::play(player, x, board_size.y - 1 - y_top))
     }
 
@@ -263,8 +267,8 @@ impl Ruleset {
             "cn" | "chinese" => Self::Chinese,
             "ko" | "korean" => Self::Korean,
             "aga" => Self::Aga,
-            "tt" | "tromp-taylor" => Self::TrompTaylor,
-            "nz" | "new zealand" | "new-zealand" => Self::NewZealand,
+            "tt" | "tromp-taylor" | "tromp_taylor" => Self::TrompTaylor,
+            "nz" | "new zealand" | "new-zealand" | "new_zealand" => Self::NewZealand,
             "stone_scoring" | "stone-scoring" => Self::StoneScoring,
             _ => Self::Japanese,
         }

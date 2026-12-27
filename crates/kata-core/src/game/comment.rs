@@ -160,7 +160,7 @@ pub(crate) fn node_comment(
         ));
     }
     if let Some(cvalues) = node.properties.get("C") {
-        text += &format!("\n[u]SGF Comments:[/u]\n{}", cvalues.join("\n"));
+        text += &format!("\nSGF Comments:\n{}", cvalues.join("\n"));
     }
     text
 }
