@@ -6,8 +6,8 @@
 
 use kata_ai::AiRegistry;
 use kata_core::{
-    AppMode, Config, Game, MistakeNavigation, Move, NodeId, PlayerType, SgfSaveOptions,
-    tsumego_frame_nodes,
+    AppMode, Config, Game, MistakeNavigation, Move, NodeId, PRIORITY_DEFAULT, PlayerType,
+    SgfSaveOptions, tsumego_frame_nodes,
 };
 use kata_engine::{AnalysisEngine, EngineStatus, create_engine};
 use std::path::Path;
@@ -274,10 +274,10 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::DeleteBranch(id) => {
-                if let Some(parent) = self.game.tree.delete_branch(id) {
-                    if self.game.current == id {
-                        self.game.current = parent;
-                    }
+                if let Some(parent) = self.game.tree.delete_branch(id)
+                    && self.game.current == id
+                {
+                    self.game.current = parent;
                 }
                 self.bump_board();
             }
@@ -578,7 +578,7 @@ impl AppController {
             let per_step = (self.config.general.anim_pv_time
                 / self.config.general.anim_pv_moves.max(1) as f64)
                 .max(0.02);
-            self.pv_timer = self.pv_timer + dt;
+            self.pv_timer += dt;
             while self.pv_timer >= per_step {
                 self.pv_timer -= per_step;
                 self.pv_step(true);

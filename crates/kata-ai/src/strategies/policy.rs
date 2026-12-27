@@ -26,9 +26,7 @@ pub(crate) fn should_play_top_move(
     override_threshold: f64,
     overridetwo: f64,
 ) -> Option<(Move, String)> {
-    let Some(&(top_policy, top_move)) = policy_moves.first() else {
-        return None;
-    };
+    let &(top_policy, top_move) = policy_moves.first()?;
     if top_5_pass {
         return Some((
             top_move,
@@ -192,7 +190,7 @@ fn policy_generate(
         .iter()
         .any(|(_, mv)| mv.is_pass());
     if top_5_pass {
-        let (mv, _) = view.policy_moves[0];
+        let (_, mv) = view.policy_moves[0];
         return Ok(AiMoveDecision {
             mv,
             thoughts: "Playing top one because one of them is pass.".to_string(),
@@ -363,7 +361,7 @@ mod tests {
             root,
             policy9(&[(flat(4, 4), 0.3), (flat(2, 2), 0.25), (flat(6, 6), 0.2)]),
         );
-        let settings = json!({"pick_override": 0.0, "lower_bound": 0.01, "weaken_fac": 1.0});
+        let settings = json!({"pick_override": 1.0, "lower_bound": 0.01, "weaken_fac": 1.0});
         let mut rng1 = StdRng::seed_from_u64(77);
         let d1 = WeightedStrategy
             .plan(&ctx(&game, &settings), &mut rng1)
@@ -387,7 +385,7 @@ mod tests {
         let root = game.tree.root;
         testkit::set_analysis(&mut game, root, testkit::root_info(0.0, 0.5, 100), vec![]);
         testkit::set_policy(&mut game, root, policy9(&[(flat(4, 4), 0.3)]));
-        let settings = json!({"pick_override": 0.0, "lower_bound": 0.5, "weaken_fac": 1.0});
+        let settings = json!({"pick_override": 1.0, "lower_bound": 0.5, "weaken_fac": 1.0});
         let mut rng = StdRng::seed_from_u64(3);
         let d = WeightedStrategy
             .plan(&ctx(&game, &settings), &mut rng)

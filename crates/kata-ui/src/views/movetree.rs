@@ -69,8 +69,8 @@ pub fn declare(ui: &mut Ui<'_>, ctrl: &mut AppController, vm: MoveTreeViewModel)
         });
         let canvas = ui.canvas(Sizing::FILL, 176).track_pointer().paint(|p| {
             let (w, h) = p.size();
-            let dots = layout(vm, w, h);
-            paint_tree(vm, &dots, p, w, h);
+            let dots = layout(&vm, w, h);
+            paint_tree(&vm, &dots, p, w, h);
         });
         if canvas.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
@@ -80,7 +80,7 @@ pub fn declare(ui: &mut Ui<'_>, ctrl: &mut AppController, vm: MoveTreeViewModel)
         {
             let rect = canvas.rect();
             let (lx, ly) = (px - rect.x, py - rect.y);
-            let dots = layout(vm, rect.w, rect.h);
+            let dots = layout(&vm, rect.w, rect.h);
             if let Some(dot) = hit(&dots, lx, ly)
                 && dot.node != ctrl.game.current
             {
@@ -113,7 +113,7 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
         let Some(parent_id) = node.parent else {
             continue;
         };
-        let (Some(&(px, py)), Some(&(cx, cy))) =
+        let (Some((px, py)), Some((cx, cy))) =
             (dot_position(dots, parent_id), dot_position(dots, node.node))
         else {
             continue;

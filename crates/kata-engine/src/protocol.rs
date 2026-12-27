@@ -283,8 +283,8 @@ mod tests {
         assert_eq!(v["initialPlayer"], json!("B"));
         assert_eq!(
             v["moves"],
-            json!([["B", "C4"], ["W", "P3"]]),
-            "coords are GTP letters with bottom-left origin"
+            json!([["B", "C4"], ["W", "Q3"]]),
+            "coords are GTP letters skipping I, bottom-left origin"
         );
         // forced override settings
         assert_eq!(
@@ -392,15 +392,19 @@ mod tests {
     #[test]
     fn alternatives_avoid_uses_existing_candidate_moves() {
         let (mut tree, node) = tree_with_moves();
-        let mut info = kata_core::MoveInfo::default();
-        info.move_gtp = "Q16".into();
-        info.order = 0;
+        let info = kata_core::MoveInfo {
+            move_gtp: "Q16".into(),
+            order: 0,
+            ..kata_core::MoveInfo::default()
+        };
         tree.node_mut(node)
             .analysis
             .moves
             .insert("Q16".into(), info);
-        let mut info2 = kata_core::MoveInfo::default();
-        info2.move_gtp = "D4".into();
+        let info2 = kata_core::MoveInfo {
+            move_gtp: "D4".into(),
+            ..kata_core::MoveInfo::default()
+        };
         tree.node_mut(node)
             .analysis
             .moves

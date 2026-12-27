@@ -42,7 +42,7 @@ where
     let mut keyed: Vec<(f64, usize)> = items
         .iter()
         .enumerate()
-        .map(|(ix, item)| (rng.gen_range(0.0..1.0).ln() / (weight_of(item) + 1e-18), ix))
+        .map(|(ix, item)| (rng.gen_range(0.0f64..1.0).ln() / (weight_of(item) + 1e-18), ix))
         .collect();
     keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     keyed.truncate(pick_n);
@@ -172,7 +172,7 @@ pub fn generate_influence_territory_weights(
     }
     // combined weight goes in the first slot, exactly like upstream
     for c in &mut coords {
-        c.policy = c.policy * c.weight;
+        c.policy *= c.weight;
     }
     let thoughts = format!(
         "Generated weights for {} according to weight factor {} and distance from {}th line. ",
@@ -325,8 +325,9 @@ mod tests {
     fn influence_weights_prefer_center_territory_prefers_edge() {
         // 5x5 zero policy except center (2,2)=0.1 and corner (0,0)=0.1
         let mut policy = vec![0.0f32; 26];
+
         policy[2 * 5 + 2] = 0.1; // center: top-row-first row index 2 = y=2
-        policy[4 * 5 + 0] = 0.1; // bottom-left corner (x=0,y=0)
+        policy[4 * 5] = 0.1; // bottom-left corner (x=0,y=0)
         let size = BoardSize::square(5);
         let (infl, _) =
             generate_influence_territory_weights(true, "ai:p:influence", 3.5, 10.0, &policy, size);
@@ -353,6 +354,7 @@ mod tests {
     #[test]
     fn local_tenuki_weights_mirror_each_other() {
         let mut policy = vec![0.0f32; 26];
+
         for (i, v) in policy.iter_mut().enumerate() {
             *v = if i < 25 { 0.01 } else { 0.05 };
         }

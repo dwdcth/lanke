@@ -312,8 +312,8 @@ mod tests {
             crate::strategy::ParamKind::Choice(values) => {
                 assert_eq!(values.len(), 29);
                 assert_eq!(values[0].1, "20k");
-                assert_eq!(values[20].1, "1k");
-                assert_eq!(values[21].1, "1d");
+                assert_eq!(values[19].1, "1k");
+                assert_eq!(values[20].1, "1d");
                 assert_eq!(values[28].1, "9d");
             }
             _ => panic!(),

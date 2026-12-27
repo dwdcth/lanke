@@ -116,6 +116,12 @@ pub struct ModalState {
     pub settings: settings::SettingsDrafts,
 }
 
+impl Default for ModalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ModalState {
     pub fn new() -> Self {
         Self {
@@ -303,7 +309,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     ui.close_dialog(DLG_NEW_GAME);
                 }
                 if ui.button("开始对局").primary().clicked() {
-                    let draft = state.modals.new_game.clone();
+                    let draft = draft.clone();
                     let size = match draft.size_index {
                         0 => kata_core::BoardSize::square(9),
                         1 => kata_core::BoardSize::square(13),
@@ -403,7 +409,7 @@ fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiStat
                     ui.close_dialog(DLG_TIMER);
                 }
                 if ui.button("保存").primary().clicked() {
-                    let draft = state.modals.timer.clone();
+                    let draft = draft.clone();
                     ctrl.config.timer.main_time = draft.main_time_min;
                     ctrl.config.timer.byo_length = draft.byo_length;
                     ctrl.config.timer.byo_periods = draft.byo_periods;
@@ -447,7 +453,7 @@ fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     ui.close_dialog(DLG_REANALYZE);
                 }
                 if ui.button("开始分析").primary().clicked() {
-                    let draft = state.modals.reanalyze.clone();
+                    let draft = draft.clone();
                     let range = draft.use_range.then(|| {
                         let (a, b) = (draft.range_start, draft.range_end);
                         (a.min(b) as usize, a.max(b) as usize)
@@ -483,7 +489,7 @@ fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     ui.close_dialog(DLG_TSUMEGO);
                 }
                 if ui.button("生成").primary().clicked() {
-                    let draft = state.modals.tsumego;
+                    let draft = *draft;
                     ctrl.dispatch(UserAction::ApplyTsumegoFrame {
                         ko: draft.ko,
                         margin: draft.margin,

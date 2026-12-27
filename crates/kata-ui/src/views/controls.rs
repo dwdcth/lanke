@@ -403,8 +403,8 @@ fn navigation_toolbar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
 
 fn overlay_pills(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     let overlays = match ctrl.mode {
-        AppMode::Play => &ctrl.config.ui_state.play_overlays,
-        AppMode::Analyze => &ctrl.config.ui_state.analyze_overlays,
+        AppMode::Play => ctrl.config.ui_state.play_overlays.clone(),
+        AppMode::Analyze => ctrl.config.ui_state.analyze_overlays.clone(),
     };
     ui.flow().gap(4).children(|ui| {
         if pill_button(ui, "子节点", overlays.show_children, "显示下一手候选") {

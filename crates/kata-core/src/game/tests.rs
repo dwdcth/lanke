@@ -39,7 +39,7 @@ fn set_score(tree: &mut GameTree, id: NodeId, score: f64, visits: u64) {
 #[test]
 fn play_undo_redo_lifecycle() {
     let mut game = game19();
-    let n1 = game.play(b(4, 4), false).unwrap();
+    game.play(b(4, 4), false).unwrap();
     let n2 = game.play(w(16, 16), false).unwrap();
     let n3 = game.play(b(3, 3), false).unwrap();
     assert_eq!(game.current, n3);
@@ -48,10 +48,14 @@ fn play_undo_redo_lifecycle() {
         Some(Color::Black)
     );
     game.undo(1);
-    assert_eq!(game.current, n1);
-    assert_eq!(game.board.at(crate::types::Coord::new(16, 16)), None);
+    assert_eq!(game.current, n2); // single parent step (upstream game.py:248)
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 3)),
+        None,
+        "undone stone removed from the board"
+    );
     game.redo(1);
-    assert_eq!(game.current, n2);
+    assert_eq!(game.current, n3);
     game.undo(5); // clamps at root
     assert_eq!(game.current, game.tree.root);
     assert_eq!(game.board.stones().len(), 0);
@@ -74,10 +78,11 @@ fn branching_and_navigation() {
     let variation = game.play(w(3, 15), false).unwrap();
     assert_ne!(main, variation);
     assert_eq!(game.tree.node(n1).children.len(), 2);
+    game.set_current_node(n1).unwrap(); // redo advances from the fork
     game.redo(1);
     assert_eq!(game.current, main, "redo follows first child");
     // undo to branch: go back to the node where the line split
-    let n3 = game.play(b(10, 10), false).unwrap();
+    game.play(b(10, 10), false).unwrap();
     game.undo_to_branch();
     assert_eq!(game.current, n1);
     // undo to main branch from deep in the variation
@@ -90,7 +95,7 @@ fn branching_and_navigation() {
     game.set_current_node(variation).unwrap();
     game.tree.make_mainline(variation);
     game.set_current_node(game.tree.root).unwrap();
-    game.redo(1);
+    game.redo(2);
     assert_eq!(game.current, variation);
 }
 
@@ -100,8 +105,7 @@ fn insert_mode_copies_tail() {
     let n1 = game.play(b(4, 4), false).unwrap();
     let n2 = game.play(w(16, 16), false).unwrap();
     let n3 = game.play(b(3, 3), false).unwrap();
-    let n4 = game.play(w(16, 4), false).unwrap();
-    let _ = n4;
+    game.play(w(16, 4), false).unwrap();
     // navigate back to n1 and insert a move
     game.set_current_node(n1).unwrap();
     let res = game.toggle_insert_mode().unwrap();
@@ -111,23 +115,29 @@ fn insert_mode_copies_tail() {
     // navigation blocked during insert
     assert!(game.set_current_node(n3).is_err());
     // play the inserted move
-    game.play(b(10, 10), false).unwrap();
-    // in insert mode, undo deletes the inserted node
-    let before = game.tree.nodes.len();
+    let inserted = game.play(b(10, 10), false).unwrap();
+    // in insert mode, undo deletes the inserted node from the tree (the
+    // arena slot stays but the node is detached from its parent)
     game.undo(1);
-    assert_eq!(game.tree.nodes.len(), before - 1);
+    assert!(!game.tree.node(n1).children.contains(&inserted));
+    assert_eq!(game.current, n1);
     game.play(b(10, 10), false).unwrap();
     // finish insert mode: the remaining tail (n2, n3, n4 moves) is copied
     let copied = game.toggle_insert_mode().unwrap();
     assert_eq!(copied, Some(3));
     assert!(!game.insert_mode);
-    // current line now: n1 -> B(10,10) -> W(16,16) -> B(3,3) -> W(16,4)
+    // upstream: current stays at the inserted node; the copied tail hangs
+    // below it (n1 -> B(10,10) -> W(16,16) -> B(3,3) -> W(16,4))
     let path = game.tree.nodes_from_root(game.current);
-    assert_eq!(path.len(), 6);
+    assert_eq!(path.len(), 3);
     assert_eq!(
         game.board.at(crate::types::Coord::new(10, 10)),
         Some(Color::Black)
     );
+    // navigate to the end of the copied tail
+    game.redo(3);
+    let path = game.tree.nodes_from_root(game.current);
+    assert_eq!(path.len(), 6);
     assert_eq!(
         game.board.at(crate::types::Coord::new(3, 3)),
         Some(Color::Black)
@@ -136,7 +146,6 @@ fn insert_mode_copies_tail() {
         game.board.at(crate::types::Coord::new(16, 4)),
         Some(Color::White)
     );
-    let _ = n3;
 }
 
 #[test]
@@ -151,8 +160,8 @@ fn insert_mode_no_children_stays_off() {
 fn shortcuts_navigate() {
     let mut game = game19();
     let n1 = game.play(b(4, 4), false).unwrap();
-    let n2 = game.play(w(16, 16), false).unwrap();
-    let n3 = game.play(b(3, 3), false).unwrap();
+    game.play(w(16, 16), false).unwrap();
+    game.play(b(3, 3), false).unwrap();
     let n4 = game.play(w(16, 4), false).unwrap();
     game.tree.add_shortcut(n1, n4);
     game.set_current_node(n1).unwrap();
@@ -166,7 +175,6 @@ fn shortcuts_navigate() {
 fn manual_score_japanese() {
     // finished corner position with clear ownership
     let mut game = Game::new(BoardSize::square(5), 6.5, Ruleset::Japanese, 0);
-    let root = game.tree.root;
     // black surrounds the bottom left, white the top right
     for mv in [b(0, 1), w(4, 3), b(1, 0), w(3, 4), b(0, 4), w(4, 4)] {
         game.play(mv, false).unwrap();
@@ -231,7 +239,8 @@ fn analyze_undo_teaching() {
     let mut game = game19();
     let trainer = TrainerConfig::default(); // thresholds [12,6,3,1.5,0.5,0], prompts [1,1,1,0.5,0,0]
     let n1 = game.play(b(4, 4), false).unwrap();
-    set_score(&mut game.tree, game.tree.root, 5.0, 100);
+    let root_id = game.tree.root;
+    set_score(&mut game.tree, root_id, 5.0, 100);
     set_score(&mut game.tree, n1, 4.9, 100);
     // white move losing 7 points (black-perspective score rises 4.9 -> 11.9)
     let n2 = game.play(w(16, 16), false).unwrap();
@@ -253,12 +262,15 @@ fn analyze_undo_teaching() {
 
 #[test]
 fn analyze_undo_fractional_probability() {
-    let mut trainer = TrainerConfig::default();
-    trainer.num_undo_prompts = vec![1.0, 1.0, 1.0, 0.5, 0.5, 0.0];
+    let trainer = TrainerConfig {
+        num_undo_prompts: vec![1.0, 1.0, 1.0, 0.5, 0.5, 0.0],
+        ..TrainerConfig::default()
+    };
     // undo_threshold 0.7 >= 0.5 -> no undo
     let mut game = game19();
     let n1 = game.play(b(4, 4), false).unwrap();
-    set_score(&mut game.tree, game.tree.root, 5.0, 100);
+    let root_id = game.tree.root;
+    set_score(&mut game.tree, root_id, 5.0, 100);
     set_score(&mut game.tree, n1, 4.9, 100);
     let n2 = game.play(w(16, 16), false).unwrap();
     set_score(&mut game.tree, n2, 7.0, 100); // lost 2.1 -> class 3 -> 0.5 prompts
@@ -268,7 +280,8 @@ fn analyze_undo_fractional_probability() {
     // undo_threshold 0.3 < 0.5 -> undo
     let mut game2 = game19();
     let n1b = game2.play(b(4, 4), false).unwrap();
-    set_score(&mut game2.tree, game2.tree.root, 5.0, 100);
+    let root_id = game2.tree.root;
+    set_score(&mut game2.tree, root_id, 5.0, 100);
     set_score(&mut game2.tree, n1b, 4.9, 100);
     let n2b = game2.play(w(16, 16), false).unwrap();
     set_score(&mut game2.tree, n2b, 7.0, 100);
@@ -282,7 +295,8 @@ fn find_mistake_navigation() {
     let mut game = game19();
     let trainer_setup = |game: &mut Game| -> Vec<NodeId> {
         let mut ids = vec![];
-        set_score(&mut game.tree, game.tree.root, 5.0, 100);
+        let root_id = game.tree.root;
+    set_score(&mut game.tree, root_id, 5.0, 100);
         ids.push(game.play(b(4, 4), false).unwrap());
         set_score(&mut game.tree, ids[0], 4.9, 100); // black small loss
         ids.push(game.play(w(16, 16), false).unwrap());
@@ -311,7 +325,8 @@ fn find_mistake_navigation() {
 #[test]
 fn format_comment_contents() {
     let mut game = game19();
-    set_score(&mut game.tree, game.tree.root, 5.0, 100);
+    let root_id = game.tree.root;
+    set_score(&mut game.tree, root_id, 5.0, 100);
     let n1 = game.play(b(4, 4), false).unwrap();
     set_score(&mut game.tree, n1, 2.0, 100); // lost 3 points
     let comment = game.format_comment_lang(
@@ -325,7 +340,7 @@ fn format_comment_contents() {
     );
     assert!(comment.contains("Move 1: B E5"), "{comment}");
     assert!(comment.contains("Score: B+2.0"), "{comment}");
-    assert!(comment.contains("Win rate: B 50.0%"), "{comment}");
+    assert!(comment.contains("Win rate: W 50.0%"), "{comment}"); // 0.5 tie -> W (upstream)
     assert!(comment.contains("point loss"), "{comment}");
     assert!(comment.contains("Predicted top move"), "{comment}");
     assert!(comment.contains("PV:"), "{comment}");
@@ -447,3 +462,5 @@ fn region_of_interest_normalized() {
     game.set_region_of_interest(0, 18, 0, 18); // whole board -> none
     assert!(game.region_of_interest.is_none());
 }
+
+

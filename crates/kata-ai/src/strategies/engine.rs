@@ -359,7 +359,8 @@ impl AiStrategy for ScoreLossStrategy {
 mod tests {
     use super::super::testkit;
     use super::*;
-    use kata_core::Game;
+    use crate::rank::CALIBRATED_RANK_ELO;
+    use kata_core::{Color, Game};
     use rand::SeedableRng;
     use rand::rngs::StdRng;
     use serde_json::json;
@@ -551,9 +552,10 @@ mod tests {
             AiMovePlan::Ready(_) => panic!(),
         }
         let mut game2 = testkit::game(9);
+        let game2_root = game2.tree.root;
         testkit::set_analysis(
             &mut game2,
-            game2.tree.root,
+            game2_root,
             testkit::root_info(1.0, 0.55, 200),
             vec![testkit::move_info("Q16", 0, 1.0, 0.55, 150, 0.4, None)],
         );

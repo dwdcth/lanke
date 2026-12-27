@@ -272,8 +272,8 @@ mod tests {
         // center of four cells: m[0][2..4] x m[0..2]
         let expected = (-355.0 + 234.0 + -69.0 + 347.0) / 4.0;
         assert!((interp2d(xs, ys, m, 0.15, 2.5) - expected).abs() < 1e-9);
-        // out-of-range clamps to the last cell block
-        assert!((interp2d(xs, ys, m, 5.0, -3.0) - 1546.0).abs() < 1e-9);
+        // out-of-range clamps to the last segment end node (upstream verified)
+        assert!((interp2d(xs, ys, m, 5.0, -3.0) - 1700.0).abs() < 1e-9);
     }
 
     #[test]

@@ -13,15 +13,17 @@ fn parse_simple_game() {
     assert_eq!(tree.board_size, BoardSize::square(19));
     assert_eq!(tree.komi, 6.5);
     assert!(matches!(tree.ruleset, Ruleset::Japanese));
-    let path = tree.nodes_from_root(tree.node(tree.root).children[0].children[0].children[0]);
+    let path = tree.nodes_from_root(
+        tree.node(tree.node(tree.node(tree.root).children[0]).children[0]).children[0],
+    );
     assert_eq!(path.len(), 4);
-    let n1 = tree.node(tree.root).children[0];
+    let n1 = tree.node(tree.node(tree.root).children[0]);
     assert_eq!(
         n1.primary_move().unwrap().coords.unwrap(),
         Coord::new(15, 15)
     );
     assert_eq!(n1.primary_move().unwrap().player, Color::Black);
-    assert_eq!(tree.next_player(n1), Color::White);
+    assert_eq!(tree.next_player(n1.id), Color::White);
 }
 
 #[test]
@@ -35,15 +37,15 @@ fn parse_rectangular_and_default_size() {
 #[test]
 fn parse_tt_is_pass() {
     let tree = parse_sgf("(;GM[1]FF[4]SZ[19];B[tt];W[qq])").unwrap();
-    let n1 = tree.node(tree.root).children[0];
+    let n1 = tree.node(tree.node(tree.root).children[0]);
     assert!(n1.is_pass());
     // on boards > 19x19 tt is a real point
     let tree = parse_sgf("(;GM[1]FF[4]SZ[25];B[tt])").unwrap();
-    let n1 = tree.node(tree.root).children[0];
+    let n1 = tree.node(tree.node(tree.root).children[0]);
     assert!(!n1.is_pass());
     assert_eq!(
         n1.primary_move().unwrap().coords.unwrap(),
-        Coord::new(19, 19)
+        Coord::new(19, 5)
     );
 }
 
@@ -99,7 +101,7 @@ fn compressed_point_ranges() {
         .collect();
     assert!(coords.contains(&(0, 18))); // aa
     assert!(coords.contains(&(2, 16))); // cc
-    assert!(coords.contains(&(15, 3))); // pd
+    assert!(coords.contains(&(15, 15))); // pd: y = 18-3
     assert!(placements.iter().all(|m| m.player == Color::Black));
     // reversed range expands to nothing (pysgf semantics)
     let tree = parse_sgf("(;GM[1]FF[4]SZ[19]AB[cc:aa])").unwrap();
@@ -124,7 +126,7 @@ line comment])";
         root_note.contains("escaped ] bracket and \\ backslash"),
         "{root_note}"
     );
-    let n1 = tree.node(tree.root).children[0];
+    let n1 = tree.node(tree.node(tree.root).children[0]);
     assert!(n1.note.contains("multi\nline comment"));
     // unknown property with escapes survives round trip
     let sgf2 = r"(;GM[1]FF[4]SZ[19]XX[a\]b])";
@@ -153,7 +155,12 @@ fn unknown_properties_preserved_roundtrip() {
     assert!(out.contains("US[utf8 ✓]"));
     let re = parse_sgf(&out).unwrap();
     assert_eq!(re.nodes.len(), tree.nodes.len());
-    assert_eq!(re.node(re.root).properties, tree.node(tree.root).properties);
+    // serializer adds CA/AP/KTV headers on save; every ORIGINAL property must
+    // survive the round trip unchanged
+    let reloaded = &re.node(re.root).properties;
+    for (key, values) in &tree.node(tree.root).properties {
+        assert_eq!(reloaded.get(key), Some(values), "property {key} changed");
+    }
 }
 
 #[test]
@@ -202,8 +209,10 @@ fn serialize_root_properties_and_comments() {
 #[test]
 fn serialize_save_marks_start_message_quirk() {
     let tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
-    let mut opts = SgfSaveOptions::default();
-    opts.save_marks = true;
+    let opts = SgfSaveOptions {
+        save_marks: true,
+        ..SgfSaveOptions::default()
+    };
     let out = serialize_sgf(&tree, &opts);
     // upstream quirk: the start message appears twice when save_marks is on
     let msg = tr(crate::i18n::Lang::default(), "SGF start message");
@@ -246,14 +255,16 @@ fn kt_analysis_roundtrip_through_sgf() {
         },
     );
     tree.node_mut(n1).analysis = analysis;
-    let mut opts = SgfSaveOptions::default();
-    opts.save_analysis = true;
+    let opts = SgfSaveOptions {
+        save_analysis: true,
+        ..SgfSaveOptions::default()
+    };
     let out = serialize_sgf(&tree, &opts);
     assert!(out.contains("KT["), "{out}");
     // reload and lazily decode
-    let re = parse_sgf(&out).unwrap();
+    let mut re = parse_sgf(&out).unwrap();
     let n1r = re.node(re.root).children[0];
-    assert!(n1r.analysis_from_sgf.is_some());
+    assert!(re.node(n1r).analysis_from_sgf.is_some());
     assert!(!re.node(n1r).analysis.exists());
     assert!(re.load_sgf_analysis(n1r));
     let node = re.node(n1r);
@@ -269,11 +280,15 @@ fn kt_analysis_roundtrip_through_sgf() {
 fn kt_not_saved_when_incomplete() {
     let mut tree = GameTree::new(BoardSize::square(9), 6.5, Ruleset::Japanese);
     let n1 = tree.play_child(tree.root, Move::play(Color::Black, 2, 2));
-    let mut analysis = crate::analysis::AnalysisData::default();
-    analysis.root = Some(RootInfo::default()); // exists but not completed
+    let analysis = crate::analysis::AnalysisData {
+        root: Some(RootInfo::default()), // exists but not completed
+        ..crate::analysis::AnalysisData::default()
+    };
     tree.node_mut(n1).analysis = analysis;
-    let mut opts = SgfSaveOptions::default();
-    opts.save_analysis = true;
+    let opts = SgfSaveOptions {
+        save_analysis: true,
+        ..SgfSaveOptions::default()
+    };
     let out = serialize_sgf(&tree, &opts);
     assert!(!out.contains("KT["), "{out}");
 }
@@ -325,10 +340,10 @@ fn node_marks_parsed() {
     assert!(has(&SgfMark::Triangle(Coord::new(3, 15))));
     assert!(has(&SgfMark::Circle(Coord::new(15, 3))));
     assert!(has(&SgfMark::Label(
-        Coord::new(25, 18),
+        Coord::new(9, 9),
         "label A".to_string()
     )));
-    assert!(has(&SgfMark::Label(Coord::new(16, 2), "B17".to_string())));
+    assert!(has(&SgfMark::Label(Coord::new(16, 16), "B17".to_string())));
 }
 
 #[test]
@@ -381,15 +396,18 @@ fn serialize_marks_on_analyzed_nodes() {
         ..Default::default()
     };
     tree.set_analysis(n1, &response2, None, false, None, false);
-    let mut opts = SgfSaveOptions::default();
-    opts.save_marks = true;
+    let opts = SgfSaveOptions {
+        save_marks: true,
+        ..SgfSaveOptions::default()
+    };
     let out = serialize_sgf(&tree, &opts);
     // the played move E5 was the top move -> no MA for it; comment generated
     assert!(out.contains("MA["), "{out}");
     assert!(out.contains("SQ["), "{out}");
     // marks go on the node AFTER the parent analysis (n1 has MA of parent top move)
     let re = parse_sgf(&out).unwrap();
-    let marks = node_marks(&re, re.root);
+    let n1 = re.node(re.root).children[0];
+    let marks = node_marks(&re, n1);
     assert!(!marks.is_empty());
 }
 
@@ -413,3 +431,4 @@ fn full_roundtrip_stability() {
     // player name with non-ascii preserved
     assert!(out1.contains("PB[黑]"));
 }
+

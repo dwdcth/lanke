@@ -555,7 +555,7 @@ pub fn paint(
 /// dark text; purple/red tiers need light text).
 fn stone_ink_for_eval(class: usize) -> Color {
     match class {
-        0 | 1 | 2 => Color::hex(0xFFFFFF),
+        0..=2 => Color::hex(0xFFFFFF),
         _ => Color::hex(0x1A1A1E),
     }
 }

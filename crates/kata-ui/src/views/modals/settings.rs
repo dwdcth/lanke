@@ -304,7 +304,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     ui.close_dialog(DLG_ENGINE);
                 }
                 if ui.button("保存并重启").primary().clicked() {
-                    let draft = state.modals.settings.engine.clone();
+                    let draft = draft.clone();
                     let mut config = kata_core::EngineConfig {
                         max_visits: draft.visits,
                         fast_visits: draft.fast_visits,
@@ -412,7 +412,7 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
     let label: String = param
         .label_key
         .split('/')
-        .last()
+        .next_back()
         .unwrap_or(param.label_key)
         .to_string();
     match &param.kind {
@@ -430,7 +430,7 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 .values
                 .get(&key)
                 .and_then(|v| v.as_f64())
-                .unwrap_or(param.default.as_f64().copied().unwrap_or(*min))
+                .unwrap_or(param.default.as_f64().unwrap_or(*min))
                 as f32;
             ui.row().gap(8).children(|ui| {
                 ui.text(format!("{label} ({min:.1}-{max:.1})"))
@@ -450,7 +450,7 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 .and_then(|v| v.as_i64())
                 .unwrap_or(param.default.as_i64().unwrap_or(*min));
             ui.row().gap(8).children(|ui| {
-                ui.text(format!("{label}")).text_sm().w(180.0);
+                ui.text(label).text_sm().w(180.0);
                 ui.number_input(&mut value, (*min)..=(*max))
                     .step(*step)
                     .w(160);
@@ -549,7 +549,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     ui.close_dialog(DLG_TEACHER);
                 }
                 if ui.button("保存").primary().clicked() {
-                    let draft = state.modals.settings.teacher.clone();
+                    let draft = draft.clone();
                     let trainer = &mut ctrl.config.trainer;
                     trainer.eval_thresholds = draft.thresholds.clone();
                     trainer.num_undo_prompts = draft.undo_prompts.clone();

@@ -511,7 +511,7 @@ mod tests {
         make_executable(&exe);
         let found = search_in_paths("fakekatago", &[dir.clone(), dir.join("nope")]);
         assert_eq!(found, Some(exe));
-        assert_eq!(search_in_paths("other", &[dir.clone()]), None);
+        assert_eq!(search_in_paths("other", std::slice::from_ref(&dir)), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

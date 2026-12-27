@@ -40,11 +40,8 @@ pub fn handle(
     }
     if ui.key_pressed(Key::End) {
         let mut node = ctrl.game.current;
-        loop {
-            match ctrl.game.tree.ordered_children(node).first() {
-                Some(&first) => node = first,
-                None => break,
-            }
+        while let Some(&first) = ctrl.game.tree.ordered_children(node).first() {
+            node = first;
         }
         ctrl.dispatch(UserAction::JumpToNode(node));
     }

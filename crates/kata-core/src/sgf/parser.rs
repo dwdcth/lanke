@@ -12,14 +12,9 @@ use crate::types::{
 struct RawNode {
     props: Vec<(String, Vec<String>)>,
     children: Vec<usize>,
-    parent: Option<usize>,
 }
 
 impl RawNode {
-    fn is_empty(&self) -> bool {
-        self.props.is_empty() && self.children.is_empty()
-    }
-
     fn get(&self, key: &str) -> Option<&Vec<String>> {
         self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -77,7 +72,7 @@ impl Parser {
     /// final `)` (pysgf's `useless` check for trailing semicolons).
     fn at_final_close(&self) -> bool {
         let rest = &self.chars[self.pos..];
-        rest.iter().any(|&c| c == ')') && rest.iter().all(|&c| c.is_whitespace() || c == ')')
+        rest.contains(&')') && rest.iter().all(|&c| c.is_whitespace() || c == ')')
     }
 
     fn parse_tree(&mut self) -> Result<Vec<RawNode>, CoreError> {
@@ -95,6 +90,9 @@ impl Parser {
         let mut raw: Vec<RawNode> = vec![RawNode::default()];
         let mut current = 0usize;
         let mut variation_stack: Vec<usize> = Vec::new();
+        // a freshly created node ('(' or the root) is selected by the first
+        // ';' that follows; subsequent ';' start new nodes
+        let mut node_is_fresh = true;
         loop {
             self.skip_ws();
             let Some(c) = self.peek() else {
@@ -106,13 +104,11 @@ impl Parser {
                 '(' => {
                     self.pos += 1;
                     let child = raw.len();
-                    raw.push(RawNode {
-                        parent: Some(current),
-                        ..RawNode::default()
-                    });
+                    raw.push(RawNode::default());
                     raw[current].children.push(child);
                     variation_stack.push(current);
                     current = child;
+                    node_is_fresh = true;
                 }
                 ')' => {
                     self.pos += 1;
@@ -124,15 +120,13 @@ impl Parser {
                 }
                 ';' => {
                     self.pos += 1;
-                    if !raw[current].is_empty() && !self.at_final_close() {
+                    if !node_is_fresh && !self.at_final_close() {
                         let child = raw.len();
-                        raw.push(RawNode {
-                            parent: Some(current),
-                            ..RawNode::default()
-                        });
+                        raw.push(RawNode::default());
                         raw[current].children.push(child);
                         current = child;
                     }
+                    node_is_fresh = false;
                 }
                 c if c.is_ascii_alphabetic() => {
                     let ident = self.parse_ident();
@@ -444,7 +438,8 @@ fn convert_node(
     tree.nodes.push(node);
     let children = raw_node.children.clone();
     for child in children {
-        convert_node(tree, raw, child, Some(id))?;
+        let child_id = convert_node(tree, raw, child, Some(id))?;
+        tree.nodes[id.0].children.push(child_id);
     }
     Ok(id)
 }

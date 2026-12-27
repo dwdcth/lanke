@@ -12,7 +12,7 @@ use kata_engine::events::{EngineEvent, EngineEventSink};
 use kata_engine::protocol::QueryOptions;
 use kata_engine::traits::AnalysisEngine;
 use kata_engine::{AnalysisClient, LocalProcessTransport, create_engine};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -44,7 +44,7 @@ fn write_fake_engine_script(tag: &str) -> PathBuf {
     script
 }
 
-fn custom_config(script: &PathBuf) -> EngineConfig {
+fn custom_config(script: &Path) -> EngineConfig {
     EngineConfig {
         backend: "custom".into(),
         altcommand: script.to_string_lossy().into_owned(),

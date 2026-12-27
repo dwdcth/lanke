@@ -14,10 +14,11 @@ pub enum EngineBackend {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TopMoveDisplay {
     #[serde(rename = "top_move_score")]
     Score,
+    #[default]
     #[serde(rename = "top_move_delta_score")]
     DeltaScore,
     #[serde(rename = "top_move_winrate")]
@@ -28,12 +29,6 @@ pub enum TopMoveDisplay {
     Visits,
     #[serde(rename = "top_move_nothing")]
     Nothing,
-}
-
-impl Default for TopMoveDisplay {
-    fn default() -> Self {
-        Self::DeltaScore
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,7 +382,7 @@ impl AiConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeOverlays {
     pub show_children: bool,
     pub eval: bool,
@@ -490,7 +485,7 @@ impl Config {
         for (key, defaults) in ai_strategy_defaults() {
             self.ai
                 .strategies
-                .entry(key)
+                .entry(key.to_string())
                 .or_insert_with(|| defaults.clone());
         }
     }

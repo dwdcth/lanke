@@ -27,14 +27,14 @@ pub struct RecordedQuery {
     pub priority: i32,
 }
 
+/// Custom per-request handler closure installed via `set_handler`.
+pub type MockHandler = Arc<dyn Fn(&RecordedQuery) -> MockOutcome + Send + Sync>;
+
 /// What the mock should do for a request (returned by handler closures).
 #[derive(Debug, Clone)]
 pub enum MockOutcome {
     /// Deliver this analysis result; `response.id` is replaced by the real query id.
-    Analysis {
-        response: AnalysisResponse,
-        partial: bool,
-    },
+    Analysis(Box<AnalysisResponse>, bool),
     /// Deliver an engine error for the query.
     Error(String),
     /// Record the query but deliver nothing (engine still "thinking").
@@ -48,7 +48,7 @@ struct MockState {
     base_priority: i32,
     recorded: Vec<RecordedQuery>,
     scripted: VecDeque<MockOutcome>,
-    handler: Option<Arc<dyn Fn(&RecordedQuery) -> MockOutcome + Send + Sync>>,
+    handler: Option<MockHandler>,
     in_flight: Vec<QueryId>,
     /// Node + id of the running ponder query (for dedup, mirroring the real client).
     ponder: Option<(NodeId, QueryId)>,
@@ -89,18 +89,12 @@ impl MockEngine {
 
     /// Queue a final (complete) analysis response for the next request.
     pub fn queue_response(&self, response: AnalysisResponse) {
-        self.queue(MockOutcome::Analysis {
-            response,
-            partial: false,
-        });
+        self.queue(MockOutcome::Analysis(Box::new(response), false));
     }
 
     /// Queue a partial (`isDuringSearch`) response for the next request.
     pub fn queue_partial_response(&self, response: AnalysisResponse) {
-        self.queue(MockOutcome::Analysis {
-            response,
-            partial: true,
-        });
+        self.queue(MockOutcome::Analysis(Box::new(response), true));
     }
 
     /// Queue an engine error for the next request.
@@ -133,26 +127,14 @@ impl MockEngine {
     pub fn deliver_partial(&self, query_id: &QueryId, mut response: AnalysisResponse) {
         response.id = query_id.0.clone();
         response.is_during_search = true;
-        self.deliver(
-            query_id,
-            MockOutcome::Analysis {
-                response,
-                partial: true,
-            },
-        );
+        self.deliver(query_id, MockOutcome::Analysis(Box::new(response), true));
     }
 
     /// Manually deliver the final result for an outstanding query (id is overridden).
     pub fn deliver_final(&self, query_id: &QueryId, mut response: AnalysisResponse) {
         response.id = query_id.0.clone();
         response.is_during_search = false;
-        self.deliver(
-            query_id,
-            MockOutcome::Analysis {
-                response,
-                partial: false,
-            },
-        );
+        self.deliver(query_id, MockOutcome::Analysis(Box::new(response), false));
     }
 
     /// Manually deliver an engine error for an outstanding query.
@@ -268,10 +250,8 @@ impl MockEngine {
 
     fn apply_outcome(&self, query: &RecordedQuery, outcome: MockOutcome) {
         match outcome {
-            MockOutcome::Analysis {
-                mut response,
-                partial,
-            } => {
+            MockOutcome::Analysis(boxed, partial) => {
+                let mut response = *boxed;
                 response.id = query.id.0.clone();
                 response.is_during_search = partial;
                 (self.on_event)(EngineEvent::AnalysisResult {
@@ -372,6 +352,12 @@ impl AnalysisEngine for MockEngine {
                     return Ok(existing);
                 }
                 state.ponder_starts += 1;
+                // replacing a running ponder retires it from the active set
+                // (terminate-keep-results semantics, like the real client)
+                if let Some((_, old)) = state.ponder.take() {
+                    state.in_flight.retain(|q| *q != old);
+                    state.terminate_calls.push(old.0.clone());
+                }
                 state.ponder = Some((node_id, id.clone()));
             }
             let priority = state.base_priority + opts.priority;
@@ -399,10 +385,10 @@ impl AnalysisEngine for MockEngine {
         let mut state = self.state.lock().expect("mock state lock");
         state.terminate_calls.push(id.0.clone());
         state.in_flight.retain(|q| q != id);
-        if let Some((_, ponder_id)) = &state.ponder {
-            if ponder_id == id {
-                state.ponder = None;
-            }
+        if let Some((_, ponder_id)) = &state.ponder
+            && ponder_id == id
+        {
+            state.ponder = None;
         }
     }
 
@@ -661,7 +647,9 @@ mod tests {
         assert_eq!(engine.ponder_starts(), 2);
 
         engine.stop_pondering();
-        assert_eq!(engine.terminate_calls(), vec![third.0.clone()]);
+        // MOCK:1 was terminated on ponder replacement (keep-results semantics),
+        // MOCK:3 by the explicit stop
+        assert_eq!(engine.terminate_calls(), vec![first.0.clone(), third.0.clone()]);
         assert!(engine.is_idle());
     }
 

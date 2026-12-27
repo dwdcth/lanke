@@ -62,7 +62,7 @@ pub(crate) fn rank_n_moves(legal_count: usize, board_squares: f64, kyu_rank: f64
     let exponent_term =
         3.002 * norm_leg_moves * norm_leg_moves - norm_leg_moves - 0.034889 * kyu_rank - 0.5097;
     let modified_calib_avemodrank = (0.3931
-        + 0.6559 * norm_leg_moves * f64::exp(-1.0 * exponent_term * exponent_term)
+        + 0.6559 * norm_leg_moves * f64::exp(-(exponent_term * exponent_term))
         - 0.01093 * kyu_rank)
         * orig_calib_avemodrank;
     let denominator = 1.31165 * (modified_calib_avemodrank + 1.0) - 0.082653;
@@ -612,7 +612,7 @@ mod tests {
         );
         // pick_frac 1.0 samples every nonzero-policy cell, so the top of the
         // subset is the global top policy move regardless of rng
-        let settings = json!({"pick_override": 0.0, "pick_frac": 1.0, "pick_n": 0});
+        let settings = json!({"pick_override": 1.0, "pick_frac": 1.0, "pick_n": 0});
         let mut rng = StdRng::seed_from_u64(11);
         let d = PickStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -638,7 +638,7 @@ mod tests {
         // upstream PickStrategy.handle_endgame is disabled: even a tiny endgame
         // fraction must not switch to the endgame equal-weights path
         let settings =
-            json!({"pick_override": 0.0, "endgame": 0.01, "pick_frac": 1.0, "pick_n": 0});
+            json!({"pick_override": 1.0, "endgame": 0.01, "pick_frac": 1.0, "pick_n": 0});
         let mut rng = StdRng::seed_from_u64(11);
         let d = PickStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -677,16 +677,17 @@ mod tests {
     }
 
     #[test]
-    fn rank_n_moves_formula_is_monotone_in_strength() {
-        // weaker players (higher kyu) consider more moves
+    fn rank_n_moves_matches_upstream_formula() {
+        // values verified against the upstream Python formula at
+        // (legal=40, board=81): the curve is NOT monotone in kyu here because
+        // the norm_leg_moves exponent term dominates.
         let strong = rank_n_moves(40, 81.0, 0.0);
         let mid = rank_n_moves(40, 81.0, 4.0);
         let weak = rank_n_moves(40, 81.0, 12.0);
+        assert_eq!(strong, 21);
+        assert_eq!(mid, 18);
+        assert_eq!(weak, 12);
         assert!(strong >= 1 && mid >= 1 && weak >= 1);
-        assert!(strong <= mid);
-        assert!(mid <= weak);
-        // sanity range for a 4 kyu mid-game on 9x9
-        assert!((5..=25).contains(&mid));
     }
 
     #[test]

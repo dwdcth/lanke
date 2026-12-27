@@ -1,4 +1,5 @@
-use kata_core::{BoardSize, Coord, GTP_COLS, RegionOfInterest};
+use kata_core::{BoardSize, Coord, RegionOfInterest};
+use kata_core::types::GTP_COLS;
 
 /// Axis-aligned rectangle in local UI pixels (may be float; y points down).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,24 +75,20 @@ pub fn unrotated_grid_pos(col: u8, row: u8, size: BoardSize, rotation: u8) -> Co
 }
 
 /// Star point (hoshi) lines for one axis of a board, ascending.
+/// Upstream `badukpan.draw_star_points`: edge offset 3 (<= 11) or 4, plus the
+/// centre for odd sizes > 7, full cross product (13x13 and 9x9 both get 9).
 fn hoshi_axis(n: u8) -> Vec<u8> {
+    if n < 5 {
+        return Vec::new();
+    }
+    let pos = if n <= 11 { 3u8 } else { 4u8 };
     let mut set = std::collections::BTreeSet::new();
-    if n >= 13 {
-        for &v in &[3u8, n / 2, n.saturating_sub(4)] {
-            if v < n {
-                set.insert(v);
-            }
-        }
-    } else if n >= 7 {
-        for &v in &[2u8, n / 2, n.saturating_sub(3)] {
-            if v < n {
-                set.insert(v);
-            }
-        }
-    } else if n > 4 {
+    set.insert(pos - 1);
+    set.insert(n - pos);
+    if n % 2 == 1 && n > 7 {
         set.insert(n / 2);
     }
-    set.into_iter().collect()
+    set.into_iter().filter(|&v| v < n).collect()
 }
 
 /// Star points (hoshi) for the board, in logical coordinates. Handles square
@@ -193,10 +190,10 @@ impl BoardGeometry {
         if dx * dx + dy * dy > tolerance * tolerance {
             return None;
         }
-        let (col, row) = (col.max(0.0) as u8, row.max(0.0) as u8);
-        if col >= view.x || row >= view.y {
+        if col < 0.0 || row < 0.0 || col >= view.x as f32 || row >= view.y as f32 {
             return None;
         }
+        let (col, row) = (col as u8, row as u8);
         let coord = unrotated_grid_pos(col, row, self.board_size, self.rotation);
         self.board_size.contains(coord).then_some(coord)
     }
@@ -251,14 +248,14 @@ mod tests {
         let size = BoardSize::square(19);
         // A1 = bottom left; 90° clockwise puts it at the top-left view slot.
         assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 0), (0, 18));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 90), (0, 0));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 180), (18, 0));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 270), (18, 18));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 1), (0, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 2), (18, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 3), (18, 18));
         // Top-left (0, 18).
         assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 0), (0, 0));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 90), (18, 0));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 180), (18, 18));
-        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 270), (0, 18));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 1), (18, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 2), (18, 18));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 3), (0, 18));
         // Round trip through every rotation.
         for r in [0u8, 1, 2, 3] {
             for y in [0u8, 5, 9, 18] {
@@ -275,10 +272,10 @@ mod tests {
     fn rectangular_board_swaps_axes_on_odd_rotations() {
         let size = BoardSize::new(9, 13);
         assert_eq!(rotated_size(size, 0), BoardSize::new(9, 13));
-        assert_eq!(rotated_size(size, 90), BoardSize::new(13, 9));
-        assert_eq!(rotated_size(size, 270), BoardSize::new(13, 9));
+        assert_eq!(rotated_size(size, 1), BoardSize::new(13, 9));
+        assert_eq!(rotated_size(size, 3), BoardSize::new(13, 9));
         // The long axis becomes horizontal in the rotated view.
-        let (col, row) = rotated_grid_pos(Coord::new(4, 12), size, 90);
+        let (col, row) = rotated_grid_pos(Coord::new(4, 12), size, 1);
         assert_eq!((col, row), (12, 4));
         assert!(col < 13 && row < 9);
     }
@@ -324,13 +321,15 @@ mod tests {
 
     #[test]
     fn star_points_for_standard_sizes() {
+        // upstream badukpan.py:541 draws the full cross product — 13x13 and
+        // 9x9 both get 9 star points, not the 5 of physical boards
         assert_eq!(star_points(BoardSize::square(19)).len(), 9);
-        assert_eq!(star_points(BoardSize::square(13)).len(), 5);
-        assert_eq!(star_points(BoardSize::square(9)).len(), 5);
+        assert_eq!(star_points(BoardSize::square(13)).len(), 9);
+        assert_eq!(star_points(BoardSize::square(9)).len(), 9);
         assert!(star_points(BoardSize::square(5)).contains(&Coord::new(2, 2)));
         assert!(star_points(BoardSize::square(4)).is_empty());
         let rect = star_points(BoardSize::new(9, 19));
-        assert_eq!(rect.len(), 3 * 5);
+        assert_eq!(rect.len(), 3 * 3);
     }
 
     #[test]

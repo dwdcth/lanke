@@ -48,10 +48,9 @@ pub(crate) fn round_half_even(x: f64) -> f64 {
         floor + 1.0
     } else if diff < 0.5 {
         floor
-    } else if (floor as i64) % 2 == 0 {
-        floor
     } else {
-        floor + 1.0
+        // banker's rounding: ties go to the even neighbour
+        round_half_even(floor + ((floor as i64) % 2 != 0) as u32 as f64)
     }
 }
 
@@ -341,9 +340,11 @@ pub(crate) mod testkit {
     /// A fresh analysis payload mirroring a KataGo response (used for
     /// `select_from_analysis` calls).
     pub fn standalone_analysis(root: RootInfo, moves: Vec<MoveInfo>) -> AnalysisData {
-        let mut analysis = AnalysisData::default();
-        analysis.root = Some(root);
-        analysis.completed = true;
+        let mut analysis = AnalysisData {
+            root: Some(root),
+            completed: true,
+            ..AnalysisData::default()
+        };
         for m in moves {
             analysis.update_move_analysis(m);
         }

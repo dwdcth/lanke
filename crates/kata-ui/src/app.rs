@@ -42,6 +42,12 @@ pub struct FileUiState {
     pub save_request: bool,
 }
 
+impl Default for AppUiState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AppUiState {
     pub fn new() -> Self {
         Self {
@@ -108,43 +114,43 @@ impl KataApp {
     fn poll_file_dialogs(&mut self, ui: &mut Ui<'_>) {
         // Unconditional top-of-frame polling: the result is Some only on the
         // single frame the dialog closes.
-        if let Some(paths) = ui.file_dialog_result(FD_SGF_OPEN).map(|p| p.to_vec()) {
-            if let Some(path) = paths.first() {
-                self.controller
-                    .dispatch(crate::actions::UserAction::LoadSgfFile(path.clone()));
-            }
+        if let Some(paths) = ui.file_dialog_result(FD_SGF_OPEN).map(|p| p.to_vec())
+            && let Some(path) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::LoadSgfFile(path.clone()));
         }
-        if let Some(paths) = ui.file_dialog_result(FD_SGF_SAVE).map(|p| p.to_vec()) {
-            if let Some(path) = paths.first() {
-                self.controller
-                    .dispatch(crate::actions::UserAction::SaveSgf(path.clone()));
-            }
+        if let Some(paths) = ui.file_dialog_result(FD_SGF_SAVE).map(|p| p.to_vec())
+            && let Some(path) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::SaveSgf(path.clone()));
         }
         // Engine settings path browsers.
         let engine = &mut self.ui.modals.settings.engine;
-        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_KATAGO) {
-            if let Some(p) = paths.first() {
-                engine.katago = p.display().to_string();
-                engine.katago_autofilled = true;
-            }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_KATAGO)
+            && let Some(p) = paths.first()
+        {
+            engine.katago = p.display().to_string();
+            engine.katago_autofilled = true;
         }
-        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_MODEL) {
-            if let Some(p) = paths.first() {
-                engine.model = p.display().to_string();
-                engine.model_autofilled = true;
-            }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_MODEL)
+            && let Some(p) = paths.first()
+        {
+            engine.model = p.display().to_string();
+            engine.model_autofilled = true;
         }
-        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_HUMAN_MODEL) {
-            if let Some(p) = paths.first() {
-                engine.human_model = p.display().to_string();
-                engine.human_autofilled = true;
-            }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_HUMAN_MODEL)
+            && let Some(p) = paths.first()
+        {
+            engine.human_model = p.display().to_string();
+            engine.human_autofilled = true;
         }
-        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_CONFIG) {
-            if let Some(p) = paths.first() {
-                engine.config_path = p.display().to_string();
-                engine.config_autofilled = true;
-            }
+        if let Some(paths) = ui.file_dialog_result(modals::settings::FD_CONFIG)
+            && let Some(p) = paths.first()
+        {
+            engine.config_path = p.display().to_string();
+            engine.config_autofilled = true;
         }
 
         // One-shot triggers for opening the dialogs.

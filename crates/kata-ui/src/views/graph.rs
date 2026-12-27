@@ -64,7 +64,7 @@ pub fn declare(
         });
         let canvas = ui.canvas(Sizing::FILL, 132).track_pointer().paint(|p| {
             let (w, h) = p.size();
-            paint_graph(vm, state.metric, p, w, h);
+            paint_graph(&vm, state.metric, p, w, h);
         });
         // Click jumps to the nearest move under the pointer.
         if canvas.clicked()
@@ -72,7 +72,7 @@ pub fn declare(
         {
             let rect = canvas.rect();
             let local_x = px - rect.x;
-            if let Some(node) = node_at_x(vm, local_x, rect.w)
+            if let Some(node) = node_at_x(&vm, local_x, rect.w)
                 && node != ctrl.game.current
             {
                 ctrl.dispatch(UserAction::JumpToNode(node));
@@ -109,9 +109,10 @@ fn paint_graph(
 ) {
     use cpui::{Color, Font, Rect};
     let t = p.theme();
-    let (accent, muted_fg) = (t.accent, t.muted_foreground);
+    let (accent, muted_fg, radius, muted, grid_color) =
+        (t.accent, t.muted_foreground, t.radius, t.muted, t.border);
     // Card background.
-    p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, t.muted);
+    p.rounded(Rect::new(0.0, 0.0, w, h), radius, muted);
     let pad = 6.0;
     let usable_w = (w - pad * 2.0).max(1.0);
     let usable_h = (h - pad * 2.0).max(1.0);
@@ -120,7 +121,7 @@ fn paint_graph(
     let to_y = |v: f64| -> f32 {
         let normalized = match metric {
             GraphMetric::Winrate => v.clamp(0.0, 1.0),
-            GraphMetric::Score => (0.5 + (v / 24.0).clamp(-0.5, 0.5)),
+            GraphMetric::Score => 0.5 + (v / 24.0).clamp(-0.5, 0.5),
         };
         pad + (1.0 - normalized as f32) * usable_h
     };
@@ -133,7 +134,7 @@ fn paint_graph(
     };
 
     // Midline + quarter grid.
-    let grid = t.border;
+    let grid = grid_color;
     let mid = pad + usable_h * 0.5;
     p.line((pad, mid), (w - pad, mid), 1.0, grid);
     for frac in [0.25, 0.75] {

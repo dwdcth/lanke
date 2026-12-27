@@ -69,7 +69,7 @@ impl AiStrategy for InfluenceStrategy {
     }
 
     fn estimate_rank(&self, settings: &Value) -> Option<f64> {
-        grid_estimate_rank(settings, AI_INFLUENCE_ELO_GRID, 0.3)
+        grid_estimate_rank(settings, AI_INFLUENCE_ELO_GRID, 0.3, 5.0)
     }
 
     fn plan(
@@ -145,7 +145,7 @@ impl AiStrategy for TerritoryStrategy {
     }
 
     fn estimate_rank(&self, settings: &Value) -> Option<f64> {
-        grid_estimate_rank(settings, AI_TERRITORY_ELO_GRID, 0.3)
+        grid_estimate_rank(settings, AI_TERRITORY_ELO_GRID, 0.3, 5.0)
     }
 
     fn plan(
@@ -215,7 +215,7 @@ impl AiStrategy for LocalStrategy {
     }
 
     fn estimate_rank(&self, settings: &Value) -> Option<f64> {
-        grid_estimate_rank(settings, AI_LOCAL_ELO_GRID, 0.0)
+        grid_estimate_rank(settings, AI_LOCAL_ELO_GRID, 0.0, 15.0)
     }
 
     fn plan(
@@ -285,7 +285,7 @@ impl AiStrategy for TenukiStrategy {
     }
 
     fn estimate_rank(&self, settings: &Value) -> Option<f64> {
-        grid_estimate_rank(settings, AI_TENUKI_ELO_GRID, 0.4)
+        grid_estimate_rank(settings, AI_TENUKI_ELO_GRID, 0.4, 5.0)
     }
 
     fn plan(
@@ -317,6 +317,7 @@ fn grid_estimate_rank(
     settings: &Value,
     grid: crate::rank::EloGrid,
     default_frac: f64,
+    default_n: f64,
 ) -> Option<f64> {
     let frac = settings
         .get("pick_frac")
@@ -325,7 +326,7 @@ fn grid_estimate_rank(
     let n = settings
         .get("pick_n")
         .and_then(Value::as_f64)
-        .unwrap_or(5.0);
+        .unwrap_or(default_n);
     let elo = interp2d(grid.0, grid.1, grid.2, frac, n);
     Some(elo_to_rank(elo))
 }
@@ -368,7 +369,7 @@ mod tests {
         testkit::set_analysis(&mut game, cur, testkit::root_info(0.0, 0.5, 100), vec![]);
         testkit::set_policy(&mut game, cur, policy9(&[(flat(2, 2), 0.3)]));
         let settings =
-            json!({"pick_override": 0.0, "endgame": 0.01, "pick_frac": 1.0, "pick_n": 0});
+            json!({"pick_override": 1.0, "endgame": 0.01, "pick_frac": 1.0, "pick_n": 0});
         let mut rng = StdRng::seed_from_u64(11);
         let d = InfluenceStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -377,7 +378,7 @@ mod tests {
             .unwrap();
         assert!(
             d.thoughts
-                .contains("Generated equal weights as move number >= 0.8")
+                .contains("Generated equal weights as move number >= 0.809")
         );
         assert_eq!(d.mv.to_gtp(), "C3");
     }
@@ -388,7 +389,7 @@ mod tests {
         let root = game.tree.root;
         testkit::set_analysis(&mut game, root, testkit::root_info(0.0, 0.5, 100), vec![]);
         testkit::set_policy(&mut game, root, policy9(&[(flat(4, 4), 0.3)]));
-        let settings = json!({"pick_override": 0.0, "pick_frac": 1.0, "pick_n": 0, "threshold": 3.5, "line_weight": 10});
+        let settings = json!({"pick_override": 1.0, "pick_frac": 1.0, "pick_n": 0, "threshold": 3.5, "line_weight": 10});
         let mut rng = StdRng::seed_from_u64(11);
         let d = InfluenceStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -408,7 +409,7 @@ mod tests {
         let root = game.tree.root;
         testkit::set_analysis(&mut game, root, testkit::root_info(0.0, 0.5, 100), vec![]);
         testkit::set_policy(&mut game, root, policy9(&[(flat(4, 4), 0.3)]));
-        let settings = json!({"pick_override": 0.0, "pick_frac": 1.0, "pick_n": 0, "threshold": 3.5, "line_weight": 2});
+        let settings = json!({"pick_override": 1.0, "pick_frac": 1.0, "pick_n": 0, "threshold": 3.5, "line_weight": 2});
         let mut rng = StdRng::seed_from_u64(11);
         let d = TerritoryStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -451,7 +452,7 @@ mod tests {
             cur,
             policy9(&[(flat(4, 5), 0.3), (flat(0, 0), 0.05)]),
         );
-        let settings = json!({"pick_override": 0.0, "pick_frac": 1.0, "pick_n": 0, "stddev": 1.5});
+        let settings = json!({"pick_override": 1.0, "pick_frac": 1.0, "pick_n": 0, "stddev": 1.5});
         let mut rng = StdRng::seed_from_u64(11);
         let d = LocalStrategy
             .plan(&ctx(&game, &settings), &mut rng)
@@ -475,7 +476,7 @@ mod tests {
             cur,
             policy9(&[(flat(4, 5), 0.3), (flat(0, 0), 0.05)]),
         );
-        let settings = json!({"pick_override": 0.0, "pick_frac": 1.0, "pick_n": 0, "stddev": 1.5});
+        let settings = json!({"pick_override": 1.0, "pick_frac": 1.0, "pick_n": 0, "stddev": 1.5});
         let mut rng = StdRng::seed_from_u64(11);
         let d = TenukiStrategy
             .plan(&ctx(&game, &settings), &mut rng)

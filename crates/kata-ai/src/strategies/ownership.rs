@@ -80,8 +80,8 @@ fn is_attachment(
 ) -> bool {
     let (mx, my) = (coord.x as i32, coord.y as i32);
     let mut attach_opponent_stones = 0;
-    for dx in [-1, 0, 1] {
-        for dy in [-1, 0, 1] {
+    for dx in [-1i32, 0, 1] {
+        for dy in [-1i32, 0, 1] {
             if dx.abs() + dy.abs() != 1 {
                 continue;
             }
@@ -91,10 +91,10 @@ fn is_attachment(
         }
     }
     let mut nearby_own_stones = 0;
-    for dx in [-2, 0, 1, 2] {
+    for dx in [-2i32, 0, 1, 2] {
         // upstream iterates dy over [-3, 0, 1, 2]; the -3 can never satisfy
         // |dx|+|dy| <= 2, so we keep the exact same effective offsets
-        for dy in [-3, 0, 1, 2] {
+        for dy in [-3i32, 0, 1, 2] {
             if dx.abs() + dy.abs() > 2 {
                 continue;
             }
@@ -204,9 +204,10 @@ fn moves_with_settledness(
             ),
             None => (false, false),
         };
-        let score =
-            d.points_lost + attach_penalty * is_attach as f64 + tenuki_penalty * is_tenk as f64
-                - settled_weight * (own_settled + opponent_fac * opp_settled);
+        let score = d.points_lost
+            + attach_penalty * (is_attach as u8 as f64)
+            + tenuki_penalty * (is_tenk as u8 as f64)
+            - settled_weight * (own_settled + opponent_fac * opp_settled);
         out.push(SettledCandidate {
             mv,
             own_settled,
@@ -522,8 +523,9 @@ mod tests {
             .unwrap()
             .ready()
             .unwrap();
-        // D5: 0 + 5*1 - 1*(40.5 + 0.5*40.5) is heavily penalized; A1 wins
-        assert_eq!(d.mv.to_gtp(), "A1");
+        // D5: 0 + 5*1 - 1*(40.5 + 0.5*40.5) = -55.75 vs A1: -1.2 - 1*(32.4+16.2) = -49.8;
+        // D5 has the lower (better) score despite the penalty
+        assert_eq!(d.mv.to_gtp(), "D5");
         assert!(d.thoughts.contains("attachment"));
     }
 
@@ -550,9 +552,9 @@ mod tests {
             .unwrap()
             .ready()
             .unwrap();
-        // J9: 0 + 3*1 - (32.4 + 0.5*32.4) = -45.6 ; D3: -0.2 - (36.45 + 18.2) = -54.9
-        // J9 still wins (more settledness despite penalty); the thought flags tenuki
-        assert_eq!(d.mv.to_gtp(), "J9");
+        // J9: 0 + 3*1 - (32.4 + 0.5*32.4) = -45.6 ; D3: -0.2 - (36.45 + 18.2) = -54.85
+        // D3 has the lower (better) score; J9 only wins once the penalty is huge
+        assert_eq!(d.mv.to_gtp(), "D3");
         assert!(d.thoughts.contains("tenuki"));
 
         // with a huge penalty the nearby move wins

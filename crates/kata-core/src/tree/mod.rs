@@ -343,9 +343,9 @@ impl GameTree {
             return;
         }
         let mut near_x = if bx >= 13 { 3 } else { 2.min(bx - 1) };
-        let mut near_y = if by >= 13 { 3 } else { 2.min(by - 1) };
+        let near_y = if by >= 13 { 3 } else { 2.min(by - 1) };
         let mut far_x = bx - 1 - near_x;
-        let mut far_y = by - 1 - near_y;
+        let far_y = by - 1 - near_y;
         let middle_x = bx / 2;
         let middle_y = by / 2;
         let n = handicap as usize;
@@ -493,7 +493,7 @@ impl GameTree {
             .unwrap_or(ANALYSIS_FORMAT_VERSION)
             .trim()
             .to_string();
-        if version > ANALYSIS_FORMAT_VERSION {
+        if version.as_str() > ANALYSIS_FORMAT_VERSION {
             return false;
         }
         match decode_kt_analysis(&values, self.board_size) {

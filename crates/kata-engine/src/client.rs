@@ -267,11 +267,11 @@ impl AnalysisEngine for AnalysisClient {
                 return Ok(QueryId(id));
             }
             if opts.ponder {
-                if let Some(old) = state.ponder_id.take() {
-                    if old != id {
-                        // Stop the old ponder query but keep receiving its results.
-                        self.terminate_keep_results(&old);
-                    }
+                if let Some(old) = state.ponder_id.take()
+                    && old != id
+                {
+                    // Stop the old ponder query but keep receiving its results.
+                    self.terminate_keep_results(&old);
                 }
                 state.ponder_id = Some(id.clone());
             }

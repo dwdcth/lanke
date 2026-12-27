@@ -9,9 +9,8 @@ use kata_core::{
     AppMode, Move, NodeId, PRIORITY_ALTERNATIVES, PRIORITY_DEFAULT, PRIORITY_EQUALIZE,
     PRIORITY_EXTRA_ANALYSIS, PRIORITY_GAME_ANALYSIS, PRIORITY_SWEEP,
 };
-use kata_engine::{AnalysisEngine, EngineEvent, EngineStatus, QueryOptions};
+use kata_engine::{EngineEvent, EngineStatus, QueryOptions};
 
-use crate::actions::ExtraAnalysisKind;
 use crate::controller::{AppController, EngineRecovery, PendingAiQuery};
 
 impl AppController {
@@ -70,7 +69,7 @@ impl AppController {
         }
     }
 
-    fn request_ponder(&mut self) -> bool {
+    pub(crate) fn request_ponder(&mut self) -> bool {
         let node = self.game.current;
         let mut opts = self.base_options(false);
         opts.ponder = true;
@@ -81,7 +80,7 @@ impl AppController {
     }
 
     /// Re-analyze the current node with more visits ("Extra analysis").
-    fn analyze_extra_visits(&mut self) {
+    pub(crate) fn analyze_extra_visits(&mut self) {
         let node = self.game.current;
         let visits =
             self.game.tree.node(node).analysis_visits_requested + self.config.engine.max_visits;
@@ -98,7 +97,7 @@ impl AppController {
 
     /// "Equalize": bring every analyzed candidate of the current node up to
     /// the same visit count by re-querying each move individually.
-    fn analyze_equalize(&mut self) {
+    pub(crate) fn analyze_equalize(&mut self) {
         let node = self.game.current;
         let analysis = &self.game.tree.node(node).analysis;
         if !analysis.is_complete() {
@@ -133,7 +132,7 @@ impl AppController {
     }
 
     /// "Sweep": quickly analyze every plausible move from the current node.
-    fn analyze_sweep(&mut self) {
+    pub(crate) fn analyze_sweep(&mut self) {
         let node = self.game.current;
         let next = self.game.next_player();
         let size = self.game.tree.board_size;
@@ -182,7 +181,7 @@ impl AppController {
     }
 
     /// "Find alternatives": re-analyze the position while avoiding known moves.
-    fn analyze_alternatives(&mut self) {
+    pub(crate) fn analyze_alternatives(&mut self) {
         let node = self.game.current;
         let mut opts = self.base_options(false);
         opts.priority = PRIORITY_ALTERNATIVES;
@@ -192,7 +191,7 @@ impl AppController {
         self.set_status("寻找替代着法");
     }
 
-    fn stop_all_analysis(&mut self) {
+    pub(crate) fn stop_all_analysis(&mut self) {
         self.pondering = false;
         if let Some(engine) = &self.engine {
             engine.stop_pondering();
@@ -201,7 +200,7 @@ impl AppController {
         self.set_status("已停止分析");
     }
 
-    fn reset_current_analysis(&mut self) {
+    pub(crate) fn reset_current_analysis(&mut self) {
         let node = self.game.current;
         if let Some(engine) = &self.engine {
             engine.terminate_node_queries(node);
@@ -212,7 +211,7 @@ impl AppController {
     }
 
     /// Re-analyze the whole game (optionally only mistakes / a move range).
-    fn reanalyze_game(
+    pub(crate) fn reanalyze_game(
         &mut self,
         visits: u32,
         mistakes_only: bool,
@@ -223,11 +222,10 @@ impl AppController {
         for node in nodes {
             let tree_node = self.game.tree.node(node);
             let depth = tree_node.depth;
-            if let Some((start, end)) = &move_range {
-                let d = depth.saturating_sub(1);
-                if d < *start || d > *end {
-                    continue;
-                }
+            if let Some((start, end)) = &move_range
+                && !(depth >= *start && depth <= *end)
+            {
+                continue;
             }
             let mut max_loss = tree_node
                 .primary_move()
@@ -254,7 +252,7 @@ impl AppController {
         }
     }
 
-    fn mistake_threshold(&self) -> f64 {
+    pub(crate) fn mistake_threshold(&self) -> f64 {
         self.config
             .trainer
             .eval_thresholds
@@ -366,14 +364,13 @@ impl AppController {
                 ai_request_id,
                 ..
             } => {
-                if let Some(id) = ai_request_id {
-                    if self
+                if let Some(id) = ai_request_id
+                    && self
                         .pending_ai_query
                         .as_ref()
                         .is_some_and(|q| q.request_id == id)
-                    {
-                        self.pending_ai_query = None;
-                    }
+                {
+                    self.pending_ai_query = None;
                 }
                 self.set_status(format!("分析错误: {message}"));
             }

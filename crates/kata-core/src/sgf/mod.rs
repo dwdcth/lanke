@@ -78,13 +78,12 @@ pub fn node_marks(tree: &GameTree, node_id: NodeId) -> Vec<SgfMark> {
     }
     if let Some(values) = node.properties.get("LB") {
         for v in values {
-            if let Some((coord_raw, label)) = v.split_once(':') {
-                if let Ok(Some(mv)) =
+            if let Some((coord_raw, label)) = v.split_once(':')
+                && let Ok(Some(mv)) =
                     parser::sgf_value_to_move(coord_raw, size, crate::types::Color::Black)
-                    && let Some(c) = mv.coords
-                {
-                    out.push(SgfMark::Label(c, label.to_string()));
-                }
+                && let Some(c) = mv.coords
+            {
+                out.push(SgfMark::Label(c, label.to_string()));
             }
         }
     }

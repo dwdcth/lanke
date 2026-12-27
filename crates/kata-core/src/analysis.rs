@@ -320,7 +320,8 @@ pub fn unpack_floats(bytes: &[u8], expected_len: usize) -> Result<Vec<f32>, Core
         )));
     }
     let mut out = Vec::with_capacity(expected_len);
-    for chunk in bytes.chunks_exact(2) {
+    let (chunks, _) = bytes.as_chunks::<2>();
+    for chunk in chunks {
         out.push(half::f16::from_le_bytes([chunk[0], chunk[1]]).to_f32());
     }
     Ok(out)
@@ -345,8 +346,11 @@ pub fn encode_kt_analysis(analysis: &AnalysisData) -> Result<Vec<String>, CoreEr
     let ownership_data = analysis
         .ownership
         .as_ref()
-        .map_or_else(Vec::new, pack_floats);
-    let policy_data = analysis.policy.as_ref().map_or_else(Vec::new, pack_floats);
+        .map_or_else(Vec::new, |v| pack_floats(v));
+    let policy_data = analysis
+        .policy
+        .as_ref()
+        .map_or_else(Vec::new, |v| pack_floats(v));
     [ownership_data, policy_data, main_data]
         .into_iter()
         .map(|data| {
@@ -472,7 +476,9 @@ mod tests {
         assert_eq!(bytes.len(), floats.len() * 2);
         let unpacked = unpack_floats(&bytes, floats.len()).unwrap();
         for (a, b) in floats.iter().zip(unpacked.iter()) {
-            assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+            // f16 quantization is lossy; the invariant is exact round-trip
+            // through the f16 representation (same as struct.pack("Ne"))
+            assert_eq!(b, &half::f16::from_f32(*a).to_f32(), "{a}");
         }
         assert!(unpack_floats(&bytes, floats.len() + 1).is_err());
     }
@@ -485,10 +491,12 @@ mod tests {
         // KataGo flat arrays are top-row first: grid[0] must be the LAST 3 items.
         assert_eq!(grid[0], vec![7, 8, 9]);
         assert_eq!(grid[2], vec![1, 2, 3]);
-        let rect = var_to_grid(&array, BoardSize::new(9, 3));
+        let rect_array: Vec<i32> = (1..=27).collect();
+        let rect = var_to_grid(&rect_array, BoardSize::new(9, 3));
         assert_eq!(rect.len(), 3);
         assert_eq!(rect[0].len(), 9);
-        assert_eq!(rect[0], vec![7, 8, 9, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(rect[0], vec![19, 20, 21, 22, 23, 24, 25, 26, 27]);
+        assert_eq!(rect[2], vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
@@ -546,8 +554,10 @@ mod tests {
 
     #[test]
     fn kt_encode_strips_per_move_ownership() {
-        let mut analysis = AnalysisData::default();
-        analysis.root = Some(root_info(1.0, 0.5, 10));
+        let mut analysis = AnalysisData {
+            root: Some(root_info(1.0, 0.5, 10)),
+            ..AnalysisData::default()
+        };
         let mut info = move_info("C3", 1.0, 0.5, 10, 0, &["C3"]);
         info.ownership = Some(vec![0.1; 81]);
         analysis.moves.insert("C3".into(), info);
@@ -585,16 +595,17 @@ mod tests {
             .insert("R14".into(), move_info("R14", 0.7, 0.58, 20, 2, &["R14"]));
         let cands = analysis.candidate_moves(Color::Black, BoardSize::square(19));
         assert_eq!(cands.len(), 3);
-        // sorted by (order, points_lost)
+        // sorted by (order, points_lost) — upstream game_node.py:449
         assert_eq!(cands[0].info.move_gtp, "Q16");
-        assert_eq!(cands[1].info.move_gtp, "R14");
-        assert_eq!(cands[2].info.move_gtp, "D4");
+        assert_eq!(cands[1].info.move_gtp, "D4");
+        assert_eq!(cands[2].info.move_gtp, "R14");
         // black to play: points lost = +(root - move)
-        assert!((cands[2].points_lost - 2.5).abs() < 1e-9);
-        assert!((cands[2].winrate_lost - 0.20).abs() < 1e-9);
+        assert!((cands[1].points_lost - 2.5).abs() < 1e-9);
+        assert!((cands[1].winrate_lost - 0.20).abs() < 1e-9);
         // relative to the top move (order == 0)
-        assert!((cands[2].relative_points_lost - 2.4).abs() < 1e-9);
+        assert!((cands[1].relative_points_lost - 2.4).abs() < 1e-9);
         assert!((cands[0].points_lost - 0.1).abs() < 1e-9);
+        assert!((cands[2].points_lost - 0.3).abs() < 1e-9);
     }
 
     #[test]
@@ -607,9 +618,9 @@ mod tests {
             .moves
             .insert("Q4".into(), move_info("Q4", -1.0, 0.35, 50, 0, &["Q4"]));
         let cands = analysis.candidate_moves(Color::White, BoardSize::square(19));
-        // white to play: points lost = -(root - move) = +1.0
+        // white to play: player_sign * (root - move)
         assert!((cands[0].points_lost - 1.0).abs() < 1e-9);
-        assert!((cands[0].winrate_lost - (-0.05)).abs() < 1e-9);
+        assert!((cands[0].winrate_lost - 0.05).abs() < 1e-9);
     }
 
     #[test]
@@ -702,7 +713,7 @@ mod tests {
         assert_eq!(format_score(0.0, Lang::En), "B+0.0");
         assert_eq!(format_winrate(0.623, Lang::En), "B 62.3%");
         assert_eq!(format_winrate(0.4, Lang::En), "W 60.0%");
-        assert_eq!(format_winrate(0.5, Lang::En), "B 50.0%");
+        assert_eq!(format_winrate(0.5, Lang::En), "W 50.0%"); // upstream: B only when > 0.5
         // zh-CN short colors are localized
         assert_eq!(format_score(3.5, Lang::ZhCn), "黑+3.5");
         assert_eq!(format_winrate(0.623, Lang::ZhCn), "黑 62.3%");

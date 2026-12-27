@@ -17,8 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
 cpui.workspace = true
-cpui-desktop.workspace = true
-cpui-notify.workspace = true
 rodio = { workspace = true, optional = true }
 
 [dev-dependencies]

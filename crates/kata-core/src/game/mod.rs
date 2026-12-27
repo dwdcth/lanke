@@ -242,7 +242,7 @@ impl Game {
                 .node(cn)
                 .shortcuts_to
                 .iter()
-                .find(|&(_, v)| v == child)
+                .find(|(_, v)| *v == child)
             {
                 child = target;
             }
@@ -339,7 +339,7 @@ impl Game {
                         .node(cn)
                         .shortcuts_to
                         .iter()
-                        .find(|&(_, v)| v == child)
+                        .find(|(_, v)| *v == child)
                     {
                         child = target;
                     }
@@ -457,24 +457,21 @@ impl Game {
     pub fn manual_score_with_lang(&self, lang: Lang) -> Option<String> {
         let current = self.tree.node(self.current);
         let parent = current.parent;
-        let ownership = current.analysis.ownership.as_ref()?;
+        let ownership = current.analysis.ownership.as_ref();
         let is_japanese = matches!(self.tree.ruleset, Ruleset::Japanese);
-        if !is_japanese
-            || parent.is_none()
-            || self.tree.node(parent.unwrap()).analysis.ownership.is_none()
-        {
-            let score = current.analysis.score()?;
-            return Some(format!(
-                "{}?",
-                format_score(round_half_even(score * 2.0) / 2.0, lang)
-            ));
-        }
-        let parent_ownership = self
-            .tree
-            .node(parent.unwrap())
-            .analysis
-            .ownership
-            .as_ref()?;
+        let parent_ownership = parent.and_then(|p| self.tree.node(p).analysis.ownership.as_ref());
+        // upstream game.py:326: missing ownership / non-japanese / no parent
+        // ownership all fall back to the rounded score estimate with a "?"
+        let (ownership, parent_ownership) = match (ownership, parent_ownership) {
+            (Some(o), Some(p)) if is_japanese => (o, p),
+            _ => {
+                let score = current.analysis.score()?;
+                return Some(format!(
+                    "{}?",
+                    format_score(round_half_even(score * 2.0) / 2.0, lang)
+                ));
+            }
+        };
         let sx = self.tree.board_size.x as usize;
         let sy = self.tree.board_size.y as usize;
         let mean_ownership: Vec<f32> = ownership
@@ -495,10 +492,9 @@ impl Game {
         let max_dame = 4 * (sx + sy);
         let mut num_sq = [0usize; 5]; // index = value + 2 for -2..=2
         let mut num_unkn = 0usize;
-        for y in 0..sy {
-            for x in 0..sx {
+        for (y, row) in grid.iter().enumerate() {
+            for (x, &owner) in row.iter().enumerate() {
                 let coord = crate::types::Coord::new(x as u8, y as u8);
-                let owner = grid[y][x];
                 let player = stones.get(&coord).copied();
                 let value: Option<f64> = if (player == Some(Color::Black) && owner > hi)
                     || (player == Some(Color::White) && owner < -hi)

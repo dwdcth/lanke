@@ -397,7 +397,8 @@ fn ready_strategy_plays_without_query() {
     let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(2, 6));
     let before = engine.requests().len();
     ctrl.dispatch(UserAction::RequestAiMove);
-    assert_eq!(engine.requests().len(), before, "ready plan needs no query");
+    // no EXTRA ai query: only the standard post-move analysis of the new node
+    assert_eq!(engine.requests().len(), before + 1, "ready plan needs no ai query");
     let mv = ctrl
         .game
         .tree
@@ -425,25 +426,33 @@ fn undo_redo_navigation() {
 
 #[test]
 fn teaching_auto_undo_on_big_blunder() {
-    let (mut ctrl, _engine, pump) = controller_with_engine(StrategyBehavior::SelectFromAnalysis);
+    // The engine's own replies ARE the analysis: root even, node 1 a 20-point
+    // blunder (manual event injection would race with the auto replies).
+    let (pump, sink) = EventPump::new();
+    let handler: RequestHandler = Arc::new(|req: &RecordedRequest| {
+        let score = if req.node == NodeId(0) { 0.0 } else { -20.0 };
+        let response = fake_response(&format!("T{}", req.seq), score, 0.5, &[("E5", score, 0)]);
+        Some(analysis_event(req.node, response, req.ai_request_id))
+    });
+    let engine = TestEngine::new(sink, handler);
+    let mut ctrl = AppController::new(test_config());
+    ctrl.install_engine(engine.clone());
+    ctrl.ai_registry
+        .register(Arc::new(TestStrategy {
+            behavior: Mutex::new(StrategyBehavior::SelectFromAnalysis),
+        }));
     ctrl.mode = AppMode::Play;
     {
         let info = ctrl.game.player_info_mut(Color::Black);
         info.subtype = "game:teach".to_string();
     }
-    // Root analysis: black even.
+    // root analysis arrives first (black even), then the played node's reply
     pump.push(analysis_event(
         NodeId(0),
         fake_response("root", 0.0, 0.5, &[("E5", 0.0, 0)]),
         None,
     ));
     ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(0, 0)));
-    // Blunder: black loses 20 points -> far beyond the 12-point threshold.
-    pump.push(analysis_event(
-        NodeId(1),
-        fake_response("blunder", -20.0, 0.2, &[("E5", -20.0, 0)]),
-        None,
-    ));
     pump.drain_into(&mut ctrl, 10);
     let node = &ctrl.game.tree.node(NodeId(1));
     assert_eq!(
@@ -584,7 +593,7 @@ fn engine_error_opens_recovery_and_clears_pondering() {
 fn stale_generation_results_are_discarded() {
     let (mut ctrl, _e, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
     let mut stale = analysis_event(
-        NodeId(1),
+        NodeId(0),
         fake_response("stale", -99.0, 0.1, &[("E5", -99.0, 0)]),
         None,
     );
@@ -593,8 +602,8 @@ fn stale_generation_results_are_discarded() {
     }
     pump.push(stale);
     pump.drain_into(&mut ctrl, 5);
-    // Node 1 has no analysis applied (the response was dropped).
-    assert!(!ctrl.game.tree.node(NodeId(1)).analysis.exists());
+    // no analysis applied anywhere (the response was dropped)
+    assert!(!ctrl.game.tree.node(NodeId(0)).analysis.exists());
 }
 
 #[test]
@@ -749,8 +758,10 @@ fn board_revision_bumps_on_visual_changes() {
 fn engine_restart_and_config_update_rebuild() {
     let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
     ctrl.dispatch(UserAction::RestartEngine);
-    let mut new_cfg = kata_core::EngineConfig::default();
-    new_cfg.max_visits = 1234;
+    let new_cfg = kata_core::EngineConfig {
+        max_visits: 1234,
+        ..kata_core::EngineConfig::default()
+    };
     ctrl.dispatch(UserAction::UpdateEngineConfig(new_cfg));
     // The installed TestEngine stays functional (config update path tested in
     // the app layer); here we verify the config took effect.

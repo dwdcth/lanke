@@ -16,20 +16,12 @@ pub struct TsumegoFrameResult {
     pub komi: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cell {
-    Empty,
-    Stone {
-        black: bool,
-        frame: bool,
-        region_mark: bool,
-    },
-}
-
 /// Stones of the problem before framing (`stone_from_str`).
 #[derive(Debug, Clone, Copy)]
 struct ProblemStone {
     black: bool,
+    frame: bool,
+    region_mark: bool,
 }
 
 pub fn tsumego_frame_nodes(
@@ -286,6 +278,7 @@ fn put_border(
     put_twin(stones, sizes, j0, j1, i0, i1, is_black, true);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn put_twin(
     stones: &mut [Vec<Option<ProblemStone>>],
     sizes: (i32, i32),
@@ -505,7 +498,8 @@ mod tests {
     fn corner_frame_no_ko() {
         let game = corner_problem();
         let result = tsumego_frame_nodes(&game, false, 2).unwrap();
-        assert_eq!(result.next_player, Color::White);
+        // next player = the player to move when framing (upstream __main__.py:561)
+        assert_eq!(result.next_player, Color::Black);
         assert_eq!(result.komi, 6.5);
         assert!(!result.placements.is_empty());
         // problem stones are never overwritten by the frame
@@ -548,9 +542,15 @@ mod tests {
         let game = center_problem();
         let no_ko = tsumego_frame_nodes(&game, false, 3).unwrap();
         let with_ko = tsumego_frame_nodes(&game, true, 3).unwrap();
-        // center problem: the ko threat pattern always fits outside the frame
+        // upstream ground truth (tsumego_frame.py run on this problem): the
+        // total frame size is 190 either way, but the ko threat pattern flips
+        // the colour distribution from 90B/100W to 100B/90W
         assert!(no_ko.placements.len() > 10);
-        assert_ne!(no_ko.placements.len(), with_ko.placements.len());
+        assert_eq!(no_ko.placements.len(), with_ko.placements.len());
+        let black = |r: &super::TsumegoFrameResult| {
+            r.placements.iter().filter(|m| m.player == Color::Black).count()
+        };
+        assert_ne!(black(&no_ko), black(&with_ko));
     }
 
     #[test]

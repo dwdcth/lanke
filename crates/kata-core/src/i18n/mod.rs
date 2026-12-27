@@ -64,7 +64,9 @@ fn format_spec(value: f64, spec: &str) -> String {
             _ => format!("{scaled}{spec}"),
         }
     } else {
-        match spec {
+        // python fixed-point specs carry a trailing `f` (e.g. `.1f`)
+        let plain = spec.strip_suffix('f').unwrap_or(spec);
+        match plain {
             ".0" => format!("{value:.0}"),
             ".1" => format!("{value:.1}"),
             ".2" => format!("{value:.2}"),

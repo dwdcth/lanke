@@ -6,7 +6,6 @@ use kata_core::{
     BoardSize, CandidateMove, Color, Coord, Move, NodeId, RegionOfInterest, TopMoveDisplay,
     evaluation_class, format_visits, var_to_grid,
 };
-use kata_engine::AnalysisEngine;
 
 use crate::controller::AppController;
 
@@ -119,7 +118,7 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
             let coord = Move::from_gtp(&c.info.move_gtp, next)
                 .ok()
                 .and_then(|m| m.coords);
-            let eval_class = evaluation_class(&c.points_lost, thresholds);
+            let eval_class = evaluation_class(c.points_lost, thresholds);
             CandidateView {
                 coord,
                 order: c.info.order,
@@ -154,7 +153,9 @@ impl BoardViewModel {
         let last_move = node.primary_move().and_then(|m| m.coords);
         let mut stones = Vec::new();
         for mv in game.board.stones() {
-            let coord = mv.coords.unwrap_or_default();
+            let Some(coord) = mv.coords else {
+                continue;
+            };
             stones.push(StoneView {
                 coord,
                 color: mv.player,
@@ -193,12 +194,14 @@ impl BoardViewModel {
                 let Some(loss) = game.tree.points_lost(nid) else {
                     continue;
                 };
-                let class = evaluation_class(&loss, &ctrl.config.trainer.eval_thresholds);
+                let class = evaluation_class(loss, &ctrl.config.trainer.eval_thresholds);
                 let shows = dots_configured.get(class).copied().unwrap_or(true);
                 if !shows {
                     continue;
                 }
-                if let Some(stone) = stones.iter_mut().find(|s| s.coord == mv.coords) {
+                if let Some(coord) = mv.coords
+                    && let Some(stone) = stones.iter_mut().find(|s| s.coord == coord)
+                {
                     stone.eval_class = Some(class);
                 }
             }

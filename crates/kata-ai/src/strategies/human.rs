@@ -287,8 +287,10 @@ mod tests {
             ),
             Err(AiError::HumanPolicyUnavailable)
         ));
-        let mut empty = AnalysisData::default();
-        empty.human_policy = Some(Vec::new());
+        let empty = AnalysisData {
+            human_policy: Some(Vec::new()),
+            ..AnalysisData::default()
+        };
         assert!(matches!(
             HumanStyleStrategy::human().select_from_analysis(
                 &ctx(&game, &settings),
@@ -312,8 +314,10 @@ mod tests {
         let game = testkit::game(9);
         let settings = json!({});
         // flat positions: (4,4) -> idx (9-1-4)*9+4 = 40 ; (2,2) -> 56 ; (6,6) -> 8
-        let mut analysis = AnalysisData::default();
-        analysis.human_policy = Some(human_policy9(&[(40, 0.5), (56, 0.3), (8, 0.2)]));
+        let analysis = AnalysisData {
+            human_policy: Some(human_policy9(&[(40, 0.5), (56, 0.3), (8, 0.2)])),
+            ..AnalysisData::default()
+        };
         let mut rng1 = StdRng::seed_from_u64(21);
         let d1 = HumanStyleStrategy::human()
             .select_from_analysis(&ctx(&game, &settings), &analysis, &mut rng1)
@@ -323,7 +327,7 @@ mod tests {
             .select_from_analysis(&ctx(&game, &settings), &analysis, &mut rng2)
             .unwrap();
         assert_eq!(d1.mv, d2.mv);
-        assert!(["E5", "C3", "G7"].contains(&d1.mv.to_gtp().as_str()));
+        assert!(["E5", "C3", "J9"].contains(&d1.mv.to_gtp().as_str()));
         assert!(d1.thoughts.contains("#1: E5 - 50.0%"));
         assert!(d1.thoughts.contains("Played move"));
         assert!(d1.thoughts.contains("#3 top move"));
@@ -349,8 +353,10 @@ mod tests {
     fn all_zero_policy_errors() {
         let game = testkit::game(9);
         let settings = json!({});
-        let mut analysis = AnalysisData::default();
-        analysis.human_policy = Some(vec![0.0f32; 82]);
+        let analysis = AnalysisData {
+            human_policy: Some(vec![0.0f32; 82]),
+            ..AnalysisData::default()
+        };
         let mut rng = StdRng::seed_from_u64(21);
         assert!(matches!(
             HumanStyleStrategy::human().select_from_analysis(

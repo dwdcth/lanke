@@ -9,7 +9,7 @@ use crate::theme::{BoardTheme, stone_base, stone_shadow, stone_specular};
 /// Deterministic per-pixel noise in 0..1 (hash of coordinates).
 fn noise2(x: i32, y: i32, seed: i32) -> f32 {
     let mut h =
-        x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ seed.wrapping_mul(2246822519);
+        x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ seed.wrapping_mul(2246822519_u32 as i32);
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
@@ -41,7 +41,7 @@ pub fn wood_texture(theme: BoardTheme, w: u32, h: u32) -> Rgba {
     };
     for y in 0..h {
         // Subtle vertical wash between the two board tones.
-        let t = y as f32 / fh.max(1);
+        let t = y as f32 / fh.max(1.0);
         let wash = 0.5 + 0.5 * (t * std::f32::consts::PI).sin();
         for x in 0..w {
             let n = noise2(x as i32, y as i32 / 3, seed);

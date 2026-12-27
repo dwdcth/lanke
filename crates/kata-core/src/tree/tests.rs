@@ -60,7 +60,7 @@ fn set_analysis_normal_update_and_parent_consistency() {
         false,
     );
     let pl = tree.points_lost(n2).unwrap();
-    assert!((pl - 1.5).abs() < 1e-9); // white move: -(1.0 - (-0.5))
+    assert!((pl - (-1.5)).abs() < 1e-9); // white move: -(1.0 - (-0.5))
 }
 
 #[test]
@@ -210,8 +210,9 @@ fn handicap_stones_standard_sizes() {
         .iter()
         .map(|m| (m.coords.unwrap().x, m.coords.unwrap().y))
         .collect();
-    // 13x13: near=3, far=9
-    assert_eq!(coords, [(3, 9), (9, 3), (9, 9)].into_iter().collect());
+    // 13x13: near=3, far=9 — pysgf order {BL, TR, BR} (H2 diagonal matches
+    // tests/data/panda1.sgf HA[2]AB[pd][dp] = (3,3)+(15,15) on 19x19)
+    assert_eq!(coords, [(3, 3), (9, 3), (9, 9)].into_iter().collect());
 
     // large handicap on 19x19: square grid layout, 13 stones
     let mut t19b = GameTree::new(BoardSize::square(19), 0.5, Ruleset::Japanese);
@@ -305,7 +306,7 @@ fn next_player_and_depth() {
     assert_eq!(tree.next_player(n1), Color::White);
     assert_eq!(tree.node(n1).depth, 1);
     // move property recorded for serialization
-    assert_eq!(tree.node(n1).get_property("B"), Some("ee"));
+    assert_eq!(tree.node(n1).get_property("B"), Some("eo")); // y flipped for sgf
     let n2 = tree.play_child(n1, Move::pass(Color::White));
     assert_eq!(tree.node(n2).get_property("W"), Some(""));
     assert!(tree.node(n2).is_pass());

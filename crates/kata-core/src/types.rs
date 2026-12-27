@@ -135,6 +135,13 @@ impl Default for BoardSize {
     }
 }
 
+impl BoardSize {
+    /// Companion to `len` (clippy `len_without_is_empty`); boards are never empty.
+    pub const fn is_empty(self) -> bool {
+        self.x == 0 || self.y == 0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Move {
     pub coords: Option<Coord>,
@@ -229,8 +236,9 @@ impl Move {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum Ruleset {
+    #[default]
     Japanese,
     Chinese,
     Korean,
@@ -239,12 +247,6 @@ pub enum Ruleset {
     NewZealand,
     StoneScoring,
     Custom(serde_json::Value),
-}
-
-impl Default for Ruleset {
-    fn default() -> Self {
-        Self::Japanese
-    }
 }
 
 impl Ruleset {

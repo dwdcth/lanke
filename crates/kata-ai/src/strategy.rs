@@ -55,7 +55,7 @@ pub enum AiMovePlan {
 
 impl AiMovePlan {
     /// Additive convenience accessor: the decision when the plan is ready.
-    pub fn ready(&self) -> Option<&AiMoveDecision> {
+    pub fn ready(self) -> Option<AiMoveDecision> {
         match self {
             AiMovePlan::Ready(decision) => Some(decision),
             AiMovePlan::NeedQuery { .. } => None,

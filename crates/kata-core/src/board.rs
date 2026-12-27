@@ -133,8 +133,9 @@ impl BoardState {
                     Color::White => self.prisoners_white += 1,
                 }
             }
-            self.grid[self.idx(s)] = None;
-            self.chain_ids[self.idx(s)] = EMPTY_CHAIN;
+            let i = self.idx(s);
+            self.grid[i] = None;
+            self.chain_ids[i] = EMPTY_CHAIN;
             self.last_capture.push(s);
         }
     }
@@ -197,7 +198,9 @@ impl BoardState {
             self.chains.push(vec![c]);
             id
         };
-        self.chain_ids[self.idx(c)] = this_chain;
+        let ci = self.idx(c);
+        self.grid[ci] = Some(mv.player);
+        self.chain_ids[ci] = this_chain;
 
         // check captures of opponent chains adjacent to the played stone
         let mut opp_ids: Vec<i32> = Vec::new();

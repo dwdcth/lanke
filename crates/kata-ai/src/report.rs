@@ -209,8 +209,8 @@ pub fn generate_game_report(
         }
     }
 
-    let black = acc[Color::Black.index()].finalize(thresholds.len());
-    let white = acc[Color::White.index()].finalize(thresholds.len());
+    let black = std::mem::take(&mut acc[Color::Black.index()]).finalize(thresholds.len());
+    let white = std::mem::take(&mut acc[Color::White.index()]).finalize(thresholds.len());
     GameReport {
         black,
         white,
