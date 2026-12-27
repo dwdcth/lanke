@@ -1,0 +1,527 @@
+use std::collections::BTreeMap;
+
+use crate::analysis::{
+    ANALYSIS_FORMAT_VERSION, AnalysisData, AnalysisResponse, CandidateMove, MoveInfo, RootInfo,
+    decode_kt_analysis, var_to_grid,
+};
+use crate::types::{
+    ADDITIONAL_MOVE_ORDER, BoardSize, Color, Coord, Move, RegionOfInterest, Ruleset,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(pub usize);
+
+#[derive(Debug, Clone)]
+pub struct GameNode {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+    pub properties: BTreeMap<String, Vec<String>>,
+    pub moves: Vec<Move>,
+    pub placements: Vec<Move>,
+    pub clear_placements: Vec<Coord>,
+    pub auto_undo: Option<bool>,
+    pub played_mistake_sound: bool,
+    pub ai_thoughts: String,
+    pub note: String,
+    pub move_number: usize,
+    pub time_used: f64,
+    pub undo_threshold: f64,
+    pub end_state: Option<String>,
+    pub shortcuts_to: Vec<(NodeId, NodeId)>,
+    pub shortcut_from: Option<NodeId>,
+    pub analysis_from_sgf: Option<Vec<String>>,
+    pub analysis_visits_requested: u32,
+    pub analysis: AnalysisData,
+    pub depth: usize,
+}
+
+impl GameNode {
+    pub fn new(id: NodeId, parent: Option<NodeId>, depth: usize) -> Self {
+        Self {
+            id,
+            parent,
+            children: Vec::new(),
+            properties: BTreeMap::new(),
+            moves: Vec::new(),
+            placements: Vec::new(),
+            clear_placements: Vec::new(),
+            auto_undo: None,
+            played_mistake_sound: false,
+            ai_thoughts: String::new(),
+            note: String::new(),
+            move_number: 0,
+            time_used: 0.0,
+            undo_threshold: 0.5,
+            end_state: None,
+            shortcuts_to: Vec::new(),
+            shortcut_from: None,
+            analysis_from_sgf: None,
+            analysis_visits_requested: 0,
+            analysis: AnalysisData::default(),
+            depth,
+        }
+    }
+
+    pub fn primary_move(&self) -> Option<Move> {
+        self.moves.first().copied()
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.parent.is_none()
+    }
+
+    pub fn is_pass(&self) -> bool {
+        self.primary_move().is_some_and(Move::is_pass)
+    }
+
+    pub fn player(&self) -> Option<Color> {
+        self.primary_move().map(|m| m.player)
+    }
+
+    pub fn get_property(&self, key: &str) -> Option<&str> {
+        self.properties
+            .get(key)
+            .and_then(|v| v.first())
+            .map(String::as_str)
+    }
+
+    pub fn set_property(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.properties.insert(key.into(), vec![value.into()]);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GameTree {
+    pub nodes: Vec<GameNode>,
+    pub root: NodeId,
+    pub board_size: BoardSize,
+    pub komi: f64,
+    pub ruleset: Ruleset,
+    pub initial_player: Color,
+}
+
+impl GameTree {
+    pub fn new(board_size: BoardSize, komi: f64, ruleset: Ruleset) -> Self {
+        let mut root = GameNode::new(NodeId(0), None, 0);
+        root.set_property("GM", "1");
+        root.set_property("FF", "4");
+        root.set_property("SZ", board_size.to_sgf());
+        root.set_property("KM", format!("{komi}"));
+        root.set_property("RU", ruleset.as_canonical_str());
+        Self {
+            nodes: vec![root],
+            root: NodeId(0),
+            board_size,
+            komi,
+            ruleset,
+            initial_player: Color::Black,
+        }
+    }
+
+    pub fn node(&self, id: NodeId) -> &GameNode {
+        &self.nodes[id.0]
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> &mut GameNode {
+        &mut self.nodes[id.0]
+    }
+
+    pub fn next_player(&self, id: NodeId) -> Color {
+        let node = self.node(id);
+        if let Some(p) = node.player() {
+            return p.opponent();
+        }
+        if let Some(pl) = node.get_property("PL").and_then(Color::from_str_code) {
+            return pl;
+        }
+        if node.is_root() {
+            if !node.placements.is_empty()
+                && node.placements.iter().all(|m| m.player == Color::Black)
+                && node.placements.len() >= 2
+            {
+                return Color::White;
+            }
+            return self.initial_player;
+        }
+        node.parent
+            .map_or(self.initial_player, |p| self.next_player(p))
+    }
+
+    pub fn nodes_from_root(&self, id: NodeId) -> Vec<NodeId> {
+        let mut path = Vec::new();
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            path.push(nid);
+            cur = self.node(nid).parent;
+        }
+        path.reverse();
+        path
+    }
+
+    pub fn nodes_in_tree(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(nid) = stack.pop() {
+            out.push(nid);
+            for &ch in self.node(nid).children.iter().rev() {
+                stack.push(ch);
+            }
+        }
+        out
+    }
+
+    pub fn ordered_children(&self, id: NodeId) -> Vec<NodeId> {
+        let mut children = self.node(id).children.clone();
+        children.sort_by_key(|&cid| match self.node(cid).auto_undo {
+            Some(false) => 0u8,
+            None => 1u8,
+            Some(true) => 2u8,
+        });
+        children
+    }
+
+    pub fn play_child(&mut self, parent: NodeId, mv: Move) -> NodeId {
+        for &cid in &self.node(parent).children {
+            if self.node(cid).primary_move() == Some(mv) {
+                return cid;
+            }
+        }
+        let id = NodeId(self.nodes.len());
+        let depth = self.node(parent).depth + 1;
+        let mut child = GameNode::new(id, Some(parent), depth);
+        child.moves.push(mv);
+        // keep the SGF property in sync (upstream stores moves as properties)
+        child.set_property(mv.player.as_str(), mv.to_sgf(self.board_size));
+        self.nodes.push(child);
+        self.nodes[parent.0].children.push(id);
+        id
+    }
+
+    /// Faithful port of `GameNode.set_analysis` (`game_node.py:232-266`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_analysis(
+        &mut self,
+        node_id: NodeId,
+        response: &AnalysisResponse,
+        refine_move: Option<Move>,
+        additional_moves: bool,
+        roi: Option<RegionOfInterest>,
+        partial: bool,
+    ) {
+        let parent = self.node(node_id).parent;
+        let primary = self.node(node_id).primary_move();
+        let root_info = response.root_info.clone();
+        match refine_move {
+            Some(refine) => {
+                let mut pv = vec![refine.to_gtp()];
+                if let Some(first) = response.move_infos.first() {
+                    pv.extend(first.pv.iter().cloned());
+                }
+                let info = match &root_info {
+                    Some(r) => root_info_move(r, refine.to_gtp(), pv),
+                    None => MoveInfo {
+                        move_gtp: refine.to_gtp(),
+                        order: ADDITIONAL_MOVE_ORDER,
+                        pv,
+                        ..MoveInfo::default()
+                    },
+                };
+                self.node_mut(node_id).analysis.update_move_analysis(info);
+            }
+            None => {
+                {
+                    let node = self.node_mut(node_id);
+                    if !additional_moves {
+                        // normal update: old moves to end, new order matters
+                        for m in node.analysis.moves.values_mut() {
+                            m.order = ADDITIONAL_MOVE_ORDER;
+                        }
+                    }
+                }
+                let mut infos = response.move_infos.clone();
+                if additional_moves {
+                    for m in &mut infos {
+                        m.order = ADDITIONAL_MOVE_ORDER; // old order matters, ignore new
+                    }
+                }
+                {
+                    let node = self.node_mut(node_id);
+                    for info in infos {
+                        node.analysis.update_move_analysis(info);
+                    }
+                    node.analysis.ownership = response.ownership.clone();
+                    node.analysis.policy = response.policy.clone();
+                    node.analysis.human_policy = response.human_policy.clone();
+                }
+                if !additional_moves && roi.is_none() {
+                    let mut rinfo = root_info.clone().unwrap_or_default();
+                    if let (Some(parent_id), Some(mv)) = (parent, primary) {
+                        let mut pv = vec![mv.to_gtp()];
+                        if let Some(first) = response.move_infos.first() {
+                            pv.extend(first.pv.iter().cloned());
+                        }
+                        let pv_json: Vec<serde_json::Value> = pv
+                            .iter()
+                            .map(|s| serde_json::Value::String(s.clone()))
+                            .collect();
+                        // upstream mutates the shared rootInfo dict, so the
+                        // stored root keeps the pv as well
+                        rinfo
+                            .extra
+                            .insert("pv".to_string(), serde_json::Value::Array(pv_json));
+                        let info = root_info_move(&rinfo, mv.to_gtp(), pv);
+                        self.node_mut(node_id).analysis.root = Some(rinfo);
+                        // update analysis in parent for consistency
+                        self.node_mut(parent_id).analysis.update_move_analysis(info);
+                    } else {
+                        self.node_mut(node_id).analysis.root = Some(rinfo);
+                    }
+                }
+            }
+        }
+        let is_normal_query = refine_move.is_none() && !additional_moves;
+        if is_normal_query && !partial {
+            self.node_mut(node_id).analysis.completed = true;
+        }
+    }
+
+    pub fn candidate_moves(&self, node_id: NodeId) -> Vec<CandidateMove> {
+        let next = self.next_player(node_id);
+        self.node(node_id)
+            .analysis
+            .candidate_moves(next, self.board_size)
+    }
+
+    /// Moves sorted from highest to lowest policy value, pass move last
+    /// element of the flat policy array (port of `GameNode.policy_ranking`).
+    pub fn policy_ranking(&self, node_id: NodeId) -> Option<Vec<(f32, Move)>> {
+        let policy = self.node(node_id).analysis.policy.as_ref()?;
+        let squares = self.board_size.len();
+        if policy.len() != squares + 1 {
+            return None;
+        }
+        let next = self.next_player(node_id);
+        let grid = var_to_grid(policy, self.board_size);
+        let mut moves: Vec<(f32, Move)> = Vec::with_capacity(squares + 1);
+        for x in 0..self.board_size.x {
+            for y in 0..self.board_size.y {
+                moves.push((grid[y as usize][x as usize], Move::play(next, x, y)));
+            }
+        }
+        moves.push((*policy.last()?, Move::pass(next)));
+        moves.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Some(moves)
+    }
+
+    pub fn points_lost(&self, node_id: NodeId) -> Option<f64> {
+        let node = self.node(node_id);
+        let mv = node.primary_move()?;
+        let parent_id = node.parent?;
+        let parent_score = self.node(parent_id).analysis.score()?;
+        let score = node.analysis.score()?;
+        Some(mv.player.sign() * (parent_score - score))
+    }
+
+    pub fn parent_realized_points_lost(&self, node_id: NodeId) -> Option<f64> {
+        let node = self.node(node_id);
+        let mv = node.primary_move()?;
+        let parent_id = node.parent?;
+        let gp_id = self.node(parent_id).parent?;
+        let gp_score = self.node(gp_id).analysis.score()?;
+        let score = node.analysis.score()?;
+        Some(mv.player.sign() * (score - gp_score))
+    }
+
+    /// Place handicap stones on the root node following pysgf
+    /// `place_handicap_stones` (standard hoshi for any board size, square
+    /// grid layout for >9 handicaps on square boards).
+    pub fn place_handicap_stones(&mut self, handicap: u8) {
+        let bx = self.board_size.x;
+        let by = self.board_size.y;
+        if bx.min(by) < 3 {
+            return;
+        }
+        let mut near_x = if bx >= 13 { 3 } else { 2.min(bx - 1) };
+        let mut near_y = if by >= 13 { 3 } else { 2.min(by - 1) };
+        let mut far_x = bx - 1 - near_x;
+        let mut far_y = by - 1 - near_y;
+        let middle_x = bx / 2;
+        let middle_y = by / 2;
+        let n = handicap as usize;
+        let stones: Vec<(u8, u8)> = if handicap > 9 && bx == by {
+            let stones_per_row = ((handicap as f64).sqrt().ceil() as usize).max(1);
+            let mut spacing = (far_x - near_x) as f64 / (stones_per_row - 1) as f64;
+            if spacing < near_x as f64 {
+                far_x += 1;
+                near_x -= 1;
+                spacing = (far_x - near_x) as f64 / (stones_per_row - 1) as f64;
+            }
+            let mut coords: Vec<u8> = (0..stones_per_row)
+                .map(|i| (0.5 + near_x as f64 + i as f64 * spacing).floor() as u8)
+                .collect();
+            coords.sort_unstable();
+            coords.dedup();
+            let mut st: Vec<(u8, u8)> = coords
+                .iter()
+                .flat_map(|&x| coords.iter().map(move |&y| (x, y)))
+                .collect();
+            let cx = (bx as i32 - 1) as f64 / 2.0;
+            let cy = (by as i32 - 1) as f64 / 2.0;
+            st.sort_by(|&(x, y), &(x2, y2)| {
+                let d1 = -((x as f64 - cx) * (x as f64 - cx) + (y as f64 - cy) * (y as f64 - cy));
+                let d2 =
+                    -((x2 as f64 - cx) * (x2 as f64 - cx) + (y2 as f64 - cy) * (y2 as f64 - cy));
+                d1.partial_cmp(&d2).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            st
+        } else {
+            let mut st = vec![
+                (far_x, far_y),
+                (near_x, near_y),
+                (far_x, near_y),
+                (near_x, far_y),
+            ];
+            if handicap % 2 == 1 {
+                st.push((middle_x, middle_y));
+            }
+            st.extend([
+                (near_x, middle_y),
+                (far_x, middle_y),
+                (middle_x, near_y),
+                (middle_x, far_y),
+            ]);
+            st
+        };
+        let mut values: Vec<String> = Vec::new();
+        for &(x, y) in stones.iter().take(n) {
+            let sgf = Move::play(Color::Black, x, y).to_sgf(self.board_size);
+            if !values.contains(&sgf) {
+                values.push(sgf);
+            }
+        }
+        let root = self.root;
+        let board_size = self.board_size;
+        if handicap >= 2 {
+            self.node_mut(root).set_property("HA", handicap.to_string());
+        }
+        let placements: Vec<Move> = values
+            .iter()
+            .filter_map(|v| Move::from_sgf(v, board_size, Color::Black).ok())
+            .collect();
+        let node = self.node_mut(root);
+        node.properties.insert("AB".to_string(), values);
+        node.placements = placements;
+    }
+
+    /// Collapse the branch between `from` and `to` into a shortcut
+    /// (port of `GameNode.add_shortcut`).
+    pub fn add_shortcut(&mut self, from: NodeId, to: NodeId) {
+        let mut path = vec![to];
+        while let Some(&last) = path.last()
+            && last != from
+        {
+            match self.node(last).parent {
+                Some(p) => path.push(p),
+                None => break,
+            }
+        }
+        if path.last() == Some(&from) && path.len() > 2 {
+            let via = path[path.len() - 2];
+            self.node_mut(from).shortcuts_to.push((to, via));
+            self.node_mut(to).shortcut_from = Some(from);
+        }
+    }
+
+    /// Remove the shortcut ending at `to`.
+    pub fn remove_shortcut(&mut self, to: NodeId) {
+        if let Some(from) = self.node(to).shortcut_from {
+            self.node_mut(from).shortcuts_to.retain(|&(m, _)| m != to);
+            self.node_mut(to).shortcut_from = None;
+        }
+    }
+
+    /// Make the branch ending at `id` the main line by reordering children.
+    pub fn make_mainline(&mut self, id: NodeId) {
+        let path = self.nodes_from_root(id);
+        for window in path.windows(2) {
+            let (ancestor, child) = (window[0], window[1]);
+            let children = &mut self.node_mut(ancestor).children;
+            if let Some(pos) = children.iter().position(|&c| c == child) {
+                children.remove(pos);
+                children.insert(0, child);
+            }
+        }
+    }
+
+    /// Delete the node and its subtree; returns the parent node id.
+    pub fn delete_branch(&mut self, id: NodeId) -> Option<NodeId> {
+        if id == self.root {
+            return None;
+        }
+        let parent = self.node(id).parent?;
+        let mut subtree = vec![id];
+        let mut i = 0;
+        while i < subtree.len() {
+            let n = subtree[i];
+            i += 1;
+            subtree.extend(self.node(n).children.iter().copied());
+        }
+        self.node_mut(parent).children.retain(|&c| c != id);
+        // clean up shortcuts that point into the deleted subtree
+        for ix in 0..self.nodes.len() {
+            let nid = NodeId(ix);
+            if subtree.contains(&nid) {
+                continue;
+            }
+            self.node_mut(nid)
+                .shortcuts_to
+                .retain(|&(m, _)| !subtree.contains(&m));
+        }
+        Some(parent)
+    }
+
+    /// Lazily decode `KT` analysis stored in the SGF (port of
+    /// `GameNode.load_analysis`, including the `KTV` version check).
+    pub fn load_sgf_analysis(&mut self, node_id: NodeId) -> bool {
+        let Some(values) = self.node(node_id).analysis_from_sgf.clone() else {
+            return false;
+        };
+        let version = self
+            .node(self.root)
+            .get_property("KTV")
+            .unwrap_or(ANALYSIS_FORMAT_VERSION)
+            .trim()
+            .to_string();
+        if version > ANALYSIS_FORMAT_VERSION {
+            return false;
+        }
+        match decode_kt_analysis(&values, self.board_size) {
+            Ok(analysis) => {
+                self.node_mut(node_id).analysis = analysis;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Build the `MoveInfo` shape upstream creates with
+/// `{"pv": pv, **analysis_json["rootInfo"]}`.
+fn root_info_move(r: &RootInfo, move_gtp: String, pv: Vec<String>) -> MoveInfo {
+    MoveInfo {
+        move_gtp,
+        visits: r.visits,
+        winrate: r.winrate,
+        score_lead: r.score_lead,
+        score_selfplay: r.score_selfplay,
+        score_stdev: r.score_stdev,
+        utility: r.utility,
+        order: ADDITIONAL_MOVE_ORDER,
+        pv,
+        extra: r.extra.clone(),
+        ..MoveInfo::default()
+    }
+}
+#[cfg(test)]
+mod tests;
