@@ -59,6 +59,8 @@ pub struct PvStone {
 
 #[derive(Debug, Clone, Copy)]
 pub struct GhostStone {
+    /// Tree node of the child (for click-to-navigate).
+    pub node: NodeId,
     pub coord: Coord,
     pub color: Color,
     /// Teaching auto-undo verdict for this child (drawn dimmed when Some(true)).
@@ -252,6 +254,7 @@ impl BoardViewModel {
                     let child = game.tree.node(cid);
                     let mv = child.primary_move()?;
                     Some(GhostStone {
+                        node: cid,
                         coord: mv.coords?,
                         color: mv.player,
                         auto_undo: child.auto_undo,
