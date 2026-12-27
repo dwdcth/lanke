@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::error::CoreError;
+use crate::i18n::{Lang, tr};
 use crate::types::{ADDITIONAL_MOVE_ORDER, BoardSize, Color};
 
 pub const ANALYSIS_FORMAT_VERSION: &str = "1.0";
@@ -325,10 +326,385 @@ pub fn unpack_floats(bytes: &[u8], expected_len: usize) -> Result<Vec<f32>, Core
     Ok(out)
 }
 
-pub fn encode_kt_analysis(_analysis: &AnalysisData) -> Result<Vec<String>, CoreError> {
-    Err(CoreError::AnalysisDecode("not implemented in skeleton".into()))
+pub fn encode_kt_analysis(analysis: &AnalysisData) -> Result<Vec<String>, CoreError> {
+    // Main payload: {"moves": {...}, "root": {...}, "completed": bool} with
+    // per-move ownership stripped (rarely used, expensive to store), mirroring
+    // upstream `analysis_dumps`.
+    let mut main = AnalysisData {
+        moves: analysis.moves.clone(),
+        root: analysis.root.clone(),
+        ownership: None,
+        policy: None,
+        human_policy: analysis.human_policy.clone(),
+        completed: analysis.completed,
+    };
+    for info in main.moves.values_mut() {
+        info.ownership = None;
+    }
+    let main_data = serde_json::to_vec(&main)?;
+    let ownership_data = analysis
+        .ownership
+        .as_ref()
+        .map_or_else(Vec::new, pack_floats);
+    let policy_data = analysis.policy.as_ref().map_or_else(Vec::new, pack_floats);
+    [ownership_data, policy_data, main_data]
+        .into_iter()
+        .map(|data| {
+            gzip_compress(&data).map(|gz| {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(gz)
+            })
+        })
+        .collect()
 }
 
-pub fn decode_kt_analysis(_kt_values: &[String], _board_size: BoardSize) -> Result<AnalysisData, CoreError> {
-    Err(CoreError::AnalysisDecode("not implemented in skeleton".into()))
+pub fn decode_kt_analysis(
+    kt_values: &[String],
+    board_size: BoardSize,
+) -> Result<AnalysisData, CoreError> {
+    use base64::Engine as _;
+    if kt_values.len() < 3 {
+        return Err(CoreError::AnalysisDecode(format!(
+            "expected 3 KT payloads, got {}",
+            kt_values.len()
+        )));
+    }
+    let mut payloads = Vec::with_capacity(3);
+    for value in kt_values.iter().take(3) {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(value.trim().as_bytes())
+            .map_err(|e| CoreError::AnalysisDecode(format!("invalid base64 in KT payload: {e}")))?;
+        payloads.push(gzip_decompress(&raw)?);
+    }
+    let squares = board_size.len();
+    let ownership = if payloads[0].is_empty() {
+        None
+    } else {
+        Some(unpack_floats(&payloads[0], squares)?)
+    };
+    let policy = if payloads[1].is_empty() {
+        None
+    } else {
+        Some(unpack_floats(&payloads[1], squares + 1)?)
+    };
+    let mut analysis: AnalysisData = serde_json::from_slice(&payloads[2])?;
+    analysis.ownership = ownership;
+    analysis.policy = policy;
+    Ok(analysis)
+}
+
+fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, CoreError> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(9));
+    encoder.write_all(data)?;
+    encoder.finish().map_err(CoreError::from)
+}
+
+fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, CoreError> {
+    use flate2::read::GzDecoder;
+    use std::io::Read as _;
+    let mut decoder = GzDecoder::new(data);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Format a score lead as e.g. `B+3.5`, localized short color name included.
+pub fn format_score(score: f64, lang: Lang) -> String {
+    let leading = if score >= 0.0 {
+        Color::Black
+    } else {
+        Color::White
+    };
+    let color = tr(lang, &format!("short color {}", leading.as_str()));
+    format!("{}+{:.1}", color, score.abs())
+}
+
+/// Format a win rate (0..1, black perspective) as e.g. `B 62.3%`.
+pub fn format_winrate(win_rate: f64, lang: Lang) -> String {
+    let leading = if win_rate > 0.5 {
+        Color::Black
+    } else {
+        Color::White
+    };
+    let color = tr(lang, &format!("short color {}", leading.as_str()));
+    format!("{} {:.1}%", color, win_rate.max(1.0 - win_rate) * 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root_info(score_lead: f64, winrate: f64, visits: u64) -> RootInfo {
+        RootInfo {
+            score_lead,
+            winrate,
+            visits,
+            ..RootInfo::default()
+        }
+    }
+
+    fn move_info(
+        gtp: &str,
+        score_lead: f64,
+        winrate: f64,
+        visits: u64,
+        order: i32,
+        pv: &[&str],
+    ) -> MoveInfo {
+        MoveInfo {
+            move_gtp: gtp.to_string(),
+            score_lead,
+            winrate,
+            visits,
+            order,
+            pv: pv.iter().map(|s| s.to_string()).collect(),
+            ..MoveInfo::default()
+        }
+    }
+
+    #[test]
+    fn f16_pack_unpack_roundtrip() {
+        let floats: Vec<f32> = (0..100).map(|i| (i as f32 - 50.0) / 7.0).collect();
+        let bytes = pack_floats(&floats);
+        assert_eq!(bytes.len(), floats.len() * 2);
+        let unpacked = unpack_floats(&bytes, floats.len()).unwrap();
+        for (a, b) in floats.iter().zip(unpacked.iter()) {
+            assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+        }
+        assert!(unpack_floats(&bytes, floats.len() + 1).is_err());
+    }
+
+    #[test]
+    fn var_to_grid_y0_is_bottom_row() {
+        let size = BoardSize::square(3);
+        let array: Vec<i32> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let grid = var_to_grid(&array, size);
+        // KataGo flat arrays are top-row first: grid[0] must be the LAST 3 items.
+        assert_eq!(grid[0], vec![7, 8, 9]);
+        assert_eq!(grid[2], vec![1, 2, 3]);
+        let rect = var_to_grid(&array, BoardSize::new(9, 3));
+        assert_eq!(rect.len(), 3);
+        assert_eq!(rect[0].len(), 9);
+        assert_eq!(rect[0], vec![7, 8, 9, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn kt_roundtrip_full() {
+        let mut analysis = AnalysisData {
+            root: Some(root_info(3.5, 0.62, 800)),
+            ownership: Some(vec![0.5; 25]),
+            policy: Some(vec![0.01; 26]),
+            human_policy: Some(vec![0.02; 26]),
+            completed: true,
+            ..AnalysisData::default()
+        };
+        analysis.moves.insert(
+            "Q4".into(),
+            move_info("Q4", 3.2, 0.61, 500, 0, &["Q4", "D16", "Q16"]),
+        );
+        analysis.moves.insert(
+            "D4".into(),
+            move_info("D4", 2.1, 0.58, 300, 1, &["D4", "Q16"]),
+        );
+        let kt = encode_kt_analysis(&analysis).unwrap();
+        assert_eq!(kt.len(), 3);
+        let decoded = decode_kt_analysis(&kt, BoardSize::square(5)).unwrap();
+        assert_eq!(decoded.root.as_ref().unwrap().score_lead, 3.5);
+        assert_eq!(decoded.root.as_ref().unwrap().visits, 800);
+        assert!(decoded.completed);
+        assert_eq!(decoded.ownership.as_ref().unwrap().len(), 25);
+        assert_eq!(decoded.policy.as_ref().unwrap().len(), 26);
+        assert_eq!(decoded.human_policy.as_ref().unwrap().len(), 26);
+        assert_eq!(decoded.moves.len(), 2);
+        let q4 = decoded.moves.get("Q4").unwrap();
+        assert_eq!(
+            q4.pv,
+            vec!["Q4".to_string(), "D16".to_string(), "Q16".to_string()]
+        );
+        assert_eq!(q4.order, 0);
+    }
+
+    #[test]
+    fn kt_roundtrip_missing_policy_and_ownership() {
+        let analysis = AnalysisData {
+            root: Some(root_info(-1.0, 0.45, 25)),
+            policy: None,
+            ownership: None,
+            completed: false,
+            ..AnalysisData::default()
+        };
+        let kt = encode_kt_analysis(&analysis).unwrap();
+        let decoded = decode_kt_analysis(&kt, BoardSize::square(9)).unwrap();
+        assert!(decoded.policy.is_none());
+        assert!(decoded.ownership.is_none());
+        assert_eq!(decoded.root.as_ref().unwrap().score_lead, -1.0);
+        assert!(!decoded.completed);
+    }
+
+    #[test]
+    fn kt_encode_strips_per_move_ownership() {
+        let mut analysis = AnalysisData::default();
+        analysis.root = Some(root_info(1.0, 0.5, 10));
+        let mut info = move_info("C3", 1.0, 0.5, 10, 0, &["C3"]);
+        info.ownership = Some(vec![0.1; 81]);
+        analysis.moves.insert("C3".into(), info);
+        let kt = encode_kt_analysis(&analysis).unwrap();
+        let decoded = decode_kt_analysis(&kt, BoardSize::square(9)).unwrap();
+        assert!(decoded.moves.get("C3").unwrap().ownership.is_none());
+    }
+
+    #[test]
+    fn kt_decode_bad_payload_errors() {
+        assert!(decode_kt_analysis(&[], BoardSize::square(9)).is_err());
+        assert!(
+            decode_kt_analysis(
+                &["!!!".to_string(), "!!!".to_string(), "!!!".to_string()],
+                BoardSize::square(9)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn candidate_moves_sorting_and_losses() {
+        let mut analysis = AnalysisData {
+            root: Some(root_info(1.0, 0.60, 100)),
+            ..AnalysisData::default()
+        };
+        analysis
+            .moves
+            .insert("Q16".into(), move_info("Q16", 0.9, 0.59, 50, 0, &["Q16"]));
+        analysis
+            .moves
+            .insert("D4".into(), move_info("D4", -1.5, 0.40, 30, 1, &["D4"]));
+        analysis
+            .moves
+            .insert("R14".into(), move_info("R14", 0.7, 0.58, 20, 2, &["R14"]));
+        let cands = analysis.candidate_moves(Color::Black, BoardSize::square(19));
+        assert_eq!(cands.len(), 3);
+        // sorted by (order, points_lost)
+        assert_eq!(cands[0].info.move_gtp, "Q16");
+        assert_eq!(cands[1].info.move_gtp, "R14");
+        assert_eq!(cands[2].info.move_gtp, "D4");
+        // black to play: points lost = +(root - move)
+        assert!((cands[2].points_lost - 2.5).abs() < 1e-9);
+        assert!((cands[2].winrate_lost - 0.20).abs() < 1e-9);
+        // relative to the top move (order == 0)
+        assert!((cands[2].relative_points_lost - 2.4).abs() < 1e-9);
+        assert!((cands[0].points_lost - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn candidate_moves_white_perspective() {
+        let mut analysis = AnalysisData {
+            root: Some(root_info(-2.0, 0.30, 100)),
+            ..AnalysisData::default()
+        };
+        analysis
+            .moves
+            .insert("Q4".into(), move_info("Q4", -1.0, 0.35, 50, 0, &["Q4"]));
+        let cands = analysis.candidate_moves(Color::White, BoardSize::square(19));
+        // white to play: points lost = -(root - move) = +1.0
+        assert!((cands[0].points_lost - 1.0).abs() < 1e-9);
+        assert!((cands[0].winrate_lost - (-0.05)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn candidate_moves_empty_falls_back_to_policy() {
+        let analysis = AnalysisData {
+            root: Some(root_info(0.0, 0.5, 1)),
+            policy: Some({
+                let mut p = vec![0.0f32; 10];
+                p[3] = 0.9; // flat index 3 -> middle row (y=1), x=0 -> A2
+                p[9] = 0.05; // pass
+                p
+            }),
+            ..AnalysisData::default()
+        };
+        let cands = analysis.candidate_moves(Color::Black, BoardSize::square(3));
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].info.move_gtp, "A2");
+        assert_eq!(cands[0].info.order, 0);
+        assert!((cands[0].points_lost).abs() < 1e-9);
+    }
+
+    #[test]
+    fn candidate_moves_no_info_at_all_falls_back_to_pass() {
+        let analysis = AnalysisData {
+            root: Some(root_info(0.0, 0.5, 1)),
+            ..AnalysisData::default()
+        };
+        let cands = analysis.candidate_moves(Color::Black, BoardSize::square(3));
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].info.move_gtp, "pass");
+    }
+
+    #[test]
+    fn unknown_katago_fields_survive_in_extra() {
+        let json = r#"{
+            "id": "q1",
+            "turnNumber": 3,
+            "isDuringSearch": false,
+            "rootInfo": {"currentPlayer": "B", "scoreLead": 1.5, "visits": 10, "someNewField": 42},
+            "moveInfos": [{"move": "Q4", "visits": 5, "scoreLead": 1.4, "pv": ["Q4"], "brandNewMoveField": "x"}],
+            "topLevelNewField": true
+        }"#;
+        let response: AnalysisResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(response.turn_number, 3);
+        assert_eq!(
+            response
+                .root_info
+                .as_ref()
+                .unwrap()
+                .extra
+                .get("someNewField"),
+            Some(&serde_json::json!(42))
+        );
+        assert_eq!(
+            response.move_infos[0].extra.get("brandNewMoveField"),
+            Some(&serde_json::json!("x"))
+        );
+        assert_eq!(
+            response.extra.get("topLevelNewField"),
+            Some(&serde_json::json!(true))
+        );
+        // round-trip through serde preserves them
+        let re = serde_json::to_string(&response).unwrap();
+        assert!(re.contains("someNewField"));
+        assert!(re.contains("brandNewMoveField"));
+    }
+
+    #[test]
+    fn update_move_analysis_merges_partial_results() {
+        let mut data = AnalysisData::default();
+        data.update_move_analysis(move_info("C3", 1.0, 0.5, 10, 1, &[]));
+        data.update_move_analysis(move_info("C3", 2.0, 0.6, 30, 5, &["C3", "D4"]));
+        let m = data.moves.get("C3").unwrap();
+        assert_eq!(m.visits, 30);
+        assert_eq!(m.score_lead, 2.0);
+        assert_eq!(m.order, 1); // min order kept
+        assert_eq!(m.pv.len(), 2);
+        // older result does not clobber newer
+        data.update_move_analysis(move_info("C3", 1.0, 0.5, 10, 0, &[]));
+        let m = data.moves.get("C3").unwrap();
+        assert_eq!(m.visits, 30);
+        assert_eq!(m.score_lead, 2.0);
+        assert_eq!(m.order, 0);
+    }
+
+    #[test]
+    fn format_score_and_winrate_localized() {
+        assert_eq!(format_score(3.5, Lang::En), "B+3.5");
+        assert_eq!(format_score(-0.25, Lang::En), "W+0.2");
+        assert_eq!(format_score(0.0, Lang::En), "B+0.0");
+        assert_eq!(format_winrate(0.623, Lang::En), "B 62.3%");
+        assert_eq!(format_winrate(0.4, Lang::En), "W 60.0%");
+        assert_eq!(format_winrate(0.5, Lang::En), "B 50.0%");
+        // zh-CN short colors are localized
+        assert_eq!(format_score(3.5, Lang::ZhCn), "黑+3.5");
+        assert_eq!(format_winrate(0.623, Lang::ZhCn), "黑 62.3%");
+    }
 }
