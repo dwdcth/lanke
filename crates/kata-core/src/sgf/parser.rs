@@ -1,0 +1,450 @@
+//! Iterative SGF FF[4] parser matching pysgf's `SGFPROP_PAT` semantics:
+//! escaped values (`\]`, `\\`), multi-value properties, nested variations,
+//! multiple roots (first tree wins), and KaTrain's `KT`/`C` interception.
+
+use crate::error::CoreError;
+use crate::tree::{GameNode, GameTree, NodeId};
+use crate::types::{
+    BoardSize, Color, Coord, Move, Ruleset, SGF_INTERNAL_COMMENTS_MARKER, SGF_SEPARATOR_MARKER,
+};
+
+#[derive(Debug, Default)]
+struct RawNode {
+    props: Vec<(String, Vec<String>)>,
+    children: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl RawNode {
+    fn is_empty(&self) -> bool {
+        self.props.is_empty() && self.children.is_empty()
+    }
+
+    fn get(&self, key: &str) -> Option<&Vec<String>> {
+        self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn first(&self, key: &str) -> Option<&str> {
+        self.get(key).and_then(|v| v.first()).map(String::as_str)
+    }
+
+    fn set(&mut self, key: &str, value: String) {
+        if let Some((_, values)) = self.props.iter_mut().find(|(k, _)| k == key) {
+            values.clear();
+            values.push(value);
+        } else {
+            self.props.push((key.to_string(), vec![value]));
+        }
+    }
+
+    fn add_list(&mut self, key: &str, values: Vec<String>) {
+        if let Some((_, existing)) = self.props.iter_mut().find(|(k, _)| k == key) {
+            existing.extend(values);
+        } else {
+            self.props.push((key.to_string(), values));
+        }
+    }
+}
+
+struct Parser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+pub(super) fn parse_sgf(input: &str) -> Result<GameTree, CoreError> {
+    let mut parser = Parser {
+        chars: input.chars().collect(),
+        pos: 0,
+    };
+    let raw = parser.parse_tree()?;
+    build_tree(raw)
+}
+
+impl Parser {
+    fn skip_ws(&mut self) {
+        while let Some(&c) = self.chars.get(self.pos)
+            && c.is_whitespace()
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    /// True when the remainder of the input is nothing but whitespace plus the
+    /// final `)` (pysgf's `useless` check for trailing semicolons).
+    fn at_final_close(&self) -> bool {
+        let rest = &self.chars[self.pos..];
+        rest.iter().any(|&c| c == ')') && rest.iter().all(|&c| c.is_whitespace() || c == ')')
+    }
+
+    fn parse_tree(&mut self) -> Result<Vec<RawNode>, CoreError> {
+        self.skip_ws();
+        if self.peek() != Some('(') {
+            let found: String = self.chars[self.pos.min(self.chars.len())..]
+                [..20.min(self.chars.len().saturating_sub(self.pos))]
+                .iter()
+                .collect();
+            return Err(CoreError::SgfParse(format!(
+                "Expected '(' at start, found {found:?}"
+            )));
+        }
+        self.pos += 1;
+        let mut raw: Vec<RawNode> = vec![RawNode::default()];
+        let mut current = 0usize;
+        let mut variation_stack: Vec<usize> = Vec::new();
+        loop {
+            self.skip_ws();
+            let Some(c) = self.peek() else {
+                return Err(CoreError::SgfParse(
+                    "Expected ')' at end of input".to_string(),
+                ));
+            };
+            match c {
+                '(' => {
+                    self.pos += 1;
+                    let child = raw.len();
+                    raw.push(RawNode {
+                        parent: Some(current),
+                        ..RawNode::default()
+                    });
+                    raw[current].children.push(child);
+                    variation_stack.push(current);
+                    current = child;
+                }
+                ')' => {
+                    self.pos += 1;
+                    match variation_stack.pop() {
+                        Some(owner) => current = owner,
+                        // first game tree complete; further roots are ignored
+                        None => return Ok(raw),
+                    }
+                }
+                ';' => {
+                    self.pos += 1;
+                    if !raw[current].is_empty() && !self.at_final_close() {
+                        let child = raw.len();
+                        raw.push(RawNode {
+                            parent: Some(current),
+                            ..RawNode::default()
+                        });
+                        raw[current].children.push(child);
+                        current = child;
+                    }
+                }
+                c if c.is_ascii_alphabetic() => {
+                    let ident = self.parse_ident();
+                    self.skip_ws();
+                    let mut values = Vec::new();
+                    while self.peek() == Some('[') {
+                        self.pos += 1;
+                        values.push(self.parse_value()?);
+                        self.skip_ws();
+                    }
+                    if values.is_empty() {
+                        return Err(CoreError::SgfParse(format!(
+                            "Property {ident} without value"
+                        )));
+                    }
+                    // pysgf normalizes idents by stripping lowercase letters
+                    let normalized: String = ident
+                        .chars()
+                        .filter(|ch| !ch.is_ascii_lowercase())
+                        .collect();
+                    raw[current].add_list(&normalized, values);
+                }
+                other => {
+                    return Err(CoreError::SgfParse(format!(
+                        "Unexpected character {other:?} at position {}",
+                        self.pos
+                    )));
+                }
+            }
+        }
+    }
+
+    fn parse_ident(&mut self) -> String {
+        let start = self.pos;
+        while let Some(c) = self.peek()
+            && c.is_ascii_alphabetic()
+        {
+            self.pos += 1;
+        }
+        self.chars[start..self.pos].iter().collect()
+    }
+
+    /// Read a `[...]` property value, unescaping `\]` and `\\` exactly like
+    /// pysgf's `_unescape_value`; other `\x` sequences are kept verbatim.
+    fn parse_value(&mut self) -> Result<String, CoreError> {
+        let mut value = String::new();
+        loop {
+            let Some(&c) = self.chars.get(self.pos) else {
+                return Err(CoreError::SgfParse(
+                    "Unterminated property value".to_string(),
+                ));
+            };
+            if c == '\\' {
+                self.pos += 1;
+                match self.chars.get(self.pos) {
+                    Some(next @ (']' | '\\')) => {
+                        value.push(*next);
+                        self.pos += 1;
+                    }
+                    Some(other) => {
+                        value.push('\\');
+                        value.push(*other);
+                        self.pos += 1;
+                    }
+                    None => value.push('\\'),
+                }
+            } else if c == ']' {
+                self.pos += 1;
+                return Ok(value);
+            } else {
+                value.push(c);
+                self.pos += 1;
+            }
+        }
+    }
+}
+
+pub(super) fn sgf_value_to_move(
+    value: &str,
+    size: BoardSize,
+    color: Color,
+) -> Result<Option<Move>, CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(Some(Move::pass(color)));
+    }
+    Ok(Some(Move::from_sgf(trimmed, size, color)?))
+}
+
+/// Expand compressed point lists (`aa:cc`) exactly like pysgf's
+/// `_expanded_placements`: x runs from the first coord to the second, y runs
+/// from the second coord up to the first (sgf y grows downwards), clipped to
+/// the board; de-duplicated preserving insertion order.
+pub(super) fn expand_sgf_points(values: &[String], size: BoardSize) -> Vec<Coord> {
+    let mut out: Vec<Coord> = Vec::new();
+    let has_ranges = values.iter().any(|v| v.contains(':'));
+    let singles = || {
+        values
+            .iter()
+            .filter(|v| !v.contains(':'))
+            .filter_map(|v| sgf_value_to_move(v, size, Color::Black).ok().flatten())
+            .filter_map(|mv| mv.coords)
+    };
+    if !has_ranges {
+        for c in singles() {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    for c in singles() {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    for v in values.iter().filter(|v| v.contains(':')) {
+        let parts: Vec<&str> = v.split(':').take(2).collect();
+        if parts.len() != 2 {
+            continue;
+        }
+        let (Ok(Some(from)), Ok(Some(to))) = (
+            sgf_value_to_move(parts[0], size, Color::Black),
+            sgf_value_to_move(parts[1], size, Color::Black),
+        ) else {
+            continue;
+        };
+        let (Some(fc), Some(tc)) = (from.coords, to.coords) else {
+            continue;
+        };
+        for x in fc.x..=tc.x {
+            for y in tc.y..=fc.y {
+                if x < size.x && y < size.y && !out.contains(&Coord::new(x, y)) {
+                    out.push(Coord::new(x, y));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn expanded_placements(values: &[String], size: BoardSize, color: Color) -> Vec<Move> {
+    expand_sgf_points(values, size)
+        .into_iter()
+        .map(|c| Move::play(color, c.x, c.y))
+        .collect()
+}
+
+/// Fox (foxwq) and Tencent (txwq) SGF komi quirks, ported from pysgf's
+/// `_from_sgf_string`.
+fn apply_source_quirks(root: &mut RawNode) {
+    let applications: Vec<String> = root
+        .get("AP")
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|ap| ap.split(':').next())
+                .map(|ap| ap.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let ru = root.first("RU").unwrap_or("").trim().to_ascii_lowercase();
+    let is_chinese = ru == "chinese" || ru == "cn";
+    if applications.iter().any(|ap| ap == "foxwq") {
+        // fox: handicap games get 0.5 komi, and komi is often absent or wrong
+        let ha = root
+            .first("HA")
+            .and_then(|ha| ha.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let corrected = if ha >= 1 {
+            0.5
+        } else if is_chinese {
+            7.5
+        } else {
+            6.5
+        };
+        root.set("KM", format_komi(corrected));
+    } else if applications.iter().any(|ap| ap == "txwq") {
+        // tencent weiqi scales komi x100 (x2 to points for chinese rules)
+        if let Some(raw_km) = root.first("KM").map(str::trim) {
+            if let Ok(km) = raw_km.parse::<f64>() {
+                if km.abs() >= 100.0 && (km % 25.0).abs() < 1e-9 {
+                    let corrected = km / if is_chinese { 50.0 } else { 100.0 };
+                    root.set("KM", format_komi(corrected));
+                }
+            } else {
+                root.set("KM", "6.5".to_string());
+            }
+        }
+    }
+}
+
+fn format_komi(komi: f64) -> String {
+    if (komi - komi.trunc()).abs() < 1e-9 {
+        format!("{}", komi as i64)
+    } else {
+        let s = format!("{komi:.10}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn build_tree(mut raw: Vec<RawNode>) -> Result<GameTree, CoreError> {
+    apply_source_quirks(&mut raw[0]);
+    let size = match raw[0].first("SZ") {
+        Some(sz) => BoardSize::parse_sgf(sz)?,
+        None => BoardSize::square(19),
+    };
+    let komi = raw[0]
+        .first("KM")
+        .and_then(|km| km.trim().parse::<f64>().ok())
+        .unwrap_or(6.5);
+    let ruleset = raw[0].first("RU").map(Ruleset::parse).unwrap_or_default();
+    let initial_player = initial_player_from_raw(&raw);
+    let mut tree = GameTree {
+        nodes: Vec::with_capacity(raw.len()),
+        root: NodeId(0),
+        board_size: size,
+        komi,
+        ruleset,
+        initial_player,
+    };
+    convert_node(&mut tree, &raw, 0, None)?;
+    Ok(tree)
+}
+
+/// pysgf `initial_player`: root `PL` > colour of the first move in the first
+/// child nodes > root `AB` without `AW` (handicap) > black.
+fn initial_player_from_raw(raw: &[RawNode]) -> Color {
+    let root = &raw[0];
+    if let Some(pl) = root.first("PL") {
+        // pysgf: anything that is not exactly "B" means white
+        return if pl.trim().eq_ignore_ascii_case("B") {
+            Color::Black
+        } else {
+            Color::White
+        };
+    }
+    for &child in &root.children {
+        for color in [Color::Black, Color::White] {
+            if raw[child]
+                .get(color.as_str())
+                .is_some_and(|v| !v.is_empty())
+            {
+                return color;
+            }
+        }
+    }
+    let has_ab = root.get("AB").is_some_and(|v| !v.is_empty());
+    let has_aw = root.get("AW").is_some_and(|v| !v.is_empty());
+    if has_ab && !has_aw {
+        return Color::White;
+    }
+    Color::Black
+}
+
+fn convert_node(
+    tree: &mut GameTree,
+    raw: &[RawNode],
+    raw_ix: usize,
+    parent: Option<NodeId>,
+) -> Result<NodeId, CoreError> {
+    let raw_node = &raw[raw_ix];
+    let id = NodeId(tree.nodes.len());
+    let mut node = GameNode::new(id, parent, 0);
+    for (ident, values) in &raw_node.props {
+        match ident.as_str() {
+            "KT" => node.analysis_from_sgf = Some(values.clone()),
+            "C" => {
+                // strip auto-generated comments, keep the user note editable
+                let mut note = String::new();
+                for v in values {
+                    for part in v.split(SGF_SEPARATOR_MARKER) {
+                        if !part.trim().is_empty() && !part.contains(SGF_INTERNAL_COMMENTS_MARKER) {
+                            note.push_str(part);
+                        }
+                    }
+                }
+                node.note = note.trim().to_string();
+            }
+            _ => {
+                node.properties.insert(ident.clone(), values.clone());
+            }
+        }
+    }
+    let size = tree.board_size;
+    for color in [Color::Black, Color::White] {
+        if let Some(values) = node.properties.get(color.as_str()).cloned() {
+            for v in &values {
+                node.moves.push(Move::from_sgf(v.trim(), size, color)?);
+            }
+        }
+    }
+    if let Some(values) = node.properties.get("AB").cloned() {
+        node.placements = expanded_placements(&values, size, Color::Black);
+    }
+    if let Some(values) = node.properties.get("AW").cloned() {
+        node.placements
+            .extend(expanded_placements(&values, size, Color::White));
+    }
+    if let Some(values) = node.properties.get("AE").cloned() {
+        node.clear_placements = expand_sgf_points(&values, size);
+    }
+    // pysgf: node depth = parent depth + number of own moves
+    node.depth = match parent {
+        None => 0,
+        Some(p) => tree.node(p).depth + node.moves.len(),
+    };
+    node.move_number = node.depth;
+    tree.nodes.push(node);
+    let children = raw_node.children.clone();
+    for child in children {
+        convert_node(tree, raw, child, Some(id))?;
+    }
+    Ok(id)
+}
