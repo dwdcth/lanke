@@ -193,7 +193,9 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
 /// The right studio panel (fixed ~360px wide, scrollable).
 pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
-    ui.container(panel_card_style(&t).w_fill()).children(|ui| {
+    // h_fill: the resizable pane hands us full height, the scroll below needs
+    // a bounded parent or it collapses to zero
+    ui.container(panel_card_style(&t).w_fill().h_fill()).children(|ui| {
         ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
             player_card(ui, ctrl, StoneColor::Black);
             player_card(ui, ctrl, StoneColor::White);
