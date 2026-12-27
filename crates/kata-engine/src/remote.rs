@@ -21,6 +21,20 @@ use std::time::{Duration, Instant};
 
 use tungstenite::client::{IntoClientRequest, uri_mode};
 use tungstenite::client_tls_with_config;
+
+/// Install the `ring` CryptoProvider exactly once: without a provider
+/// `wss://` handshakes panic at runtime ("no process-level CryptoProvider
+/// available"), and rustls only auto-installs one with its default features.
+fn ensure_crypto_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        // ring (not aws-lc): matches tungstenite's rustls feature set; the
+        // deprecation is about post-quantum defaults we do not need here
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
+    });
+}
 use tungstenite::handshake::HandshakeError;
 use tungstenite::protocol::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
@@ -31,7 +45,7 @@ use crate::events::EngineStatus;
 use crate::transport::{EngineTransport, TransportEvent};
 
 /// Socket read timeout driving the I/O poll loop.
-const POLL: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_millis(25);
 /// TCP connect timeout per resolved address.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Overall deadline for the WebSocket (incl. TLS) handshake.
@@ -259,37 +273,48 @@ fn reconnect_loop(
     state: &Arc<AtomicU8>,
 ) {
     let mut error = String::from("connection lost");
-    for attempt in 1..=MAX_RECONNECT_ATTEMPTS {
-        let backoff = std::cmp::min(
-            Duration::from_secs(RECONNECT_BACKOFF_S.saturating_mul(1u64 << (attempt - 1).min(20))),
-            RECONNECT_MAX_BACKOFF,
-        );
-        state.store(STATE_RECONNECTING, Ordering::Release);
-        let _ = events_tx.send(TransportEvent::StatusChanged {
-            status: EngineStatus::Reconnecting { attempt },
-            message: format!(
-                "Remote KataGo disconnected ({error}); reconnect attempt {attempt}/\
-                 {MAX_RECONNECT_ATTEMPTS} in {:.0}s",
-                backoff.as_secs_f64()
-            ),
-        });
-        if !sleep_interruptible(backoff, closing) {
-            state.store(STATE_DEAD, Ordering::Release);
-            return;
-        }
-        match connect(url) {
-            Ok(ws) => {
-                state.store(STATE_CONNECTED, Ordering::Release);
-                let _ = events_tx.send(TransportEvent::Reconnected);
-                session_loop(ws, outgoing, events_tx, closing);
-                if closing.load(Ordering::Acquire) {
-                    state.store(STATE_DEAD, Ordering::Release);
-                    return;
-                }
-                error = String::from("connection lost again");
+    // the counter restarts after every SUCCESSFUL reconnect so long sessions
+    // never exhaust MAX_RECONNECT_ATTEMPTS (upstream starts a fresh loop)
+    'outer: for _ in 0.. {
+        for attempt in 1..=MAX_RECONNECT_ATTEMPTS {
+            let backoff = std::cmp::min(
+                Duration::from_secs(
+                    RECONNECT_BACKOFF_S.saturating_mul(1u64 << (attempt - 1).min(20)),
+                ),
+                RECONNECT_MAX_BACKOFF,
+            );
+            state.store(STATE_RECONNECTING, Ordering::Release);
+            let _ = events_tx.send(TransportEvent::StatusChanged {
+                status: EngineStatus::Reconnecting { attempt },
+                message: format!(
+                    "Remote KataGo disconnected ({error}); reconnect attempt {attempt}/\
+                     {MAX_RECONNECT_ATTEMPTS} in {:.0}s",
+                    backoff.as_secs_f64()
+                ),
+            });
+            if !sleep_interruptible(backoff, closing) {
+                state.store(STATE_DEAD, Ordering::Release);
+                return;
             }
-            Err(e) => error = e.to_string(),
+            match connect(url) {
+                Ok(ws) => {
+                    // drop commands queued while offline: the client resends
+                    // its registry itself, and stale lines would duplicate ids
+                    while outgoing.try_recv().is_ok() {}
+                    state.store(STATE_CONNECTED, Ordering::Release);
+                    let _ = events_tx.send(TransportEvent::Reconnected);
+                    session_loop(ws, outgoing, events_tx, closing);
+                    if closing.load(Ordering::Acquire) {
+                        state.store(STATE_DEAD, Ordering::Release);
+                        return;
+                    }
+                    error = String::from("connection lost again");
+                    continue 'outer;
+                }
+                Err(e) => error = e.to_string(),
+            }
         }
+        break;
     }
     state.store(STATE_DEAD, Ordering::Release);
     let _ = events_tx.send(TransportEvent::Disconnected {
@@ -360,6 +385,7 @@ fn connect(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, EngineErro
         .map_err(|e| EngineError::Transport(format!("tcp setup failed: {e}")))?;
 
     let deadline = Instant::now() + HANDSHAKE_DEADLINE;
+    ensure_crypto_provider();
     match client_tls_with_config(request, stream, None, None) {
         Ok((ws, _)) => Ok(ws),
         Err(HandshakeError::Failure(e)) => Err(EngineError::Transport(format!(
@@ -516,5 +542,16 @@ mod tests {
         }
         assert!(disconnected);
         assert!(!transport.is_alive());
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    /// Regression: without an installed CryptoProvider, building a TLS client
+    /// config panics at runtime — the `wss://` path would be unusable.
+    #[test]
+    fn rustls_client_config_builds_after_provider_install() {
+        super::ensure_crypto_provider();
+        let _config = rustls::ClientConfig::builder();
     }
 }

@@ -231,13 +231,15 @@ pub fn ponder_signature(query: &AnalysisQuery) -> String {
 }
 
 /// `{"action":"terminate","terminateId":"<id>"}` (`engine.py:233`).
-pub fn terminate_query_json(id: &str) -> String {
-    serde_json::json!({"action": "terminate", "terminateId": id}).to_string()
+/// KataGo requires a fresh `id` on EVERY message (upstream `send_query`
+/// auto-fills one from its query counter — engine.py:406-408).
+pub fn terminate_query_json(req_id: &str, id: &str) -> String {
+    serde_json::json!({"id": req_id, "action": "terminate", "terminateId": id}).to_string()
 }
 
-/// `{"action":"terminate","terminateId":"ALL"}` — KataGo's built-in terminate-all id.
-pub fn terminate_all_json() -> String {
-    serde_json::json!({"action": "terminate", "terminateId": "ALL"}).to_string()
+/// `{"id":..,"action":"terminate_all"}` — KataGo's bulk cancel.
+pub fn terminate_all_json(req_id: &str) -> String {
+    serde_json::json!({"id": req_id, "action": "terminate_all"}).to_string()
 }
 
 #[cfg(test)]
@@ -494,16 +496,17 @@ mod tests {
 
     #[test]
     fn terminate_json_builders() {
-        assert_eq!(
-            terminate_query_json("QUERY:7"),
-            r#"{"action":"terminate","terminateId":"QUERY:7"}"#
-        );
-        assert_eq!(
-            terminate_all_json(),
-            r#"{"action":"terminate","terminateId":"ALL"}"#
-        );
-        let v: serde_json::Value = serde_json::from_str(&terminate_query_json("x")).unwrap();
+        // KataGo requires a non-empty id on every message (engine.py:406-408)
+        let v: serde_json::Value =
+            serde_json::from_str(&terminate_query_json("QUERY:8", "QUERY:7")).unwrap();
+        assert_eq!(v["id"], json!("QUERY:8"));
         assert_eq!(v["action"], json!("terminate"));
+        assert_eq!(v["terminateId"], json!("QUERY:7"));
+        let v: serde_json::Value =
+            serde_json::from_str(&terminate_all_json("QUERY:9")).unwrap();
+        assert_eq!(v["id"], json!("QUERY:9"));
+        assert_eq!(v["action"], json!("terminate_all"));
+        assert!(v.get("terminateId").is_none());
     }
 
     #[test]

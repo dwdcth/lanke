@@ -26,7 +26,7 @@ use crate::error::EngineError;
 use crate::events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
 use crate::protocol::{
     AnalysisQuery, PONDER_MAX_VISITS, PONDERING_REPORT_DT, QueryId, QueryOptions,
-    build_analysis_query, ponder_signature, terminate_query_json,
+    build_analysis_query, ponder_signature, terminate_all_json, terminate_query_json,
 };
 use crate::traits::AnalysisEngine;
 use crate::transport::{EngineTransport, TransportEvent};
@@ -45,6 +45,9 @@ struct QueryContext {
     ai_request_id: Option<u64>,
     /// Serialized query, kept for automatic resend after a transport reconnect.
     payload: String,
+    /// Set by terminate_keep_results: a stopped (ponder) query must never be
+    /// resent after a reconnect.
+    terminated: bool,
 }
 
 struct ClientState {
@@ -182,11 +185,29 @@ impl AnalysisClient {
         Ok(Self { inner })
     }
 
+    /// Fresh request id for protocol bookkeeping messages (upstream
+    /// `send_query` allocates one whenever a command lacks an id).
+    fn next_req_id(&self) -> String {
+        let n = self.inner.query_counter.fetch_add(1, Ordering::AcqRel) + 1;
+        format!("QUERY:{n}")
+    }
+
     /// Terminate a query but KEEP it registered so already-computed partial results still
     /// arrive (upstream `stop_pondering` uses `ignore_further_results=False`).
     fn terminate_keep_results(&self, id: &str) {
+        if let Some(ctx) = self
+            .inner
+            .state
+            .lock()
+            .expect("engine state poisoned")
+            .queries
+            .get_mut(id)
+        {
+            ctx.terminated = true;
+        }
+        let req_id = self.next_req_id();
         self.inner
-            .enqueue_line(terminate_query_json(id), self.inner.generation());
+            .enqueue_line(terminate_query_json(&req_id, id), self.inner.generation());
     }
 
     /// Terminate a query and forget it (upstream `terminate_query` default).
@@ -201,8 +222,9 @@ impl AnalysisClient {
                 state.ponder_id = None;
             }
         }
+        let req_id = self.next_req_id();
         self.inner
-            .enqueue_line(terminate_query_json(id), self.inner.generation());
+            .enqueue_line(terminate_query_json(&req_id, id), self.inner.generation());
         events
     }
 }
@@ -260,6 +282,7 @@ impl AnalysisEngine for AnalysisClient {
 
         let payload = serde_json::to_string(&query)?;
 
+        let mut old_ponder: Option<String> = None;
         let events_to_emit = {
             let mut state = self.inner.state.lock().expect("engine state poisoned");
             // A new game or restart may have started while this query was being built: its
@@ -268,12 +291,17 @@ impl AnalysisEngine for AnalysisClient {
             if self.inner.query_generation.load(Ordering::Acquire) != generation {
                 return Ok(QueryId(id));
             }
+            // NOTE: never call terminate_keep_results() while holding this
+            // lock — it takes the same non-reentrant Mutex (self-deadlock).
             if opts.ponder {
                 if let Some(old) = state.ponder_id.take()
                     && old != id
                 {
-                    // Stop the old ponder query but keep receiving its results.
-                    self.terminate_keep_results(&old);
+                    // stop the old ponder but keep receiving its results
+                    if let Some(ctx) = state.queries.get_mut(&old) {
+                        ctx.terminated = true;
+                    }
+                    old_ponder = Some(old);
                 }
                 state.ponder_id = Some(id.clone());
             }
@@ -287,10 +315,16 @@ impl AnalysisEngine for AnalysisClient {
                     region_of_interest: opts.region_of_interest,
                     ai_request_id,
                     payload: payload.clone(),
+                    terminated: false,
                 },
             );
             vec![EngineEvent::QueriesRemaining(state.queries.len())]
         };
+        if let Some(old) = old_ponder {
+            let req_id = self.next_req_id();
+            self.inner
+                .enqueue_line(terminate_query_json(&req_id, &old), generation);
+        }
         self.inner.enqueue_line(payload, generation);
         for ev in events_to_emit {
             self.inner.emit(ev);
@@ -318,6 +352,25 @@ impl AnalysisEngine for AnalysisClient {
             for ev in self.terminate_and_forget(&id) {
                 self.inner.emit(ev);
             }
+        }
+    }
+
+    fn terminate_all(&self) {
+        // bulk cancel: clear the registry, drop the ponder and tell KataGo
+        let mut remaining_event = None;
+        {
+            let mut state = self.inner.state.lock().expect("engine state poisoned");
+            if !state.queries.is_empty() || state.ponder_id.is_some() {
+                state.queries.clear();
+                state.ponder_id = None;
+                remaining_event = Some(EngineEvent::QueriesRemaining(0));
+            }
+        }
+        let req_id = self.next_req_id();
+        self.inner
+            .enqueue_line(terminate_all_json(&req_id), self.inner.generation());
+        if let Some(ev) = remaining_event {
+            self.inner.emit(ev);
         }
     }
 
@@ -353,6 +406,9 @@ impl AnalysisEngine for AnalysisClient {
     }
 
     fn restart(&self) -> Result<(), EngineError> {
+        if !self.inner.running.load(Ordering::Acquire) {
+            return Err(EngineError::NotRunning);
+        }
         {
             let mut state = self.inner.state.lock().expect("engine state poisoned");
             // Generation bump = queue drain (see `on_new_game`).
@@ -443,10 +499,15 @@ fn shutdown_inner(inner: &Inner) {
         .lock()
         .expect("reader handle lock")
         .take();
-    if let Some(h) = writer {
+    let current = std::thread::current().id();
+    if let Some(h) = writer
+        && h.thread().id() != current
+    {
         let _ = h.join();
     }
-    if let Some(h) = reader {
+    if let Some(h) = reader
+        && h.thread().id() != current
+    {
         let _ = h.join();
     }
 }
@@ -510,10 +571,19 @@ fn handle_transport_event(inner: &Arc<Inner>, event: TransportEvent) {
             code,
             allow_recovery,
         } => {
-            {
+            // permanent = the transport will not recover by itself (local
+            // process death / remote that exhausted its reconnect attempts)
+            let permanent = !inner.transport.is_alive();
+            let pending: Vec<QueryContext> = {
                 let mut state = inner.state.lock().expect("engine state poisoned");
                 state.status = EngineStatus::Error(reason.clone());
-            }
+                if permanent {
+                    state.ponder_id = None;
+                    std::mem::take(&mut state.queries).into_values().collect()
+                } else {
+                    Vec::new()
+                }
+            };
             inner.emit(EngineEvent::StatusChanged {
                 status: EngineStatus::Error(reason.clone()),
                 message: reason.clone(),
@@ -524,6 +594,21 @@ fn handle_transport_event(inner: &Arc<Inner>, event: TransportEvent) {
                 engine_type: inner.transport.engine_type().to_string(),
                 allow_recovery: allow_recovery && inner.config.allow_recovery,
             });
+            // fail pending AI turns so nothing waits forever on a dead engine
+            if permanent {
+                for ctx in pending {
+                    if let Some(ai_request_id) = ctx.ai_request_id {
+                        inner.emit(EngineEvent::QueryError {
+                            query_id: QueryId(format!("QUERY:lost-{}", ctx.node_id.0)),
+                            node_id: ctx.node_id,
+                            generation: ctx.generation,
+                            message: "engine connection lost".to_string(),
+                            ai_request_id: Some(ai_request_id),
+                        });
+                    }
+                }
+                inner.emit(EngineEvent::QueriesRemaining(0));
+            }
         }
         TransportEvent::Reconnected => {
             {
@@ -534,10 +619,16 @@ fn handle_transport_event(inner: &Arc<Inner>, event: TransportEvent) {
                 status: EngineStatus::Ready,
                 message: "engine reconnected".to_string(),
             });
-            // `_resend_outstanding` (remote_engine.py:221-241): resume registered queries.
+            // `_resend_outstanding` (remote_engine.py:221-241): resume
+            // registered queries, but never a terminated (stopped) ponder.
             let outstanding: Vec<QueryContext> = {
                 let state = inner.state.lock().expect("engine state poisoned");
-                state.queries.values().cloned().collect()
+                state
+                    .queries
+                    .values()
+                    .filter(|ctx| !ctx.terminated)
+                    .cloned()
+                    .collect()
             };
             for ctx in outstanding {
                 inner.enqueue_line(ctx.payload, ctx.generation);

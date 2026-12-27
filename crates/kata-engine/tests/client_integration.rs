@@ -454,8 +454,10 @@ fn on_new_game_discards_stale_results_and_terminates() {
     let term: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
     assert_eq!(term["terminateId"], serde_json::json!("QUERY:1"));
 
-    // New game request on a different node.
-    let _ = h
+    // New game request on a different node. NOTE: the terminate command also
+    // consumes a query-counter id (upstream send_query behaviour), so use the
+    // id the engine actually returned instead of assuming a fixed number.
+    let fresh_id = h
         .engine
         .request_analysis(&tree, other, QueryOptions::standard(), None)
         .unwrap();
@@ -464,17 +466,17 @@ fn on_new_game_discards_stale_results_and_terminates() {
 
     // Stale response first, fresh response second: only the fresh one may be delivered.
     h.fake.push_json(&analysis_json("QUERY:1", false));
-    h.fake.push_json(&analysis_json("QUERY:2", false));
+    h.fake.push_json(&analysis_json(fresh_id.0.as_str(), false));
     match next_event(&h) {
         EngineEvent::AnalysisResult {
             query_id,
             generation,
             ..
         } => {
-            assert_eq!(query_id.0, "QUERY:2");
+            assert_eq!(query_id, fresh_id);
             assert_eq!(generation, 1);
         }
-        other => panic!("expected AnalysisResult for QUERY:2, got {other:?}"),
+        other => panic!("expected AnalysisResult for {}, got {other:?}", fresh_id.0),
     }
     h.engine.shutdown();
 }

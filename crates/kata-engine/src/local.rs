@@ -67,12 +67,12 @@ impl LocalProcessTransport {
                 "-model".to_string(),
                 resolve_resource(&config.model),
             ];
-            let human = config.humanlike_model.trim();
-            let human_configured = if human.is_empty() {
+            let human = resolve_resource(&config.humanlike_model);
+            let human_configured = if human.trim().is_empty() {
                 false
-            } else if Path::new(human).is_file() {
+            } else if Path::new(&human).is_file() {
                 argv.push("-human-model".to_string());
-                argv.push(human.to_string());
+                argv.push(human.clone());
                 true
             } else {
                 false // upstream logs "Human model not found"; surfaced via startup stderr later
@@ -238,35 +238,34 @@ fn spawn_stdout_reader(
     std::thread::Builder::new()
         .name("kata-engine-stdout".into())
         .spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                match line {
-                    Ok(line) => {
-                        let trimmed = line.trim().to_string();
-                        if trimmed.is_empty() {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        // lossy: KataGo may emit non-UTF-8 bytes in banners
+                        let line = String::from_utf8_lossy(&buf).trim().to_string();
+                        if line.is_empty() {
                             continue;
                         }
-                        if is_katago_exception(&trimmed) {
+                        if is_katago_exception(&line) {
                             dead.store(true, Ordering::Release);
                             let _ = events_tx.send(TransportEvent::Disconnected {
-                                reason: format!("KataGo engine failed: {trimmed}"),
+                                reason: format!("KataGo engine failed: {line}"),
                                 code: Some(KATAGO_EXCEPTION_CODE.to_string()),
                                 allow_recovery: true,
                             });
                             return;
                         }
-                        let _ = events_tx.send(TransportEvent::JsonLine(trimmed));
+                        let _ = events_tx.send(TransportEvent::JsonLine(line));
                     }
-                    Err(e) => {
-                        dead.store(true, Ordering::Release);
-                        let _ = events_tx.send(TransportEvent::Disconnected {
-                            reason: format!("error reading engine stdout: {e}"),
-                            code: None,
-                            allow_recovery: true,
-                        });
-                        return;
-                    }
+                    Err(_) => break,
                 }
+            }
+            if false {
+                // (placeholder removed with the old lines() iterator branch)
             }
             if intentional.load(Ordering::Acquire) {
                 // Deliberate shutdown: do not report the kill as an engine death.
@@ -286,12 +285,17 @@ fn spawn_stderr_reader(
     std::thread::Builder::new()
         .name("kata-engine-stderr".into())
         .spawn(move || {
-            let reader = BufReader::new(stderr);
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
             let mut tuning_reported = false;
-            for line in reader.lines() {
-                match line {
-                    Ok(line) => {
-                        let trimmed = line.trim().to_string();
+            let mut ready_reported = false;
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        // lossy: engine banners may contain non-UTF-8 bytes
+                        let trimmed = String::from_utf8_lossy(&buf).trim().to_string();
                         if trimmed.is_empty() {
                             continue;
                         }
@@ -313,6 +317,16 @@ fn spawn_stderr_reader(
                                 message: "GPU tuning in progress (first startup only), engine warming up...".to_string(),
                             });
                         }
+                        // KataGo prints this once the engine is ready to serve
+                        if !ready_reported
+                            && trimmed.contains("ready to begin handling requests")
+                        {
+                            ready_reported = true;
+                            let _ = events_tx.send(TransportEvent::StatusChanged {
+                                status: crate::events::EngineStatus::Ready,
+                                message: "engine ready".to_string(),
+                            });
+                        }
                         let _ = events_tx.send(TransportEvent::StderrLine(trimmed));
                     }
                     Err(_) => return,
@@ -331,12 +345,21 @@ fn report_exit(
     events_tx: &Sender<TransportEvent>,
 ) {
     dead.store(true, Ordering::Release);
-    let status = child
-        .lock()
-        .expect("engine child lock")
-        .try_wait()
-        .ok()
-        .flatten();
+    // the child may not be reaped YET when the pipe closes first: poll with
+    // short bounded retries (releasing the lock between sleeps)
+    let mut status = None;
+    for _ in 0..50 {
+        status = child
+            .lock()
+            .expect("engine child lock")
+            .try_wait()
+            .ok()
+            .flatten();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let (reason, code, allow_recovery) = match status.map(|s| (s.code(), unix_signal(&s))) {
         Some((Some(code), _)) if (code as u32) == WINDOWS_MISSING_DLL => (
             format!("KataGo engine failed to start: missing DLL (0x{WINDOWS_MISSING_DLL:08X})"),
@@ -394,6 +417,15 @@ pub fn katrain_data_dir() -> PathBuf {
 /// Resolve a resource path like upstream `find_package_resource`: absolute/existing paths pass
 /// through; bare relative names are additionally looked up next to the current executable.
 fn resolve_resource(raw: &str) -> String {
+    let home_expanded: String;
+    let raw = if let Some(rest) = raw.trim().strip_prefix("~/") {
+        home_expanded = dirs::home_dir()
+            .map(|h| h.join(rest).to_string_lossy().into_owned())
+            .unwrap_or_else(|| raw.trim().to_string());
+        home_expanded.as_str()
+    } else {
+        raw.trim()
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return trimmed.to_string();
@@ -421,7 +453,15 @@ fn current_exe_dir() -> Option<PathBuf> {
 /// explicit `config.katago` → bundled relative paths → PATH search (+ `/opt/homebrew/bin` on
 /// macOS).
 pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
-    let explicit = explicit.trim();
+    let home_expanded: String;
+    let explicit = if let Some(rest) = explicit.trim().strip_prefix("~/") {
+        home_expanded = dirs::home_dir()
+            .map(|h| h.join(rest).to_string_lossy().into_owned())
+            .unwrap_or_else(|| explicit.trim().to_string());
+        home_expanded.as_str()
+    } else {
+        explicit.trim()
+    };
     if !explicit.is_empty() {
         let path = Path::new(explicit);
         if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
@@ -442,6 +482,9 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
             "KataGo/katago.exe",
             "katrain/KataGo/katago.exe",
         ]
+    } else if cfg!(target_os = "macos") {
+        // upstream engine.py:88 also probes the bundled macos app name
+        &["katago", "KataGo/katago", "katrain/KataGo/katago", "katago-osx"]
     } else {
         &["katago", "KataGo/katago", "katrain/KataGo/katago"]
     };

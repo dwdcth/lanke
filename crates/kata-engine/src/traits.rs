@@ -18,6 +18,9 @@ pub trait AnalysisEngine: Send + Sync {
 
     fn terminate_node_queries(&self, node_id: NodeId);
 
+    /// Cancel every outstanding query in one bulk command.
+    fn terminate_all(&self) {}
+
     fn stop_pondering(&self);
 
     fn on_new_game(&self);

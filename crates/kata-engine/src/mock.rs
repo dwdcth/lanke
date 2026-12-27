@@ -381,6 +381,15 @@ impl AnalysisEngine for MockEngine {
         Ok(query.id)
     }
 
+    fn terminate_all(&self) {
+        let mut state = self.state.lock().expect("mock state lock");
+        state.terminate_calls.push("ALL".to_string());
+        state.in_flight.clear();
+        state.ponder = None;
+        drop(state);
+        (self.on_event)(EngineEvent::QueriesRemaining(0));
+    }
+
     fn terminate_query(&self, id: &QueryId) {
         let mut state = self.state.lock().expect("mock state lock");
         state.terminate_calls.push(id.0.clone());
