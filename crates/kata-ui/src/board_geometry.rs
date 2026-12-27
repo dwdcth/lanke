@@ -1,11 +1,120 @@
-use kata_core::{BoardSize, Coord};
+use kata_core::{BoardSize, Coord, GTP_COLS, RegionOfInterest};
 
-#[derive(Debug, Clone, Copy)]
+/// Axis-aligned rectangle in local UI pixels (may be float; y points down).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoardRect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+impl BoardRect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub const ZERO: BoardRect = BoardRect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+    };
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+/// Board size as seen after applying `rotation` (axes swap on odd rotations).
+pub fn rotated_size(size: BoardSize, rotation: u8) -> BoardSize {
+    match rotation % 4 {
+        1 | 3 => BoardSize {
+            x: size.y,
+            y: size.x,
+        },
+        _ => size,
+    }
+}
+
+/// Map a logical board coordinate (y = 0 at bottom / A1) to a rotated view grid
+/// slot: `col` counts left to right, `row` counts top to bottom.
+///
+/// The rotation is clockwise: at 90° the bottom-left corner (A1) moves to the
+/// top-left of the view, the original bottom edge becomes the left edge.
+pub fn rotated_grid_pos(coord: Coord, size: BoardSize, rotation: u8) -> (u8, u8) {
+    let (w, h) = (size.x, size.y);
+    match rotation % 4 {
+        0 => (coord.x, h.saturating_sub(1).saturating_sub(coord.y)),
+        1 => (coord.y, coord.x),
+        2 => (w.saturating_sub(1).saturating_sub(coord.x), coord.y),
+        _ => (
+            h.saturating_sub(1).saturating_sub(coord.y),
+            w.saturating_sub(1).saturating_sub(coord.x),
+        ),
+    }
+}
+
+/// Inverse of [`rotated_grid_pos`]: view grid slot back to logical coordinate.
+pub fn unrotated_grid_pos(col: u8, row: u8, size: BoardSize, rotation: u8) -> Coord {
+    let (w, h) = (size.x, size.y);
+    match rotation % 4 {
+        0 => Coord::new(col, h.saturating_sub(1).saturating_sub(row)),
+        1 => Coord::new(row, col),
+        2 => Coord::new(w.saturating_sub(1).saturating_sub(col), row),
+        _ => Coord::new(
+            w.saturating_sub(1).saturating_sub(row),
+            h.saturating_sub(1).saturating_sub(col),
+        ),
+    }
+}
+
+/// Star point (hoshi) lines for one axis of a board, ascending.
+fn hoshi_axis(n: u8) -> Vec<u8> {
+    let mut set = std::collections::BTreeSet::new();
+    if n >= 13 {
+        for &v in &[3u8, n / 2, n.saturating_sub(4)] {
+            if v < n {
+                set.insert(v);
+            }
+        }
+    } else if n >= 7 {
+        for &v in &[2u8, n / 2, n.saturating_sub(3)] {
+            if v < n {
+                set.insert(v);
+            }
+        }
+    } else if n > 4 {
+        set.insert(n / 2);
+    }
+    set.into_iter().collect()
+}
+
+/// Star points (hoshi) for the board, in logical coordinates. Handles square
+/// 9/13/19 boards (standard layouts) and arbitrary / rectangular sizes.
+pub fn star_points(size: BoardSize) -> Vec<Coord> {
+    let xs = hoshi_axis(size.x);
+    let ys = hoshi_axis(size.y);
+    if xs.is_empty() || ys.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(xs.len() * ys.len());
+    for &y in &ys {
+        for &x in &xs {
+            out.push(Coord::new(x, y));
+        }
+    }
+    out
+}
+
+/// GTP coordinate label such as `Q16` (columns A-T skipping `I`).
+pub fn gtp_label(coord: Coord) -> String {
+    let col = GTP_COLS.get(coord.x as usize).copied().unwrap_or(b'?') as char;
+    format!("{}{}", col, coord.y + 1)
 }
 
 /// Pure, CPUI-free math for board layout, rotation, star points, and pointer hit-testing.
@@ -21,18 +130,25 @@ pub struct BoardGeometry {
 }
 
 impl BoardGeometry {
-    pub fn compute(area: BoardRect, board_size: BoardSize, rotation: u8, show_coords: bool) -> Self {
+    pub fn compute(
+        area: BoardRect,
+        board_size: BoardSize,
+        rotation: u8,
+        show_coords: bool,
+    ) -> Self {
+        let rotation = rotation % 4;
+        let view = rotated_size(board_size, rotation);
         let margin_cells = if show_coords { 1.6 } else { 0.8 };
-        let cols = (board_size.x as f32 - 1.0) + margin_cells * 2.0;
-        let rows = (board_size.y as f32 - 1.0) + margin_cells * 2.0;
-        let cell_size = (area.w / cols).min(area.h / rows).max(4.0);
+        let cols = (view.x as f32 - 1.0) + margin_cells * 2.0;
+        let rows = (view.y as f32 - 1.0) + margin_cells * 2.0;
+        let cell_size = ((area.w / cols).min(area.h / rows)).max(4.0);
         let bw = cols * cell_size;
         let bh = rows * cell_size;
         let bx = area.x + (area.w - bw) * 0.5;
         let by = area.y + (area.h - bh) * 0.5;
         Self {
             board_size,
-            rotation: rotation % 4,
+            rotation,
             show_coords,
             origin_x: bx + margin_cells * cell_size,
             origin_y: by + margin_cells * cell_size,
@@ -46,13 +162,243 @@ impl BoardGeometry {
         }
     }
 
-    pub fn coord_to_pixel(&self, coord: Coord) -> (f32, f32) {
-        let x = self.origin_x + coord.x as f32 * self.cell_size;
-        let y = self.origin_y + (self.board_size.y.saturating_sub(1).saturating_sub(coord.y)) as f32 * self.cell_size;
-        (x, y)
+    pub fn view_size(&self) -> BoardSize {
+        rotated_size(self.board_size, self.rotation)
     }
 
-    pub fn pixel_to_coord(&self, _px: f32, _py: f32) -> Option<Coord> {
-        None
+    /// Pixel center of the intersection, in the same coordinate space `area`
+    /// was given in.
+    pub fn coord_to_pixel(&self, coord: Coord) -> (f32, f32) {
+        let (col, row) = rotated_grid_pos(coord, self.board_size, self.rotation);
+        (
+            self.origin_x + col as f32 * self.cell_size,
+            self.origin_y + row as f32 * self.cell_size,
+        )
+    }
+
+    /// Intersection whose center is within `tolerance` cells of `(px, py)`.
+    pub fn pixel_to_coord(&self, px: f32, py: f32) -> Option<Coord> {
+        self.pixel_to_coord_tol(px, py, 0.5)
+    }
+
+    /// Hit test with an explicit tolerance radius (in cells, 1.0 = a full cell).
+    pub fn pixel_to_coord_tol(&self, px: f32, py: f32, tolerance: f32) -> Option<Coord> {
+        let view = self.view_size();
+        let fx = (px - self.origin_x) / self.cell_size;
+        let fy = (py - self.origin_y) / self.cell_size;
+        let col = fx.round();
+        let row = fy.round();
+        let dx = fx - col;
+        let dy = fy - row;
+        if dx * dx + dy * dy > tolerance * tolerance {
+            return None;
+        }
+        let (col, row) = (col.max(0.0) as u8, row.max(0.0) as u8);
+        if col >= view.x || row >= view.y {
+            return None;
+        }
+        let coord = unrotated_grid_pos(col, row, self.board_size, self.rotation);
+        self.board_size.contains(coord).then_some(coord)
+    }
+
+    /// Square cell around an intersection (side = one grid cell).
+    pub fn cell_rect(&self, coord: Coord) -> BoardRect {
+        let (x, y) = self.coord_to_pixel(coord);
+        let half = self.cell_size * 0.5;
+        BoardRect::new(x - half, y - half, self.cell_size, self.cell_size)
+    }
+
+    /// Pixel rectangle covering a region of interest (intersections inclusive).
+    pub fn roi_to_pixel_rect(&self, roi: RegionOfInterest) -> BoardRect {
+        let corner = |c: Coord| self.coord_to_pixel(c);
+        let a = corner(Coord::new(roi.x_min, roi.y_min));
+        let b = corner(Coord::new(roi.x_max, roi.y_max));
+        let half = self.cell_size * 0.5;
+        let x0 = a.0.min(b.0) - half;
+        let x1 = a.0.max(b.0) + half;
+        let y0 = a.1.min(b.1) - half;
+        let y1 = a.1.max(b.1) + half;
+        BoardRect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// Edge coordinate labels of the rotated view: horizontal labels for each
+    /// column (left to right) and vertical labels for each row (top to bottom).
+    /// Labels are frame-fixed: letters on the horizontal axis skipping `I`,
+    /// numbers on the vertical axis.
+    pub fn edge_labels(&self) -> (Vec<String>, Vec<String>) {
+        let view = self.view_size();
+        let horizontal = (0..view.x)
+            .map(|i| {
+                let ch = GTP_COLS.get(i as usize).copied().unwrap_or(b'?') as char;
+                ch.to_string()
+            })
+            .collect();
+        let vertical = (0..view.y).map(|i| (view.y - i).to_string()).collect();
+        (horizontal, vertical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+    }
+
+    #[test]
+    fn rotation_maps_corners_correctly_all_four() {
+        let size = BoardSize::square(19);
+        // A1 = bottom left; 90° clockwise puts it at the top-left view slot.
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 0), (0, 18));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 90), (0, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 180), (18, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 0), size, 270), (18, 18));
+        // Top-left (0, 18).
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 0), (0, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 90), (18, 0));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 180), (18, 18));
+        assert_eq!(rotated_grid_pos(Coord::new(0, 18), size, 270), (0, 18));
+        // Round trip through every rotation.
+        for r in [0u8, 1, 2, 3] {
+            for y in [0u8, 5, 9, 18] {
+                for x in [0u8, 3, 12, 18] {
+                    let c = Coord::new(x, y);
+                    let (col, row) = rotated_grid_pos(c, size, r);
+                    assert_eq!(unrotated_grid_pos(col, row, size, r), c, "rotation {r}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rectangular_board_swaps_axes_on_odd_rotations() {
+        let size = BoardSize::new(9, 13);
+        assert_eq!(rotated_size(size, 0), BoardSize::new(9, 13));
+        assert_eq!(rotated_size(size, 90), BoardSize::new(13, 9));
+        assert_eq!(rotated_size(size, 270), BoardSize::new(13, 9));
+        // The long axis becomes horizontal in the rotated view.
+        let (col, row) = rotated_grid_pos(Coord::new(4, 12), size, 90);
+        assert_eq!((col, row), (12, 4));
+        assert!(col < 13 && row < 9);
+    }
+
+    #[test]
+    fn geometry_pixel_round_trip_all_rotations() {
+        let size = BoardSize::square(9);
+        let area = BoardRect::new(0.0, 0.0, 540.0, 540.0);
+        for r in [0u8, 1, 2, 3] {
+            let g = BoardGeometry::compute(area, size, r, true);
+            for y in 0..9u8 {
+                for x in 0..9u8 {
+                    let c = Coord::new(x, y);
+                    let (px, py) = g.coord_to_pixel(c);
+                    assert_eq!(
+                        g.pixel_to_coord(px, py),
+                        Some(c),
+                        "rotation {r} coord {c:?}"
+                    );
+                    // A point clearly between intersections does not hit one.
+                    assert_eq!(
+                        g.pixel_to_coord(px + g.cell_size * 0.5, py + g.cell_size * 0.5),
+                        None
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_to_coord_tolerance_radius() {
+        let size = BoardSize::square(9);
+        let g = BoardGeometry::compute(BoardRect::new(0.0, 0.0, 500.0, 500.0), size, 0, false);
+        let (px, py) = g.coord_to_pixel(Coord::new(4, 4));
+        let cell = g.cell_size;
+        assert_eq!(
+            g.pixel_to_coord_tol(px + cell * 0.4, py, 0.45),
+            Some(Coord::new(4, 4))
+        );
+        assert_eq!(g.pixel_to_coord_tol(px + cell * 0.4, py, 0.3), None);
+        assert_eq!(g.pixel_to_coord_tol(px - cell * 5.0, py, 0.5), None);
+    }
+
+    #[test]
+    fn star_points_for_standard_sizes() {
+        assert_eq!(star_points(BoardSize::square(19)).len(), 9);
+        assert_eq!(star_points(BoardSize::square(13)).len(), 5);
+        assert_eq!(star_points(BoardSize::square(9)).len(), 5);
+        assert!(star_points(BoardSize::square(5)).contains(&Coord::new(2, 2)));
+        assert!(star_points(BoardSize::square(4)).is_empty());
+        let rect = star_points(BoardSize::new(9, 19));
+        assert_eq!(rect.len(), 3 * 5);
+    }
+
+    #[test]
+    fn gtp_labels_skip_i() {
+        assert_eq!(gtp_label(Coord::new(0, 0)), "A1");
+        assert_eq!(gtp_label(Coord::new(8, 15)), "J16");
+        assert_eq!(gtp_label(Coord::new(7, 15)), "H16");
+        // Column index 7 is H (I is skipped in GTP_COLS itself).
+        let col = GTP_COLS.get(7).copied().unwrap() as char;
+        assert_eq!(col, 'H');
+        let col_i = GTP_COLS.get(8).copied().unwrap() as char;
+        assert_eq!(col_i, 'J');
+    }
+
+    #[test]
+    fn roi_rect_covers_intersections() {
+        let size = BoardSize::square(19);
+        let g = BoardGeometry::compute(BoardRect::new(0.0, 0.0, 800.0, 800.0), size, 0, true);
+        let roi = RegionOfInterest {
+            x_min: 3,
+            x_max: 9,
+            y_min: 2,
+            y_max: 6,
+        };
+        let rect = g.roi_to_pixel_rect(roi);
+        for c in [
+            Coord::new(3, 2),
+            Coord::new(9, 6),
+            Coord::new(3, 6),
+            Coord::new(9, 2),
+            Coord::new(6, 4),
+        ] {
+            let (px, py) = g.coord_to_pixel(c);
+            assert!(rect.contains(px, py), "roi must cover {c:?}");
+        }
+        let outside = g.coord_to_pixel(Coord::new(2, 2));
+        assert!(!rect.contains(outside.0, outside.1));
+    }
+
+    #[test]
+    fn rotation_keeps_board_inside_area_and_centered() {
+        let size = BoardSize::new(13, 9);
+        let area = BoardRect::new(0.0, 0.0, 600.0, 480.0);
+        for r in [0u8, 1, 2, 3] {
+            let g = BoardGeometry::compute(area, size, r, true);
+            assert!(g.board_rect.x >= area.x - 0.01);
+            assert!(g.board_rect.y >= area.y - 0.01);
+            assert!(g.board_rect.x + g.board_rect.w <= area.w + 0.01);
+            assert!(g.board_rect.y + g.board_rect.h <= area.h + 0.01);
+            let (cx, cy) = g.board_rect.center();
+            approx(cx, area.w * 0.5);
+            approx(cy, area.h * 0.5);
+        }
+    }
+
+    #[test]
+    fn edge_labels_are_frame_fixed() {
+        let g = BoardGeometry::compute(
+            BoardRect::new(0.0, 0.0, 400.0, 400.0),
+            BoardSize::square(9),
+            90,
+            true,
+        );
+        let (horizontal, vertical) = g.edge_labels();
+        assert_eq!(horizontal.len(), 9);
+        assert_eq!(horizontal[0], "A");
+        assert_eq!(horizontal[8], "J");
+        assert_eq!(vertical[0], "9");
+        assert_eq!(vertical[8], "1");
     }
 }
