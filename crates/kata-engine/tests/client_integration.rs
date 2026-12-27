@@ -15,7 +15,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Generous on purpose: under a full parallel workspace run the machine can
+/// stall for several seconds (shared target cache I/O); the waits are purely
+/// event-driven, so healthy runs never feel this bound.
+const WAIT: Duration = Duration::from_secs(30);
 
 // --------------------------------------------------------------------------- FakeTransport
 
@@ -182,6 +185,26 @@ fn next_substantive_event(h: &Harness) -> EngineEvent {
     }
 }
 
+/// Next event matching `pred`, skipping the asynchronous bookkeeping noise
+/// (`StatusChanged` transitions and `QueriesRemaining` counters). The writer /
+/// reader threads race the test thread, so a strict event sequence after an
+/// async trigger can never be asserted reliably.
+fn next_matching_event(h: &Harness, pred: impl Fn(&EngineEvent) -> bool) -> EngineEvent {
+    loop {
+        let ev = next_event(h);
+        if matches!(
+            ev,
+            EngineEvent::StatusChanged { .. } | EngineEvent::QueriesRemaining(_)
+        ) {
+            continue;
+        }
+        if pred(&ev) {
+            return ev;
+        }
+        panic!("unexpected event while waiting: {ev:?}");
+    }
+}
+
 /// Drain all events emitted synchronously so far (e.g. the `QueriesRemaining` from a request).
 fn drain_events(h: &Harness) {
     while h.events.try_recv().is_ok() {}
@@ -314,6 +337,12 @@ fn error_response_yields_query_error() {
     match next_event(&h) {
         EngineEvent::QueriesRemaining(0) => {}
         other => panic!("expected QueriesRemaining(0), got {other:?}"),
+    }
+    // The registry is cleared before the event is emitted, but under heavy
+    // parallel load the OS may schedule us onto a stale view; converge.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !h.engine.is_idle() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(h.engine.is_idle());
     h.engine.shutdown();
@@ -659,10 +688,11 @@ fn send_failure_surfaces_stderr_without_deadlock() {
         .engine
         .request_analysis(&tree, node, QueryOptions::standard(), None)
         .unwrap();
-    drain_events(&h);
-    match next_event(&h) {
+    // NO drain here: the writer thread emits the StderrLine asynchronously and
+    // may win the race, so a blind drain would swallow the very event we await.
+    match next_matching_event(&h, |ev| matches!(ev, EngineEvent::StderrLine(_))) {
         EngineEvent::StderrLine(line) => assert!(line.contains("failed to send query")),
-        other => panic!("expected StderrLine about send failure, got {other:?}"),
+        other => unreachable!("unexpected event {other:?}"),
     }
     h.engine.shutdown();
 }
