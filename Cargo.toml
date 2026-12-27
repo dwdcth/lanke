@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kata-core",
+    "crates/kata-engine",
+    "crates/kata-ai",
+    "crates/kata-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+
+[workspace.dependencies]
+kata-core = { path = "crates/kata-core" }
+kata-engine = { path = "crates/kata-engine" }
+kata-ai = { path = "crates/kata-ai" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+flate2 = "1.1"
+base64 = "0.22"
+half = "2.7"
+rand = "0.8"
+chrono = { version = "0.4", features = ["clock"] }
+dirs = "6.0"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+cpui = "0.4.3"
+cpui-desktop = "0.4.3"
+cpui-notify = "0.4.3"
+png = "0.17"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
