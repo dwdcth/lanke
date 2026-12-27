@@ -460,7 +460,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             // Render the selected strategy's params.
             if let Some(meta) = metadata.iter().find(|m| m.key == draft.selected) {
                 ui.key(meta.key, |ui| {
-                    ui.column().gap(8).children(|ui| {
+                    ui.column().gap(8).w_fill().children(|ui| {
                         for param in &meta.params {
                             param_row(ui, draft, meta.key, param);
                         }
@@ -599,80 +599,82 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
 fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     ui.dialog(DLG_TEACHER).title("教学设置").children(|ui| {
         let draft = &mut state.modals.settings.teacher;
-        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
-            ui.text("评价阈值（损失点数分档，含撤销次数与显示开关）")
-                .text_sm()
-                .font_semibold();
-            // Per-tier rows keyed by index so CPUI keeps the sub-widgets'
-            // state across dialog re-opens (P0-4).
-            let len = draft.thresholds.len();
-            for i in 0..len {
-                ui.key(i, |ui| {
-                    ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(format!("档位 {}", i + 1)).text_sm().w(60.0);
-                        let mut value = draft.thresholds[i] as f32;
-                        ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
-                        draft.thresholds[i] = value as f64;
-                        let mut prompts =
-                            draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
-                        ui.number_input(&mut prompts, 0.0..=3.0)
-                            .decimals(1)
-                            .w(80);
-                        if i < draft.undo_prompts.len() {
-                            draft.undo_prompts[i] = prompts as f64;
-                        }
+        ui.column().gap(10).w_fill().children(|ui| {
+            ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
+                ui.text("评价阈值（损失目数 / 撤销次数 / 点 / 评语）")
+                    .text_sm()
+                    .font_semibold();
+                // Compact single-row per tier keyed by index so all 6 tiers +
+                // extra controls fit cleanly without clipping the footer.
+                let len = draft.thresholds.len();
+                for i in 0..len {
+                    ui.key(i, |ui| {
+                        ui.row().gap(6).w_fill().items_center().children(|ui| {
+                            ui.text(format!("档{}", i + 1)).text_sm().w(34.0);
+                            let mut value = draft.thresholds[i] as f32;
+                            ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
+                            draft.thresholds[i] = value as f64;
+                            ui.text(format!("{value:>4.1}")).text_sm().mono().w(34.0);
+                            let mut prompts =
+                                draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
+                            ui.number_input(&mut prompts, 0.0..=3.0)
+                                .decimals(1)
+                                .w(68);
+                            if i < draft.undo_prompts.len() {
+                                draft.undo_prompts[i] = prompts as f64;
+                            }
+                            let mut dots = draft.show_dots.get(i).copied().unwrap_or(true);
+                            ui.checkbox(&mut dots, "点");
+                            if i < draft.show_dots.len() {
+                                draft.show_dots[i] = dots;
+                            }
+                            let mut feedback =
+                                draft.save_feedback.get(i).copied().unwrap_or(true);
+                            ui.checkbox(&mut feedback, "评");
+                            if i < draft.save_feedback.len() {
+                                draft.save_feedback[i] = feedback;
+                            }
+                        });
                     });
-                    ui.row().gap(12).w_fill().items_center().children(|ui| {
-                        let mut dots = draft.show_dots.get(i).copied().unwrap_or(true);
-                        ui.checkbox(&mut dots, "显示评价点");
-                        if i < draft.show_dots.len() {
-                            draft.show_dots[i] = dots;
-                        }
-                        let mut feedback = draft.save_feedback.get(i).copied().unwrap_or(true);
-                        ui.checkbox(&mut feedback, "保存评语");
-                        if i < draft.save_feedback.len() {
-                            draft.save_feedback[i] = feedback;
-                        }
-                    });
+                }
+                ui.separator();
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text("显示最近 N 手评价").text_sm().w(140.0);
+                    let mut last = draft.eval_show_last as i64;
+                    ui.number_input(&mut last, 1..=100).w_fill();
+                    draft.eval_show_last = last.clamp(1, 100) as usize;
                 });
-            }
-            ui.separator();
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("显示最近 N 手评价").text_sm().w(150.0);
-                let mut last = draft.eval_show_last as i64;
-                ui.number_input(&mut last, 1..=100).w_fill();
-                draft.eval_show_last = last.clamp(1, 100) as usize;
-            });
-            let mut show_ai = draft.eval_show_ai;
-            ui.switch(&mut show_ai, "评价 AI 着法");
-            draft.eval_show_ai = show_ai;
-            let displays = [
-                (0usize, "目数"),
-                (1, "目数差"),
-                (2, "胜率"),
-                (3, "胜率差"),
-                (4, "visits"),
-                (5, "无"),
-            ];
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("着法主显示").text_sm().w(110.0);
-                let mut primary = draft.top_moves_show;
-                ui.select(&mut primary, &displays).w_fill();
-                draft.top_moves_show = primary;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("着法副显示").text_sm().w(110.0);
-                let mut secondary = draft.top_moves_show_secondary;
-                ui.select(&mut secondary, &displays).w_fill();
-                draft.top_moves_show_secondary = secondary;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                let mut save_analysis = draft.save_analysis;
-                ui.checkbox(&mut save_analysis, "保存分析数据");
-                draft.save_analysis = save_analysis;
-                let mut save_marks = draft.save_marks;
-                ui.checkbox(&mut save_marks, "保存标记");
-                draft.save_marks = save_marks;
+                let mut show_ai = draft.eval_show_ai;
+                ui.switch(&mut show_ai, "评价 AI 着法");
+                draft.eval_show_ai = show_ai;
+                let displays = [
+                    (0usize, "目数"),
+                    (1, "目数差"),
+                    (2, "胜率"),
+                    (3, "胜率差"),
+                    (4, "visits"),
+                    (5, "无"),
+                ];
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text("着法主显示").text_sm().w(100.0);
+                    let mut primary = draft.top_moves_show;
+                    ui.select(&mut primary, &displays).w_fill();
+                    draft.top_moves_show = primary;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text("着法副显示").text_sm().w(100.0);
+                    let mut secondary = draft.top_moves_show_secondary;
+                    ui.select(&mut secondary, &displays).w_fill();
+                    draft.top_moves_show_secondary = secondary;
+                });
+                ui.row().gap(12).w_fill().items_center().children(|ui| {
+                    let mut save_analysis = draft.save_analysis;
+                    ui.checkbox(&mut save_analysis, "保存分析数据");
+                    draft.save_analysis = save_analysis;
+                    let mut save_marks = draft.save_marks;
+                    ui.checkbox(&mut save_marks, "保存标记");
+                    draft.save_marks = save_marks;
+                });
             });
             ui.row().gap(8).w_fill().justify_end().children(|ui| {
                 if ui.button("取消").clicked() {

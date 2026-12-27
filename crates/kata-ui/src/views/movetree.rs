@@ -121,12 +121,14 @@ pub fn declare(
                 }
             });
         }
-        // Auto-scroll the strip to the current node when it changes.
-        if state.last_scrolled != Some(vm.current)
+        // Auto-scroll the strip to the current node once laid out.
+        let view_w = canvas_resp.rect().w;
+        if view_w > 1.0
+            && state.last_scrolled != Some(vm.current)
             && let Some((x, _)) = dot_position(&layout(&vm, 0.0, 0.0), vm.current)
         {
             state.last_scrolled = Some(vm.current);
-            ui.set_scroll_offset_x(&canvas_resp, (x - 90.0).max(0.0));
+            ui.set_scroll_offset_x(&canvas_resp, (x - view_w * 0.65).max(0.0));
         }
         if canvas_resp.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
@@ -194,21 +196,24 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
         if node.is_pass {
             p.rounded(
                 Rect::new(dot.x - s, dot.y - s, s * 2.0, s * 2.0),
-                3.0,
-                stone_fill.alpha(fill_alpha * 0.35),
+                4.0,
+                stone_fill.alpha(fill_alpha * 0.45),
             );
         } else {
-            p.circle((dot.x, dot.y), s - 0.5, 1.6, stone_fill.alpha(fill_alpha));
-            if node.has_analysis {
-                p.circle(
-                    (dot.x, dot.y),
-                    s - 2.5,
-                    0.8,
-                    stone_fill.alpha(fill_alpha * 0.85),
-                );
-            }
+            // Solid filled stone disc + subtle rim border (KaTrain movetree look).
+            p.rounded(
+                Rect::new(dot.x - s, dot.y - s, s * 2.0, s * 2.0),
+                s,
+                stone_fill.alpha(fill_alpha),
+            );
+            let rim = match node.player {
+                Some(kata_core::Color::Black) => Color::hex(0x666A73),
+                Some(kata_core::Color::White) => Color::hex(0x475569),
+                None => muted_fg,
+            };
+            p.circle((dot.x, dot.y), s, 1.0, rim.alpha(fill_alpha * 0.75));
         }
-        // Move number inside the stone (root shows a dot).
+        // Move number centered inside the stone (`Painter::text` takes top-left).
         let number = node.depth.to_string();
         let width = p.measure(font, &number);
         let ink = match node.player {
@@ -216,7 +221,12 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
             _ => Color::hex(0x1A1A1E),
         };
         if node.depth > 0 {
-            p.text(font, (dot.x - width / 2.0, dot.y + 3.0), &number, ink);
+            p.text(
+                font,
+                (dot.x - width / 2.0, dot.y - font.size * 0.62),
+                &number,
+                ink,
+            );
         }
         // Current node highlight ring.
         if node.is_current {

@@ -265,7 +265,9 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
                     .unwrap_or_else(|| "-".into()),
             );
         }
-        if !info.ai_thoughts.is_empty() {
+        // `format_comment_lang` already embeds `ai_thoughts` when
+        // `detail_comment` is populated; only render it separately as fallback.
+        if info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
             crate::cpui_compat::section_title(ui, &tr(lang, "AI 思路", "AI thoughts"));
             ui.text(info.ai_thoughts.clone()).text_sm().muted();
         }

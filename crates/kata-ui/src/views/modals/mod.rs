@@ -290,7 +290,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 (1, "中国规则"),
                 (2, "韩国规则"),
                 (3, "美国规则"),
-                (4, " Tromp-Taylor"),
+                (4, "Tromp-Taylor"),
                 (5, "新西兰规则"),
             ];
             ui.row().gap(8).w_fill().items_center().children(|ui| {
@@ -368,8 +368,14 @@ fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black
         } else {
             cpui::Color::hex(0xF4F2EC)
         };
+        let border = if black {
+            cpui::Color::hex(0x1A1A1E)
+        } else {
+            cpui::Color::hex(0x64748B)
+        };
         ui.canvas(18, 18).pointer_events_none().paint(move |p| {
-            p.circle((9.0, 9.0), 7.5, 2.0, stone_fill);
+            p.rounded(cpui::Rect::new(2.0, 2.0, 14.0, 14.0), 7.0, stone_fill);
+            p.circle((9.0, 9.0), 7.0, 1.4, border);
         });
         ui.text(label).text_sm();
         let mut kind = if black {

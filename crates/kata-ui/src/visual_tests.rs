@@ -125,21 +125,21 @@ fn build_midgame_controller() -> AppController {
             ..AnalysisData::default()
         };
     }
-    // A blunder near the end: the last (white) move throws away ~11 points
-    // in the mover's perspective, landing in the >= 6 bucket with a red dot.
+    // A blunder near the end: the last (white) move drops White's position by
+    // ~7 points, giving Black a clear lead (B+7.2, B 78.5%) and a red eval dot.
     let len = nodes.len();
     if let (Some(last), Some(prev)) = (nodes.last(), nodes.get(len.saturating_sub(2))) {
         let (wr, score) = {
             let prev_node = ctrl.game.tree.node(*prev);
             (
-                prev_node.analysis.winrate().unwrap_or(0.5),
-                prev_node.analysis.score().unwrap_or(0.0) + 11.0,
+                (prev_node.analysis.winrate().unwrap_or(0.55) + 0.24).clamp(0.05, 0.95),
+                prev_node.analysis.score().unwrap_or(0.0) + 7.2,
             )
         };
         let node = ctrl.game.tree.node_mut(*last);
         node.analysis.root = Some(RootInfo {
             score_lead: score,
-            winrate: wr - 0.07,
+            winrate: wr,
             visits: 900,
             ..RootInfo::default()
         });
@@ -171,14 +171,23 @@ fn build_midgame_controller() -> AppController {
             let fx = x as f32 / size as f32;
             let fy = y as f32 / size as f32;
             ownership.push(((fx - 0.35) * 2.2).sin() * ((fy - 0.55) * 2.6).cos() * 0.85);
-            policy.push((((fx - 0.5) * (fy - 0.5) * 12.0).cos() * 0.5 + 0.5) * 0.05);
+            policy.push((((fx - 0.5) * (fy - 0.5) * 12.0).cos() * 0.5 + 0.5) * 0.03);
         }
     }
-    // Loss deltas matching the reference screenshot: 0.0 / 0.4 / 1.0 / 2.6 /
-    // 4.9 / 8.4 points behind the best move.
+    // Strong realistic policy peaks on open points so `04_overlays_policy_pv_roi`
+    // clearly displays percentage labels (top-row-first indexing: row = 18 - y).
+    for (x, y, prob) in [
+        (13usize, 15usize, 0.34_f32), // O16
+        (3, 13, 0.24),                // D14
+        (9, 9, 0.21),                 // K10
+        (16, 10, 0.22),               // R11
+    ] {
+        policy[(18 - y) * size + x] = prob;
+    }
+    // Unoccupied candidate points with realistic tiered losses & winrates.
     let candidates = [
-        ("Q16", 0.0_f64, 0_i32),
-        ("D4", 0.4, 1),
+        ("O16", 0.0_f64, 0_i32),
+        ("D14", 0.4, 1),
         ("C6", 1.0, 2),
         ("R11", 2.6, 3),
         ("K10", 4.9, 4),
@@ -190,8 +199,8 @@ fn build_midgame_controller() -> AppController {
         .node(current)
         .analysis
         .winrate()
-        .unwrap_or(0.5);
-    let root_score = ctrl.game.tree.node(current).analysis.score().unwrap_or(0.0);
+        .unwrap_or(0.75);
+    let root_score = ctrl.game.tree.node(current).analysis.score().unwrap_or(7.2);
     {
         let node = ctrl.game.tree.node_mut(current);
         node.analysis.ownership = Some(ownership);
@@ -202,11 +211,16 @@ fn build_midgame_controller() -> AppController {
                 MoveInfo {
                     move_gtp: gtp.to_string(),
                     visits: 940 - order as u64 * 130,
-                    winrate: root_wr,
+                    winrate: (root_wr - delta * 0.03).clamp(0.05, 0.95),
                     score_lead: root_score - delta,
-                    prior: 0.22 - order as f64 * 0.03,
+                    prior: (0.34 - order as f64 * 0.05).max(0.02),
                     order,
-                    pv: vec![gtp.to_string(), "C3".to_string(), "E5".to_string()],
+                    pv: vec![
+                        gtp.to_string(),
+                        "N15".to_string(),
+                        "N16".to_string(),
+                        "M14".to_string(),
+                    ],
                     ..MoveInfo::default()
                 },
             );
@@ -281,12 +295,12 @@ fn build_overlays_controller() -> AppController {
         y_min: 1,
         y_max: 8,
     });
-    // Hovered PV preview with alternating B/W numbered stones.
+    // Hovered PV preview with alternating B/W numbered stones on open points.
     ctrl.animating_pv = Some(vec![
-        Move::play(Color::White, 15, 15),
-        Move::play(Color::Black, 14, 16),
-        Move::play(Color::White, 13, 14),
-        Move::play(Color::Black, 16, 13),
+        Move::play(Color::Black, 13, 15), // O16 (#1)
+        Move::play(Color::White, 12, 14), // N15 (#2)
+        Move::play(Color::Black, 12, 15), // N16 (#3)
+        Move::play(Color::White, 11, 13), // M14 (#4)
     ]);
     ctrl.pv_index = 3;
     ctrl.bump_board();

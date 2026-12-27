@@ -102,8 +102,7 @@ pub(crate) fn eval_dots(
     if !vm.show_eval_dots {
         return;
     }
-    // One path per tier so each loss tier keeps its own color.
-    let mut by_tier: Vec<(usize, Path)> = Vec::new();
+    // Each disc gets its own Path so `Path::arc` never joins disjoint stones.
     for stone in &vm.stones {
         let Some(class) = stone.eval_class else {
             continue;
@@ -113,18 +112,9 @@ pub(crate) fn eval_dots(
             continue;
         }
         let (x, y) = geometry.coord_to_pixel(stone.coord);
-        match by_tier.iter_mut().find(|(c, _)| *c == class) {
-            Some((_, p)) => {
-                p.arc((rect.x + x, rect.y + y), radius, 0.0, std::f32::consts::TAU);
-            }
-            None => {
-                let mut p = Path::new();
-                p.arc((rect.x + x, rect.y + y), radius, 0.0, std::f32::consts::TAU);
-                by_tier.push((class, p));
-            }
-        }
-    }
-    for (class, p) in by_tier {
+        let mut p = Path::new();
+        p.arc((rect.x + x, rect.y + y), radius, 0.0, std::f32::consts::TAU)
+            .close();
         frame.fill_path(&p, FillRule::NonZero, eval_class_color(class), clip);
     }
 }

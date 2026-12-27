@@ -115,7 +115,7 @@ pub fn declare(
             }
         }
         None => {
-            if interaction.hover_pv_target.is_some() || ctrl.animating_pv.is_some() {
+            if interaction.hover_pv_target.is_some() {
                 interaction.hover_pv_target = None;
                 ctrl.stop_pv_animation();
             }
@@ -274,17 +274,15 @@ pub fn paint(
     frame.stroke(&lines, line_w, grid_color, clip);
 
     // --- Star points (filled, badukpan.py:540-550) ---------------------------
-    let mut star_path = cpui::Path::new();
+    // Each disc gets its own Path so `Path::arc` never joins separate stars.
+    let star_r = (cell * 0.11).max(2.0);
     for coord in star_points(vm.board_size) {
         let (x, y) = geometry.coord_to_pixel(coord);
-        star_path.arc(
-            (rect.x + x, rect.y + y),
-            (cell * 0.11).max(1.5),
-            0.0,
-            std::f32::consts::TAU,
-        );
+        let mut p = cpui::Path::new();
+        p.arc((rect.x + x, rect.y + y), star_r, 0.0, std::f32::consts::TAU)
+            .close();
+        frame.fill_path(&p, cpui::FillRule::NonZero, grid_color, clip);
     }
-    frame.fill_path(&star_path, cpui::FillRule::NonZero, grid_color, clip);
 
     // --- Coordinate labels (P0-1) -------------------------------------------
     // `gx0`/`gy0` already contain `rect.x`/`rect.y` — never add them again.
