@@ -100,31 +100,30 @@ pub struct SettingsDrafts {
     pub teacher: TeacherDraft,
 }
 
-/// Auto-detect a local KataGo binary: the engine crate's standard lookup
-/// plus a `~/.katrain` scan. Returns `None` when nothing was found (P1-11).
+/// Auto-detect a local KataGo binary via env vars (`KATAGO_PATH`, `KATAGO_BIN`,
+/// `KATAGO`), bundle directories, `PATH`, Homebrew / MacPorts, and `~/.katrain`.
 fn detect_katago() -> Option<String> {
-    if let Ok(path) = kata_engine::local::find_katago("") {
-        return Some(path.display().to_string());
-    }
-    let home = std::path::PathBuf::from(
-        std::env::var_os("HOME").unwrap_or_default(),
-    )
-    .join(".katrain");
-    for name in ["katago", "katago.exe"] {
-        let candidate = home.join(name);
-        if candidate.is_file() {
-            return Some(candidate.display().to_string());
-        }
-    }
-    None
+    kata_engine::local::find_katago("")
+        .ok()
+        .map(|p| p.display().to_string())
 }
 
-/// Scan `~/.katrain` (then the bundled reference tree when present) for a
-/// model / config file matching `suffix`.
-fn detect_katrain_file(suffixes: &[&str]) -> Option<String> {
-    let roots = [
-        std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".katrain"),
-    ];
+/// Scan env overrides, `~/.katrain`, Homebrew share dirs, and bundle resources
+/// for a model / config file matching `suffixes`.
+fn detect_katrain_file(env_vars: &[&str], suffixes: &[&str]) -> Option<String> {
+    if let Some(p) = kata_engine::local::env_file_override(env_vars) {
+        return Some(p.display().to_string());
+    }
+    let mut roots: Vec<std::path::PathBuf> = vec![kata_engine::local::katrain_data_dir()];
+    if cfg!(target_os = "macos") {
+        roots.push(std::path::PathBuf::from("/opt/homebrew/share/katago"));
+        roots.push(std::path::PathBuf::from("/usr/local/share/katago"));
+    } else if cfg!(unix) {
+        roots.push(std::path::PathBuf::from("/usr/local/share/katago"));
+        roots.push(std::path::PathBuf::from("/usr/share/katago"));
+    }
+    roots.extend(kata_engine::local::resource_search_dirs());
+
     for root in roots {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
@@ -169,7 +168,7 @@ impl SettingsDrafts {
         if draft.model.is_empty()
             && !draft.model_autofilled
             && engine.model.is_empty()
-            && let Some(found) = detect_katrain_file(&["bin.gz", "txt.gz"])
+            && let Some(found) = detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"])
         {
             draft.model = found;
             draft.model_autofilled = true;
@@ -181,7 +180,8 @@ impl SettingsDrafts {
         if draft.human_model.is_empty()
             && !draft.human_autofilled
             && engine.humanlike_model.is_empty()
-            && let Some(found) = detect_katrain_file(&["humanlike.bin.gz", "human_SL.bin"])
+            && let Some(found) =
+                detect_katrain_file(&["KATAGO_HUMAN_MODEL"], &["humanlike.bin.gz", "human_SL.bin"])
         {
             draft.human_model = found;
             draft.human_autofilled = true;
@@ -192,7 +192,9 @@ impl SettingsDrafts {
         }
         if draft.config_path.is_empty()
             && !draft.config_autofilled
-            && let Some(found) = detect_katrain_file(&["analysis.cfg"])
+            && engine.config.is_empty()
+            && let Some(found) =
+                detect_katrain_file(&["KATAGO_CONFIG"], &["analysis.cfg", "analysis_config.cfg"])
         {
             draft.config_path = found;
             draft.config_autofilled = true;
@@ -286,26 +288,48 @@ pub fn declare(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     teacher_dialog(ui, ctrl, state);
 }
 
-fn path_status(path: &str) -> (&'static str, bool) {
-    if path.trim().is_empty() {
-        ("未设置", false)
-    } else if std::path::Path::new(path).exists() {
+fn katago_path_status(path: &str) -> (&'static str, bool) {
+    match kata_engine::local::find_katago(path) {
+        Ok(_) if path.trim().is_empty() => ("自动识别", true),
+        Ok(_) => ("已识别", true),
+        Err(_) if path.trim().is_empty() => ("未找到", false),
+        Err(_) => ("未找到", false),
+    }
+}
+
+fn file_path_status(path: &str, env_vars: &[&str]) -> (&'static str, bool) {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        if kata_engine::local::env_file_override(env_vars).is_some() {
+            return ("自动识别", true);
+        }
+        return ("未设置", false);
+    }
+    let resolved = kata_engine::local::resolve_resource(trimmed);
+    if std::path::Path::new(&resolved).is_file() {
         ("已识别", true)
     } else {
         ("未找到", false)
     }
 }
 
-fn path_row(ui: &mut Ui<'_>, label: &str, value: &mut String, fd_key: &str) {
+fn path_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    value: &mut String,
+    fd_key: &str,
+    placeholder: &str,
+    status: (&'static str, bool),
+) {
     let t = ui.theme();
-    let (status, ok) = path_status(value);
+    let (status_label, ok) = status;
     ui.row().gap(8).w_fill().items_center().children(|ui| {
         ui.text(label).text_sm().w(88.0);
         let mut buffer = value.clone();
         ui.text_input(&mut buffer)
             .w_fill()
             .mono()
-            .placeholder("路径…");
+            .placeholder(placeholder);
         if ui.button("浏览…").small().clicked() {
             ui.show_file_dialog(fd_key, cpui::FileDialog::open_file().title("选择文件"));
         }
@@ -314,7 +338,7 @@ fn path_row(ui: &mut Ui<'_>, label: &str, value: &mut String, fd_key: &str) {
         } else {
             (t.danger, t.foreground)
         };
-        crate::cpui_compat::badge_pill(ui, status, dot, fg);
+        crate::cpui_compat::badge_pill(ui, status_label, dot, fg);
         *value = buffer;
     });
 }
@@ -324,6 +348,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
         let draft = &mut state.modals.settings.engine;
         // Cancelled drafts reload from config on re-open.
         let mut cancelled = false;
+        let mut redetect = false;
         ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
             let mut backend = draft.backend;
             let changed = ui.segmented(&mut backend).children(|group| {
@@ -355,10 +380,43 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     draft.altcommand = cmd;
                 }
                 _ => {
-                    path_row(ui, "katago", &mut draft.katago, FD_KATAGO);
-                    path_row(ui, "模型", &mut draft.model, FD_MODEL);
-                    path_row(ui, "人类模型", &mut draft.human_model, FD_HUMAN_MODEL);
-                    path_row(ui, "配置文件", &mut draft.config_path, FD_CONFIG);
+                    let kg_status = katago_path_status(&draft.katago);
+                    path_row(
+                        ui,
+                        "katago",
+                        &mut draft.katago,
+                        FD_KATAGO,
+                        "留空自动识别 PATH / 环境变量 / Homebrew",
+                        kg_status,
+                    );
+                    let model_status = file_path_status(&draft.model, &["KATAGO_MODEL"]);
+                    path_row(
+                        ui,
+                        "模型",
+                        &mut draft.model,
+                        FD_MODEL,
+                        "模型路径 (.bin.gz) 或 KATAGO_MODEL",
+                        model_status,
+                    );
+                    let human_status =
+                        file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"]);
+                    path_row(
+                        ui,
+                        "人类模型",
+                        &mut draft.human_model,
+                        FD_HUMAN_MODEL,
+                        "可选 (.bin.gz) 或 KATAGO_HUMAN_MODEL",
+                        human_status,
+                    );
+                    let cfg_status = file_path_status(&draft.config_path, &["KATAGO_CONFIG"]);
+                    path_row(
+                        ui,
+                        "配置文件",
+                        &mut draft.config_path,
+                        FD_CONFIG,
+                        "analysis_config.cfg 或 KATAGO_CONFIG",
+                        cfg_status,
+                    );
                 }
             }
             ui.separator();
@@ -389,6 +447,9 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 draft.wide_root_noise = noise as f64;
             });
             ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                if ui.button("自动识别").small().clicked() {
+                    redetect = true;
+                }
                 if ui.button("取消").clicked() {
                     cancelled = true;
                     ui.close_dialog(DLG_ENGINE);
@@ -422,6 +483,48 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
         // auto-detection instead of showing the abandoned edits (P1-11).
         if cancelled {
             state.modals.settings.engine = EngineDraft::default();
+        } else if redetect {
+            let d = &mut state.modals.settings.engine;
+            if d.katago.trim().is_empty() {
+                d.katago_autofilled = false;
+            }
+            if d.model.trim().is_empty() {
+                d.model_autofilled = false;
+            }
+            if d.human_model.trim().is_empty() {
+                d.human_autofilled = false;
+            }
+            if d.config_path.trim().is_empty() {
+                d.config_autofilled = false;
+            }
+            if let Some(found) = detect_katago()
+                && d.katago.trim().is_empty()
+            {
+                d.katago = found;
+                d.katago_autofilled = true;
+            }
+            if let Some(found) = detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"])
+                && d.model.trim().is_empty()
+            {
+                d.model = found;
+                d.model_autofilled = true;
+            }
+            if let Some(found) = detect_katrain_file(
+                &["KATAGO_HUMAN_MODEL"],
+                &["humanlike.bin.gz", "human_SL.bin"],
+            ) && d.human_model.trim().is_empty()
+            {
+                d.human_model = found;
+                d.human_autofilled = true;
+            }
+            if let Some(found) = detect_katrain_file(
+                &["KATAGO_CONFIG"],
+                &["analysis.cfg", "analysis_config.cfg"],
+            ) && d.config_path.trim().is_empty()
+            {
+                d.config_path = found;
+                d.config_autofilled = true;
+            }
         }
     });
 }

@@ -61,13 +61,34 @@ impl LocalProcessTransport {
             (vec![cmd], true, None)
         } else {
             let exe = find_katago(&config.katago)?;
+            let model_raw = if config.model.trim().is_empty() {
+                env_file_override(&["KATAGO_MODEL"])
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                config.model.clone()
+            };
+            let cfg_raw = if config.config.trim().is_empty() {
+                env_file_override(&["KATAGO_CONFIG"])
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                config.config.clone()
+            };
             let mut argv = vec![
                 exe.to_string_lossy().into_owned(),
                 "analysis".to_string(),
                 "-model".to_string(),
-                resolve_resource(&config.model),
+                resolve_resource(&model_raw),
             ];
-            let human = resolve_resource(&config.humanlike_model);
+            let human_raw = if config.humanlike_model.trim().is_empty() {
+                env_file_override(&["KATAGO_HUMAN_MODEL"])
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                config.humanlike_model.clone()
+            };
+            let human = resolve_resource(&human_raw);
             let human_configured = if human.trim().is_empty() {
                 false
             } else if Path::new(&human).is_file() {
@@ -78,7 +99,7 @@ impl LocalProcessTransport {
                 false // upstream logs "Human model not found"; surfaced via startup stderr later
             };
             argv.push("-config".to_string());
-            argv.push(resolve_resource(&config.config));
+            argv.push(resolve_resource(&cfg_raw));
             argv.push("-override-config".to_string());
             argv.push(format!(
                 "homeDataDir={}",
@@ -414,19 +435,71 @@ pub fn katrain_data_dir() -> PathBuf {
     home.join(".katrain")
 }
 
-/// Resolve a resource path like upstream `find_package_resource`: absolute/existing paths pass
-/// through; bare relative names are additionally looked up next to the current executable.
-fn resolve_resource(raw: &str) -> String {
-    let home_expanded: String;
-    let raw = if let Some(rest) = raw.trim().strip_prefix("~/") {
-        home_expanded = dirs::home_dir()
-            .map(|h| h.join(rest).to_string_lossy().into_owned())
-            .unwrap_or_else(|| raw.trim().to_string());
-        home_expanded.as_str()
-    } else {
-        raw.trim()
-    };
+/// Environment variables checked when auto-detecting the KataGo binary.
+pub const KATAGO_ENV_VARS: &[&str] = &["KATAGO_PATH", "KATAGO_BIN", "KATAGO"];
+
+/// Expand a leading `~` / `~/` using `dirs::home_dir()`.
+pub fn expand_home(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_else(|| trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return dirs::home_dir()
+            .map(|h| h.join(rest).to_string_lossy().into_owned())
+            .unwrap_or_else(|| trimmed.to_string());
+    }
+    trimmed.to_string()
+}
+
+/// First existing file pointed to by any of `env_vars` (supports `~/` expansion).
+pub fn env_file_override(env_vars: &[&str]) -> Option<PathBuf> {
+    for var in env_vars {
+        let Some(val) = std::env::var_os(var) else {
+            continue;
+        };
+        let raw = val.to_string_lossy();
+        let expanded = expand_home(&raw);
+        if expanded.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(&expanded);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Resource search base directories: executable directory, macOS `.app`
+/// `Contents/Resources/` (when running from a bundle), and current directory.
+pub fn resource_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(exe_dir) = current_exe_dir() {
+        // When launched from `Foo.app/Contents/MacOS/kata-rs`, also probe
+        // `Foo.app/Contents/Resources/`.
+        if exe_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+            && let Some(contents) = exe_dir.parent()
+            && contents.file_name().and_then(|n| n.to_str()) == Some("Contents")
+        {
+            dirs.push(contents.join("Resources"));
+        }
+        dirs.push(exe_dir);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd);
+    }
+    dirs
+}
+
+/// Resolve a resource path like upstream `find_package_resource`: absolute/existing paths pass
+/// through; bare relative names are additionally looked up next to the current executable (and
+/// inside `Contents/Resources/` for macOS `.app` bundles).
+pub fn resolve_resource(raw: &str) -> String {
+    let expanded = expand_home(raw);
+    let trimmed = expanded.trim();
     if trimmed.is_empty() {
         return trimmed.to_string();
     }
@@ -434,7 +507,7 @@ fn resolve_resource(raw: &str) -> String {
     if path.is_file() || path.is_absolute() {
         return trimmed.to_string();
     }
-    if let Some(dir) = current_exe_dir() {
+    for dir in resource_search_dirs() {
         let candidate = dir.join(path);
         if candidate.is_file() {
             return candidate.to_string_lossy().into_owned();
@@ -449,19 +522,15 @@ fn current_exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
-/// Locate the katago executable (`engine.py:83-107`):
-/// explicit `config.katago` → bundled relative paths → PATH search (+ `/opt/homebrew/bin` on
-/// macOS).
+/// Locate the katago executable (`engine.py:83-107` + env/GUI-bundle enhancements):
+/// 1. Explicit `config.katago` (supports `~/`, full paths, or bare command names on `PATH`);
+/// 2. Environment variables (`KATAGO_PATH`, `KATAGO_BIN`, `KATAGO`);
+/// 3. Bundled relative paths (`Contents/MacOS`, `Contents/Resources`, cwd);
+/// 4. `PATH` search plus well-known Homebrew / MacPorts / `~/.local/bin` / `~/.katrain` dirs
+///    (crucial on macOS when launched from Finder where `PATH` is stripped to `/usr/bin:/bin`).
 pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
-    let home_expanded: String;
-    let explicit = if let Some(rest) = explicit.trim().strip_prefix("~/") {
-        home_expanded = dirs::home_dir()
-            .map(|h| h.join(rest).to_string_lossy().into_owned())
-            .unwrap_or_else(|| explicit.trim().to_string());
-        home_expanded.as_str()
-    } else {
-        explicit.trim()
-    };
+    let expanded = expand_home(explicit);
+    let explicit = expanded.trim();
     if !explicit.is_empty() {
         let path = Path::new(explicit);
         if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
@@ -470,10 +539,19 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
             }
             return Err(EngineError::ExecutableNotFound(explicit.to_string()));
         }
-        // Bare name: search the PATH.
+        // Bare name: search PATH + well-known install directories.
         return search_path_for(explicit).ok_or_else(|| {
             EngineError::ExecutableNotFound(format!("{explicit} not found on PATH"))
         });
+    }
+
+    // Check dedicated environment variables before scanning bundle/PATH.
+    let env_vals: Vec<String> = KATAGO_ENV_VARS
+        .iter()
+        .filter_map(|v| std::env::var_os(v).map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    if let Some(found) = find_katago_from_env_values(&env_vals, &known_search_dirs()) {
+        return Ok(found);
     }
 
     let exe_names: &[&str] = if cfg!(windows) {
@@ -488,10 +566,7 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
     } else {
         &["katago", "KataGo/katago", "katrain/KataGo/katago"]
     };
-    for dir in [current_exe_dir(), std::env::current_dir().ok()]
-        .into_iter()
-        .flatten()
-    {
+    for dir in resource_search_dirs() {
         for name in exe_names {
             let candidate = dir.join(name);
             if is_executable(&candidate) {
@@ -508,14 +583,47 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
         .ok_or_else(|| EngineError::ExecutableNotFound("katago executable not found".into()))
 }
 
-fn search_path_for(name: &str) -> Option<PathBuf> {
+/// Resolve the first valid executable from a list of env-var values (pure, testable).
+pub fn find_katago_from_env_values(values: &[String], search_dirs: &[PathBuf]) -> Option<PathBuf> {
+    for raw in values {
+        let expanded = expand_home(raw);
+        let trimmed = expanded.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+            if is_executable(path) {
+                return Some(path.to_path_buf());
+            }
+        } else if let Some(found) = search_in_paths(trimmed, search_dirs) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// `PATH` entries plus well-known Homebrew / MacPorts / user install dirs.
+pub fn known_search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     if cfg!(target_os = "macos") {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/opt/local/bin"));
+    } else if cfg!(unix) {
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
-    search_in_paths(name, &dirs)
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".katrain"));
+    }
+    dirs
+}
+
+fn search_path_for(name: &str) -> Option<PathBuf> {
+    search_in_paths(name, &known_search_dirs())
 }
 
 /// First executable `name` found among `dirs` (kept separate for testability).
@@ -583,6 +691,35 @@ mod tests {
     fn explicit_missing_exe_is_rejected() {
         let err = find_katago("/definitely/not/here/katago").unwrap_err();
         assert!(matches!(err, EngineError::ExecutableNotFound(_)));
+    }
+
+    #[test]
+    fn env_override_values_resolve_paths_and_bare_names() {
+        let dir = temp_dir("env");
+        let exe = dir.join("my-katago");
+        std::fs::write(&exe, b"#!/bin/sh\nexit 0\n").expect("write");
+        make_executable(&exe);
+
+        // Full path in env var wins over empty entries.
+        let found = find_katago_from_env_values(
+            &[String::new(), exe.to_string_lossy().into_owned()],
+            &[],
+        );
+        assert_eq!(found, Some(exe.clone()));
+
+        // Bare command name in env var resolves through search_dirs.
+        let found_bare = find_katago_from_env_values(
+            &["my-katago".to_string()],
+            std::slice::from_ref(&dir),
+        );
+        assert_eq!(found_bare, Some(exe));
+
+        // Non-existent env value is skipped cleanly.
+        assert_eq!(
+            find_katago_from_env_values(&["/no/such/katago".to_string()], &[]),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
