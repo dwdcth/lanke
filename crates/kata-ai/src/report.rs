@@ -3,7 +3,7 @@
 //! Game report analytics, ported from `katrain/core/ai.py:111-173`
 //! (`game_report`) and adapted to the frozen `GameReport` structure.
 
-use kata_core::GameTree;
+use kata_core::{BoardSize, GameTree};
 use kata_core::analysis::CandidateMove;
 use kata_core::{ADDITIONAL_MOVE_ORDER, Color, Game, NodeId, evaluation_class};
 
@@ -17,6 +17,12 @@ pub struct PlayerReportStats {
     pub aim_weighted_loss: f64,
     pub max_point_loss: f64,
     pub estimated_rank: Option<f64>,
+    /// Per-move difficulty average (prior-weighted expected loss, 0..1).
+    pub complexity: f64,
+    /// Count of AI responses whose top-5 candidates matched the played move.
+    pub ai_top5_matches: usize,
+    /// Mistake histogram indexed by ASCENDING severity:
+    /// `[0]` = best tier (< smallest threshold) … `[n-1]` = worst (>= largest).
     pub mistake_buckets: Vec<usize>,
     pub top_move_matches: usize,
 }
@@ -32,13 +38,26 @@ pub struct GameReport {
 /// Main-branch node list starting at the current node (upstream:
 /// `cn.nodes_from_root` + `while cn.children: cn = cn.children[0]`).
 fn mainline_nodes(tree: &GameTree, from: NodeId) -> Vec<NodeId> {
+    // ordered_children: teaching-mode undone branches (auto_undo) sort last
+    // and must not steer the report (upstream walks ordered_children)
     let mut nodes = tree.nodes_from_root(from);
     let mut cur = from;
-    while let Some(&first_child) = tree.node(cur).children.first() {
+    while let Some(&first_child) = tree.ordered_children(cur).first() {
         nodes.push(first_child);
         cur = first_child;
     }
     nodes
+}
+
+/// Convert fractional depth bounds (of the board area) into absolute move
+/// depths, matching the upstream Game Report tabs: Opening (0.0, 0.14),
+/// Midgame (0.14, 0.4), Endgame (0.4, 10.0).
+pub fn depth_filter_from_fractions(board_size: BoardSize, lo: f64, hi: f64) -> (usize, usize) {
+    let squares = board_size.x as f64 * board_size.y as f64;
+    (
+        (lo * squares).ceil() as usize,
+        (hi * squares).ceil() as usize,
+    )
 }
 
 #[derive(Default)]
@@ -47,6 +66,7 @@ struct PlayerAccumulator {
     weights: Vec<(f64, f64)>, // (complexity weight, adjusted weight)
     buckets: Vec<usize>,
     top_move_matches: usize,
+    ai_top5_matches: usize,
     cand_losses: Vec<f64>,
     cand_priors: Vec<f64>,
 }
@@ -62,6 +82,8 @@ impl PlayerAccumulator {
                 aim_weighted_loss: 0.0,
                 max_point_loss: 0.0,
                 estimated_rank: None,
+                complexity: 0.0,
+                ai_top5_matches: 0,
                 mistake_buckets: vec![0; thresholds_len],
                 top_move_matches: 0,
             };
@@ -78,6 +100,12 @@ impl PlayerAccumulator {
             0.0
         };
         let mean = self.point_losses.iter().sum::<f64>() / n as f64;
+        let complexity = self
+            .weights
+            .iter()
+            .map(|(cw, _)| *cw)
+            .sum::<f64>()
+            / n as f64;
         PlayerReportStats {
             num_moves: n,
             accuracy: Some(100.0 * 0.75f64.powf(wt_loss)),
@@ -85,6 +113,8 @@ impl PlayerAccumulator {
             aim_weighted_loss: wt_loss,
             max_point_loss: self.point_losses.iter().copied().fold(0.0, f64::max),
             estimated_rank: estimate_player_rank(mean, &self.cand_losses, &self.cand_priors),
+            complexity,
+            ai_top5_matches: self.ai_top5_matches,
             mistake_buckets: self.buckets,
             top_move_matches: self.top_move_matches,
         }
@@ -122,6 +152,11 @@ fn estimate_player_rank(mean_point_loss: f64, losses: &[f64], priors: &[f64]) ->
     let (mut lo, mut hi) = (0.0f64, 1.0f64);
     let e_lo = expected_loss(lo, losses, priors);
     let e_hi = expected_loss(hi, losses, priors);
+    // degenerate candidate distributions (e.g. every loss identical) cannot
+    // be inverted — the monotone bracket vanished
+    if e_lo <= e_hi + 1e-12 {
+        return None;
+    }
     let strength = if target >= e_lo {
         lo
     } else if target <= e_hi {
@@ -173,15 +208,15 @@ pub fn generate_game_report(
             .len()
             .saturating_sub(1)
             .saturating_sub(evaluation_class(points_lost, thresholds));
+        let Some(parent_id) = node.parent else {
+            continue;
+        };
         let player_acc = &mut acc[player.index()];
         player_acc.point_losses.push(points_lost);
         if bucket < player_acc.buckets.len() {
             player_acc.buckets[bucket] += 1;
         }
 
-        let Some(parent_id) = node.parent else {
-            continue;
-        };
         let parent_node = tree.node(parent_id);
         let cands = parent_node
             .analysis
@@ -208,6 +243,14 @@ pub fn generate_game_report(
             && top.info.move_gtp == mv.to_gtp()
         {
             player_acc.top_move_matches += 1;
+        }
+        // AI Top5: the played move among the engine's five best candidates
+        if cands
+            .iter()
+            .take(5)
+            .any(|c| c.info.move_gtp == mv.to_gtp())
+        {
+            player_acc.ai_top5_matches += 1;
         }
     }
 

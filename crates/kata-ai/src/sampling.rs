@@ -39,12 +39,18 @@ where
 {
     // Upstream draws one uniform per item; log(0) = -inf is possible in both
     // Python and here and simply makes the item (almost) never selected.
+    // NaN/negative weights would poison the sort: clamp them to 0 (never
+    // picked, same effective behaviour as upstream's -inf key).
     // (`gen` is a reserved keyword in edition 2024, so we spell the uniform
     // draw as gen_range(0.0..1.0), which is the same [0,1) distribution.)
     let mut keyed: Vec<(f64, usize)> = items
         .iter()
         .enumerate()
-        .map(|(ix, item)| (rng.gen_range(0.0f64..1.0).ln() / (weight_of(item) + 1e-18), ix))
+        .map(|(ix, item)| {
+            let w = weight_of(item);
+            let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
+            (rng.gen_range(0.0f64..1.0).ln() / (w + 1e-18), ix)
+        })
         .collect();
     keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     keyed.truncate(pick_n);
@@ -87,7 +93,7 @@ pub fn policy_ranking(policy: &[f32], size: BoardSize, player: Color) -> Vec<(f3
 pub fn policy_grid_value(flat: &[f32], size: BoardSize, x: u8, y: u8) -> f32 {
     let sx = size.x as usize;
     let sy = size.y as usize;
-    if y as usize >= sy {
+    if y as usize >= sy || x as usize >= sx {
         return 0.0;
     }
     // top-row-first flat layout: row (sy-1-y) from the top, column x

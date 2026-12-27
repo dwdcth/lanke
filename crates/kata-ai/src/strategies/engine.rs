@@ -92,7 +92,13 @@ fn override_analysis_decision(
 fn automatic_pda(ctx: &StrategyContext<'_>) -> f64 {
     const MOVE_VALUE: f64 = 14.0; // could be rules dependent
     let tree = &ctx.game.tree;
-    let n_handicaps = tree.node(tree.root).placements.len() as f64;
+    // count BLACK setup stones only (ai.py:409 — AW placements are not handicap)
+    let n_handicaps = tree
+        .node(tree.root)
+        .placements
+        .iter()
+        .filter(|m| m.player == kata_core::Color::Black)
+        .count() as f64;
     let b_stones_advantage =
         f64::max(n_handicaps - 1.0, 0.0) - (tree.komi - MOVE_VALUE / 2.0) / MOVE_VALUE;
     (-b_stones_advantage * (3.0 / 8.0)).clamp(-3.0, 3.0)

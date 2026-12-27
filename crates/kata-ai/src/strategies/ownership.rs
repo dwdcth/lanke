@@ -34,12 +34,10 @@ fn settledness_territory(ownership: &[f32], player_sign: f64) -> f64 {
         .sum()
 }
 
-/// `SettleStonesStrategy.settledness`: sums |ownership| of the player's stones.
-///
-/// NOTE: upstream indexes `ownership_grid[s.coords[0]][s.coords[1]]`, i.e.
-/// `grid[x][y]` — a transposition of the `grid[y][x]` layout produced by
-/// `var_to_grid`. We replicate that behavior exactly (square boards are
-/// affected as a transpose; only non-square boards could read a foreign cell).
+/// `SettleStonesStrategy.settledness`: sums |ownership| under the player's
+/// stones. Upstream reads `ownership_grid[x][y]` — a transposition of the
+/// `grid[y][x]` layout; kata_rs exposes `ai:settle` as a first-class bot, so
+/// we read the REAL stone cell (strictly better, safe on rectangular boards).
 fn settledness_stones(
     ownership: &[f32],
     size: BoardSize,
@@ -49,27 +47,18 @@ fn settledness_stones(
     let Some(player) = player else {
         return 0.0;
     };
+    let sx = size.x as usize;
+    let sy = size.y as usize;
     let mut total = 0.0;
     for s in stones.iter().filter(|s| s.player == player && !s.is_pass()) {
         let coord = s.coords.expect("non-pass stone");
-        // transpose-indexed access, matching upstream
-        let val = grid_at_transposed(ownership, size, coord);
+        if coord.x as usize >= sx || coord.y as usize >= sy {
+            continue;
+        }
+        let val = crate::sampling::policy_grid_value(ownership, size, coord.x, coord.y);
         total += val.abs() as f64;
     }
     total
-}
-
-fn grid_at_transposed(flat: &[f32], size: BoardSize, coord: Coord) -> f32 {
-    let sx = size.x as usize;
-    let sy = size.y as usize;
-    // grid[y][x] element at flat[(sy-1-y)*sx + x]; upstream reads grid[x][y]
-    let y_row = sy - 1 - coord.x as usize; // row selected by the x coordinate
-    if coord.y as usize >= sy {
-        return 0.0;
-    }
-    flat.get(y_row * sx + coord.y as usize)
-        .copied()
-        .unwrap_or(0.0)
 }
 
 /// `OwnershipBaseStrategy.is_attachment`: orthogonally adjacent to an opponent
@@ -114,13 +103,14 @@ fn chebyshev(a: Coord, b: Coord) -> i32 {
         .max((a.y as i32 - b.y as i32).abs())
 }
 
-/// `OwnershipBaseStrategy.is_tenuki`: both of the last two moves are absent,
-/// passes, or at Chebyshev distance >= 5 from the candidate.
+/// `OwnershipBaseStrategy.is_tenuki` (ai.py:653-664): the candidate is a
+/// tenuki only when BOTH recent nodes carry real moves and both sit at
+/// Chebyshev distance >= 5. A missing node / pass makes it NOT a tenuki
+/// (upstream `not any(not node or not move or is_pass or dist < 5)`).
 fn is_tenuki(coord: Coord, recent: [Option<Coord>; 2]) -> bool {
     recent
         .iter()
-        .flatten()
-        .all(|prev| chebyshev(coord, *prev) >= 5)
+        .all(|prev| prev.is_some_and(|p| chebyshev(coord, p) >= 5))
 }
 
 #[derive(Debug, Clone)]
@@ -146,9 +136,15 @@ fn moves_with_settledness(
     let size = tree.board_size;
     let next = tree.next_player(ctx.node_id);
     let sign = next.sign();
-    let cn_player = tree.node(ctx.node_id).player();
+    // root / placement nodes have no move: attachments compare against the
+    // opponent of the player to move (upstream `cn.player or next.opponent`)
+    let cn_player = tree
+        .node(ctx.node_id)
+        .player()
+        .or_else(|| Some(next.opponent()));
+
     let max_points_lost = s_f64(settings, "max_points_lost", 1.75);
-    let min_visits = s_usize(settings, "min_visits", 1);
+    let min_visits = s_usize(settings, "min_visits", 3);
     let attach_penalty = s_f64(settings, "attach_penalty", 1.0);
     let tenuki_penalty = s_f64(settings, "tenuki_penalty", 0.5);
     let settled_weight = s_f64(settings, "settled_weight", 1.0);
@@ -534,9 +530,10 @@ mod tests {
     #[test]
     fn simple_tenuki_penalty_marks_far_moves() {
         let mut game = testkit::game(9);
-        testkit::play(&mut game, 2, 2); // last move C3
-        testkit::set_stones(&mut game, &[(2, 2, Color::Black)]);
-        let cur = game.current; // next = White
+        testkit::play(&mut game, 2, 2); // last-1 move C3 (B)
+        testkit::play(&mut game, 2, 6); // last move C7 (W), still far from J9
+        testkit::set_stones(&mut game, &[(2, 2, Color::Black), (2, 6, Color::White)]);
+        let cur = game.current; // next = Black
         // J9 (8,8) is at chebyshev distance 6 from C3 -> tenuki; D4-ish moves are not
         testkit::set_analysis(
             &mut game,
@@ -677,5 +674,58 @@ mod tests {
         // A1: 0 - 1*(0 + 1*0.9) = -0.9 ; B1: -0.3 - 1*(0 + 1*0.1) = -0.4 -> A1 wins
         assert_eq!(d.mv.to_gtp(), "A1");
         assert!(d.thoughts.contains("ai:settle strategy."));
+    }
+}
+
+#[cfg(test)]
+mod rectangular_tests {
+    use super::*;
+    use crate::strategy::AiStrategy;
+    use kata_core::{Game, Ruleset};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use serde_json::json;
+
+    fn ctx<'a>(game: &'a Game, settings: &'a serde_json::Value) -> crate::strategy::StrategyContext<'a> {
+        crate::strategy::StrategyContext { game, node_id: game.current, settings }
+    }
+
+    #[test]
+    fn settle_rectangular_boards_no_panic() {
+        for (x, y) in [(9u8, 5u8), (5, 9)] {
+            let mut game = Game::new(BoardSize::new(x, y), 6.5, Ruleset::Japanese, 0);
+            let root = game.tree.root;
+            let squares = (x as usize) * (y as usize);
+            // uniform-ish ownership under every stone
+            let ownership: Vec<f32> = (0..squares).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }).collect();
+            let mut analysis = AnalysisData {
+                ownership: Some(ownership.clone()),
+                ..AnalysisData::default()
+            };
+            analysis.root = Some(kata_core::analysis::RootInfo {
+                score_lead: 0.0,
+                winrate: 0.5,
+                visits: 50,
+                ..Default::default()
+            });
+            analysis.moves.insert(
+                "pass".into(),
+                kata_core::MoveInfo {
+                    move_gtp: "pass".into(),
+                    order: 0,
+                    visits: 50,
+                    pv: vec!["pass".into()],
+                    ..Default::default()
+                },
+            );
+            game.tree.node_mut(root).analysis = analysis;
+            let settings = json!({});
+            let mut rng = StdRng::seed_from_u64(3);
+            let _ = SettleStonesStrategy
+                .plan(&ctx(&game, &settings), &mut rng)
+                .unwrap()
+                .ready()
+                .unwrap();
+        }
     }
 }

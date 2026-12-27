@@ -37,6 +37,10 @@ pub(crate) fn s_usize(settings: &Value, key: &str, default: usize) -> usize {
     settings
         .get(key)
         .and_then(Value::as_u64)
+        .or_else(|| {
+            // JSON configs round-trip small counts as floats (5.0)
+            settings.get(key).and_then(Value::as_f64).map(|v| v as u64)
+        })
         .map(|v| v as usize)
         .unwrap_or(default)
 }
@@ -44,16 +48,8 @@ pub(crate) fn s_usize(settings: &Value, key: &str, default: usize) -> usize {
 /// Python `round()` uses round-half-to-even; the calibrated rank formula relies
 /// on it (`max(1, round(n_moves))` upstream).
 pub(crate) fn round_half_even(x: f64) -> f64 {
-    let floor = x.floor();
-    let diff = x - floor;
-    if diff > 0.5 {
-        floor + 1.0
-    } else if diff < 0.5 {
-        floor
-    } else {
-        // banker's rounding: ties go to the even neighbour
-        round_half_even(floor + ((floor as i64) % 2 != 0) as u32 as f64)
-    }
+    // round_ties_even: no recursion, NaN/Inf-safe (NaN in, NaN out)
+    x.round_ties_even()
 }
 
 // ---------------------------------------------------------------------------

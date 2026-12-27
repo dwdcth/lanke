@@ -73,7 +73,7 @@ fn human_decision(
     let mut moves: Vec<(Move, f32)> = Vec::new();
     for x in 0..size.x {
         for y in 0..size.y {
-            let idx = ((size.y - 1 - y) * size.x + x) as usize;
+            let idx = (size.y - 1 - y) as usize * size.x as usize + x as usize;
             if let Some(&p) = human_policy.get(idx)
                 && p > 0.0
             {
@@ -404,5 +404,80 @@ mod tests {
         let pro = HumanStyleStrategy::pro().metadata();
         assert_eq!(pro.key, "ai:pro");
         assert_eq!(pro.params.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod size19_tests {
+    use super::super::testkit;
+    use super::*;
+    use crate::strategy::AiStrategy;
+    use kata_core::Game;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use serde_json::json;
+
+    fn ctx<'a>(game: &'a Game, settings: &'a serde_json::Value) -> StrategyContext<'a> {
+        StrategyContext {
+            game,
+            node_id: game.current,
+            settings,
+        }
+    }
+
+    fn human_policy19(hit: &[(usize, f32)]) -> Vec<f32> {
+        let mut policy = vec![0.0f32; 19 * 19 + 1];
+        for &(ix, p) in hit {
+            policy[ix] = p;
+        }
+        policy
+    }
+
+    #[test]
+    fn human_indexing_covers_all_361_intersections_19x19() {
+        // flat index of A1 (x=0,y=0, bottom-left): row 18 from the top
+        let a1 = 18 * 19;
+        // T19 (x=18,y=18): row 0 from the top, column 18
+        let t19 = 18;
+        let game = testkit::game(19);
+        let analysis = AnalysisData {
+            human_policy: Some(human_policy19(&[(a1, 0.6), (t19, 0.4)])),
+            ..AnalysisData::default()
+        };
+        let settings = json!({});
+        for (key, strategy) in [
+            ("ai:human", HumanStyleStrategy::human()),
+            ("ai:pro", HumanStyleStrategy::pro()),
+        ] {
+            let mut rng = StdRng::seed_from_u64(7);
+            let d = strategy
+                .select_from_analysis(&ctx(&game, &settings), &analysis, &mut rng)
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(
+                ["A1", "T19"].contains(&d.mv.to_gtp().as_str()),
+                "{key}: got {}",
+                d.mv.to_gtp()
+            );
+        }
+    }
+
+    #[test]
+    fn human_every_intersection_reachable_no_panic() {
+        // one stone at a time across the full flat array: must never panic
+        for ix in 0..361 {
+            let game = testkit::game(19);
+            let analysis = AnalysisData {
+                human_policy: Some(human_policy19(&[(ix, 1.0)])),
+                ..AnalysisData::default()
+            };
+            let settings = json!({});
+            let mut rng = StdRng::seed_from_u64(ix as u64);
+            let d = HumanStyleStrategy::human()
+                .select_from_analysis(&ctx(&game, &settings), &analysis, &mut rng)
+                .expect("single-hit policy always yields a move");
+            let (x, y) = (d.mv.coords.unwrap().x, d.mv.coords.unwrap().y);
+            // flat top-first layout: ix = (18 - y) * 19 + x
+            assert_eq!(ix, (18 - y as usize) * 19 + x as usize);
+        }
     }
 }

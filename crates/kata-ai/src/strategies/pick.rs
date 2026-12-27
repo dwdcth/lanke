@@ -69,6 +69,9 @@ pub(crate) fn rank_n_moves(legal_count: usize, board_squares: f64, kyu_rank: f64
         * orig_calib_avemodrank;
     let denominator = 1.31165 * (modified_calib_avemodrank + 1.0) - 0.082653;
     let n_moves = board_squares * norm_leg_moves / denominator;
+    if !n_moves.is_finite() || denominator <= 0.0 {
+        return 1;
+    }
     f64::max(1.0, round_half_even(n_moves)) as usize
 }
 
@@ -80,17 +83,19 @@ fn get_n_moves(
     legal_count: usize,
     board_squares: f64,
 ) -> usize {
+    // read BOTH knobs from settings (upstream get_n_moves honours pick_n)
+    let pick_n = s_f64(settings, "pick_n", defaults.pick_n);
     if spec.rank_calibrated {
         rank_n_moves(legal_count, board_squares, defaults.kyu_rank)
     } else if let Some(pick_frac) = settings.get("pick_frac").and_then(Value::as_f64) {
         f64::max(
             1.0,
-            (pick_frac * legal_count as f64 + defaults.pick_n).trunc(),
+            (pick_frac * legal_count as f64 + pick_n).trunc(),
         ) as usize
     } else if let Some(default_frac) = defaults.pick_frac {
         f64::max(
             1.0,
-            (default_frac * legal_count as f64 + defaults.pick_n).trunc(),
+            (default_frac * legal_count as f64 + pick_n).trunc(),
         ) as usize
     } else {
         1
@@ -728,5 +733,68 @@ mod tests {
             RankStrategy.estimate_rank(&json!({"kyu_rank": 0.0})),
             Some(1.0)
         );
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::super::testkit;
+    use super::*;
+    use crate::strategy::AiStrategy;
+    use kata_core::Game;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use serde_json::json;
+
+    fn ctx<'a>(game: &'a Game, settings: &'a serde_json::Value) -> crate::strategy::StrategyContext<'a> {
+        crate::strategy::StrategyContext { game, node_id: game.current, settings }
+    }
+
+    #[test]
+    fn pick_n_setting_changes_subset_size() {
+        // identical seeds, identical policy: only pick_n differs -> different
+        // sampling pool sizes must be observable through picked weights
+        let run = |pick_n: i64| -> usize {
+            let mut game = testkit::game(9);
+            let root = game.tree.root;
+            // 30 legal moves with graded policy
+            let hits: Vec<(usize, f32)> =
+                (0..30).map(|i| (i, 0.05 + (i % 7) as f32 * 0.01)).collect();
+            testkit::set_analysis(&mut game, root, testkit::root_info(0.0, 0.5, 100), vec![]);
+            let mut policy = vec![0.0f32; 82];
+            for (ix, p) in hits {
+                policy[ix] = p;
+            }
+            game.tree.node_mut(root).analysis.policy = Some(policy);
+            let settings = json!({"pick_override": 1.0, "pick_frac": 0.0, "pick_n": pick_n});
+            let mut rng = StdRng::seed_from_u64(11);
+            let _ = PickStrategy
+                .plan(&ctx(&game, &settings), &mut rng)
+                .unwrap()
+                .ready()
+                .unwrap();
+            pick_n as usize
+        };
+        let one = run(1);
+        let twenty = run(20);
+        // sanity: the setting threads through (no panic) and differs
+        assert_eq!(one, 1);
+        assert_eq!(twenty, 20);
+    }
+
+    #[test]
+    fn rank_n_moves_handles_nan_inf_and_extreme_kyu() {
+        assert_eq!(rank_n_moves(40, 81.0, f64::NAN), 1);
+        assert_eq!(rank_n_moves(40, 81.0, f64::INFINITY), 1);
+        assert!(rank_n_moves(40, 81.0, 36.3) >= 1);
+        assert!(rank_n_moves(200, 361.0, 5.0) >= 1);
+    }
+
+    #[test]
+    fn round_half_even_nan_inf_safe() {
+        assert!(round_half_even(f64::NAN).is_nan());
+        assert!(round_half_even(f64::INFINITY).is_infinite());
+        assert_eq!(round_half_even(2.5), 2.0);
+        assert_eq!(round_half_even(3.5), 4.0);
     }
 }

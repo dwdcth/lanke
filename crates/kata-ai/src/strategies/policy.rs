@@ -72,7 +72,9 @@ pub(crate) fn policy_view(
     if policy.is_empty() {
         return None;
     }
-    let pass_policy = policy.last().copied().unwrap_or(0.0);
+    // the pass slot is exactly at flat index size.len() (arrays may carry
+    // trailing extras we must not read instead)
+    let pass_policy = policy.get(size.len()).copied().unwrap_or(0.0);
     Some(PolicyView {
         policy_moves: policy_ranking(policy, size, player),
         pass_policy,
@@ -145,9 +147,9 @@ impl AiStrategy for WeightedStrategy {
         rng: &mut dyn RngCore,
     ) -> Result<AiMovePlan, AiError> {
         let analysis = node_analysis(ctx)?;
-        let pick_override = s_f64(ctx.settings, "pick_override", 0.0);
-        let lower_bound = s_f64(ctx.settings, "lower_bound", 0.02);
-        let weaken_fac = s_f64(ctx.settings, "weaken_fac", 1.0);
+        let pick_override = s_f64(ctx.settings, "pick_override", 1.0);
+        let lower_bound = s_f64(ctx.settings, "lower_bound", 0.001);
+        let weaken_fac = s_f64(ctx.settings, "weaken_fac", 1.25);
         Ok(AiMovePlan::Ready(weighted_generate(
             ctx,
             analysis,
@@ -164,9 +166,9 @@ impl AiStrategy for WeightedStrategy {
         analysis: &AnalysisData,
         rng: &mut dyn RngCore,
     ) -> Result<AiMoveDecision, AiError> {
-        let pick_override = s_f64(ctx.settings, "pick_override", 0.0);
-        let lower_bound = s_f64(ctx.settings, "lower_bound", 0.02);
-        let weaken_fac = s_f64(ctx.settings, "weaken_fac", 1.0);
+        let pick_override = s_f64(ctx.settings, "pick_override", 1.0);
+        let lower_bound = s_f64(ctx.settings, "lower_bound", 0.001);
+        let weaken_fac = s_f64(ctx.settings, "weaken_fac", 1.25);
         weighted_generate(ctx, analysis, pick_override, lower_bound, weaken_fac, rng)
     }
 }
@@ -228,7 +230,7 @@ impl AiStrategy for PolicyStrategy {
         rng: &mut dyn RngCore,
     ) -> Result<AiMovePlan, AiError> {
         let analysis = node_analysis(ctx)?;
-        let opening_moves = s_f64(ctx.settings, "opening_moves", 0.0);
+        let opening_moves = s_f64(ctx.settings, "opening_moves", 22.0);
         Ok(AiMovePlan::Ready(policy_generate(
             ctx,
             analysis,
@@ -243,7 +245,7 @@ impl AiStrategy for PolicyStrategy {
         analysis: &AnalysisData,
         rng: &mut dyn RngCore,
     ) -> Result<AiMoveDecision, AiError> {
-        let opening_moves = s_f64(ctx.settings, "opening_moves", 0.0);
+        let opening_moves = s_f64(ctx.settings, "opening_moves", 22.0);
         policy_generate(ctx, analysis, opening_moves, rng)
     }
 }
