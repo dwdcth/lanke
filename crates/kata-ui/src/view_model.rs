@@ -21,6 +21,9 @@ pub struct StoneView {
     pub last_move: bool,
     /// Evaluation tier of the move that placed this stone (for the dot color).
     pub eval_class: Option<usize>,
+    /// Dot size in [0.25, 1.0]: the realized penalty ratio relative to the
+    /// largest threshold (bigger blunders draw bigger dots).
+    pub eval_dot_scale: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +165,7 @@ impl BoardViewModel {
                 number: None,
                 last_move: Some(coord) == last_move,
                 eval_class: None,
+                eval_dot_scale: 1.0,
             });
         }
         if ctrl.show_move_numbers {
@@ -195,6 +199,22 @@ impl BoardViewModel {
                     continue;
                 };
                 let class = evaluation_class(loss, &ctrl.config.trainer.eval_thresholds);
+                // Radius dimension from the REALIZED loss (parent-relative),
+                // clamped to [0.25, 1.0] of the largest threshold.
+                let realized = game
+                    .tree
+                    .parent_realized_points_lost(nid)
+                    .unwrap_or(loss)
+                    .abs();
+                let worst = ctrl
+                    .config
+                    .trainer
+                    .eval_thresholds
+                    .first()
+                    .copied()
+                    .unwrap_or(loss.abs());
+                let dot_scale = (realized / worst.max(1e-9)) as f32;
+                let dot_scale = dot_scale.clamp(0.25, 1.0);
                 let shows = dots_configured.get(class).copied().unwrap_or(true);
                 if !shows {
                     continue;
@@ -203,6 +223,7 @@ impl BoardViewModel {
                     && let Some(stone) = stones.iter_mut().find(|s| s.coord == coord)
                 {
                     stone.eval_class = Some(class);
+                    stone.eval_dot_scale = dot_scale;
                 }
             }
         }

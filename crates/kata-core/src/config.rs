@@ -1,3 +1,6 @@
+//! Upstream-Source: katrain/core/base_katrain.py + katrain/config.json
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

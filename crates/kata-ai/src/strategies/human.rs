@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/ai.py (HumanSLStrategy)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Human-style strategies ported from `katrain/core/ai.py:1561-1726`:
 //! `HumanStyleStrategy` registered for both `ai:human` and `ai:pro`.
 //!

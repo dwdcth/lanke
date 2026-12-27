@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/utils.py + ai.py free functions
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Weighted sampling and policy-grid helpers, ported from
 //! `katrain/core/utils.py` (`weighted_selection_without_replacement`) and the
 //! free functions at the top of `katrain/core/ai.py`

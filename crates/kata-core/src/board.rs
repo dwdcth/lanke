@@ -1,3 +1,6 @@
+//! Upstream-Source: katrain/core/game.py (BaseGame rules engine)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
+
 use std::collections::HashSet;
 
 use crate::error::CoreError;

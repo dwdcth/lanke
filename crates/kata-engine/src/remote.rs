@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/remote_engine.py
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Remote KataGo Analysis Engine transport over WebSocket
 //! (`katrain/core/remote_engine.py`).
 //!

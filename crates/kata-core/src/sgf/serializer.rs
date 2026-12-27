@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/game_node.py (KaTrainSGF.sgf)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! SGF serializer mirroring `GameNode.sgf_properties` + pysgf `sgf()`:
 //! escaping, `KT` analysis embedding, top-move `MA`/`SQ` marks, auto comments,
 //! shortcut restoration ids, root `CA`/`AP`/`KTV`.

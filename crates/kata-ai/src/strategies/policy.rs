@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/ai.py (Policy/Weighted strategies)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Policy-driven strategies ported from `katrain/core/ai.py`:
 //! `PolicyStrategy` (`ai:policy`) and `WeightedStrategy` (`ai:p:weighted`),
 //! plus the shared `should_play_top_move` override check.

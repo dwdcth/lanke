@@ -362,14 +362,15 @@ pub fn paint(
                 continue;
             };
             let (x, y) = geometry.coord_to_pixel(stone.coord);
-            let r = cell * 0.16;
+            // dual-dimension: colour = loss tier, radius = realized penalty ratio
+            let r = cell * 0.16 * stone.eval_dot_scale.max(0.4);
             frame.stroke(
                 &[Stroke::Circle(
                     rect.x + x + cell * 0.26,
                     rect.y + y + cell * 0.26,
                     r,
                 )],
-                (r * 1.9).max(3.0),
+                (r * 1.9).max(2.5),
                 eval_class_color(class),
                 clip,
             );

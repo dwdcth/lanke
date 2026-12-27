@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/tsumego_frame.py
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Faithful port of KaTrain's `tsumego_frame.py` (originally from lizgoban by
 //! kaorahi). Builds a frame of surrounding stones around a local problem so
 //! KataGo can analyze it as a standalone life-and-death position.

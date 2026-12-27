@@ -1,3 +1,6 @@
+//! Upstream-Source: katrain/core/game_node.py (analysis storage + KT codec)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -267,6 +270,8 @@ pub struct AnalysisResponse {
     pub root_info: Option<RootInfo>,
     #[serde(default)]
     pub ownership: Option<Vec<f32>>,
+    #[serde(default)]
+    pub ownership_stdev: Option<Vec<f32>>,
     #[serde(default)]
     pub policy: Option<Vec<f32>>,
     #[serde(default)]

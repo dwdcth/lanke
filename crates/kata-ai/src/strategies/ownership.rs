@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/ai.py:613-959 (OwnershipBase/Simple/Settle)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Ownership-based strategies ported from `katrain/core/ai.py:613-959`:
 //! `OwnershipBaseStrategy` settledness machinery plus `SimpleOwnershipStrategy`
 //! (`ai:simple`) and `SettleStonesStrategy` (`ai:settle`).

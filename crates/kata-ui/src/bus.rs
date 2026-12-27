@@ -1,5 +1,7 @@
 use kata_engine::EngineEvent;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum AppMsg {
@@ -7,20 +9,45 @@ pub enum AppMsg {
     Toast { message: String, is_error: bool },
 }
 
+/// Engine-event → UI-thread bridge with wake coalescing.
+///
+/// High-frequency streaming analysis can enqueue dozens of results between
+/// frames; waking the window for each one causes frame storms. `send` only
+/// calls `waker.wake()` on the false → true edge of `wake_pending`; the app
+/// clears the flag before draining the channel in `App::update`, so at most
+/// one wakeup per frame is requested and no event can be left asleep.
 #[derive(Clone)]
 pub struct UiBus {
     tx: mpsc::Sender<AppMsg>,
     waker: cpui::Waker,
+    wake_pending: Arc<AtomicBool>,
 }
 
 impl UiBus {
     pub fn new(tx: mpsc::Sender<AppMsg>, waker: cpui::Waker) -> Self {
-        Self { tx, waker }
+        Self {
+            tx,
+            waker,
+            wake_pending: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn send(&self, msg: AppMsg) {
-        if self.tx.send(msg).is_ok() {
+        if self.tx.send(msg).is_err() {
+            return;
+        }
+        // Only the first pending send needs to request a frame.
+        if self
+            .wake_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             self.waker.wake();
         }
+    }
+
+    /// Clear the wake edge before draining the channel (see type comment).
+    pub fn clear_wake(&self) {
+        self.wake_pending.store(false, Ordering::Release);
     }
 }

@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/ai.py (Influence/Territory/Local/Tenuki)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Zone-weighted pick strategies ported from `katrain/core/ai.py`:
 //! `InfluenceStrategy`, `TerritoryStrategy`, `LocalStrategy`, `TenukiStrategy`
 //! (weight generation differs; the pick machinery lives in `pick.rs`).

@@ -126,3 +126,80 @@ All `kata-ui` code MUST follow these verified `cpui 0.4.3` rules:
    - Zero `todo!()`, `unimplemented!()`, leftover `dbg!`/`println!` diagnostics.
    - All tests use isolated temp directories (`std::env::temp_dir()`) and NEVER touch `~/.katrain` or real user files.
    - Keep individual source files modular and clean (prefer < 600–800 lines per file; split large views/strategies into focused submodules).
+
+---
+
+## 6. Incremental Enhancements (2026-12-27, merge phase)
+
+Additions absorbed during the `feat/katrain-rewrite` integration, on top of
+the four-worktree parallel build. None break the frozen contracts — every
+change is an additive field, method or module.
+
+### 6.1 kata-core
+
+- **O(1) board snapshots** — `Game::board_cache: HashMap<NodeId, BoardState>`.
+  `play` and `set_current_node` populate the cache; repeated wheel-scrolls,
+  graph clicks and variation hovering replay nothing. Structural tree
+  mutations (branch deletes, insert-mode tail copies) call
+  `Game::invalidate_board_cache()` wholesale — paths of still-reachable
+  nodes never change, so wholesale invalidation is the conservative choice.
+- **`AnalysisResponse::ownership_stdev: Option<Vec<f32>>`** (`#[serde(default)]`) —
+  forward-compatible capture of newer KataGo `ownershipStdev` payloads.
+
+### 6.2 kata-engine
+
+- **GPU tuning detection** — the local transport's stderr reader recognizes
+  KataGo's first-startup OpenCL/TensorRT `Tuning` messages (case-insensitive,
+  reported once) and surfaces them as
+  `TransportEvent::StatusChanged { Starting, "GPU tuning in progress…" }`
+  so the UI status badge can explain the startup delay.
+
+### 6.3 kata-ui
+
+- **`UiBus` wake coalescing** — `send` only calls `waker.wake()` on the
+  false→true edge of an `Arc<AtomicBool>` (`wake_pending`); `App::update`
+  clears the flag *before* draining the channel, so high-frequency streaming
+  analysis can no longer cause frame storms and no event can sleep through
+  a wakeup.
+- **Idle-friendly repaint scheduling** — `ui.request_repaint_after` is called
+  only while a countdown clock is running or a PV animation is playing.
+- **Central intent dispatch** — during a frame's layout, `dispatch` queues
+  into `AppController::deferred_actions` (`begin_deferred_frame` /
+  `end_deferred_frame`); `KataApp::ui` flushes the queue once the frame is
+  complete, so CPUI's within-frame re-layouts can never re-trigger game
+  logic side effects.
+- **Draggable split** — the goban and the studio panel are separated by
+  `ui.resizable(&mut sidebar_w).size_second().min(300).max(520).min_rest(480)`
+  (default sidebar width 360 px).
+- **Dual-dimension mistake dots** — `StoneView::eval_dot_scale` ∈ [0.25, 1.0]
+  is derived from `parent_realized_points_lost` relative to the largest
+  eval threshold; the dot colour keeps the 6-tier loss palette, the radius
+  now encodes the realized penalty ratio.
+- **Candidate table + status bar** — the studio panel gains a
+  `ui.table`-based candidate list (选点 / 胜率 / 目差 / 计算量 / PV, top 12)
+  and a bottom status bar showing engine status (incl. GPU-tuning notices),
+  queue depth, current total visits, a rolling smoothed `v/s` rate
+  (`AppController::update_visit_rate`) and rules + komi.
+- Keyboard handling uses `Key::Left/Right/Up/Down` (no `ArrowLeft` exists
+  in cpui 0.4.3).
+
+### 6.4 Upstream tracking aids
+
+- Core modules carry provenance headers:
+  `//! Upstream-Source: katrain/core/…` +
+  `//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372`.
+- `crates/kata-ai/tests/parity_upstream_ai.rs` freezes numeric vectors
+  computed by running the upstream Python formulas directly: interp1d /
+  interp2d probes over all six calibrated tables, `elo_to_rank`,
+  `rank_n_moves` values and the `100 * 0.75 ** wt_loss` accuracy formula.
+
+### 6.5 Merge-phase verification notes
+
+- `cargo check --workspace --all-targets` — 0 errors, 0 warnings.
+- `cargo clippy --workspace --all-targets -- -D warnings` — 0 findings.
+- `cargo test --workspace` — 267 tests green (5 consecutive full runs).
+- Upstream-truth decisions taken during debugging are commented at the
+  code sites (ko/snapback, pysgf handicap order vs
+  `tests/data/panda1.sgf`, tsumego ko colour distribution, 13x13/9x9
+  9-star hoshi per upstream `badukpan.py`, single-step `undo`,
+  `format_winrate` 0.5-tie, `(order, pointsLost)` candidate sort).

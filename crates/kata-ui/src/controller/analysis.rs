@@ -431,6 +431,9 @@ impl AppController {
         );
         self.refresh_engine_counters();
 
+        if !partial {
+            self.update_visit_rate(node_id);
+        }
         // Complete a pending AI move query.
         if let Some(id) = ai_request_id
             && let Some(pending) = self.pending_ai_query.clone()
@@ -489,6 +492,21 @@ impl AppController {
             self.queries_remaining = engine.queries_remaining();
         } else {
             self.queries_remaining = self.queries_remaining.saturating_sub(1);
+        }
+    }
+
+    /// Rolling visits-per-second estimate for the status bar: compare the
+    /// current node's root visits against the previous snapshot.
+    pub fn update_visit_rate(&mut self, node_id: kata_core::NodeId) {
+        let visits = self.game.tree.node(node_id).analysis.root_visits();
+        let now = std::time::Instant::now();
+        if let Some((last_visits, last_time)) = self.last_visits_snapshot.replace((visits, now)) {
+            let dt = now.duration_since(last_time).as_secs_f64();
+            if dt > 0.05 {
+                let rate = visits.saturating_sub(last_visits) as f64 / dt;
+                let smoothed = self.visits_per_second.map_or(rate, |prev| 0.7 * prev + 0.3 * rate);
+                self.visits_per_second = Some(smoothed);
+            }
         }
     }
 }

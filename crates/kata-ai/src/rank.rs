@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/constants.py (calibrated Elo tables) + ai.py interp
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Calibrated Elo/rank tables and interpolation helpers, ported 1:1 from
 //! `katrain/core/constants.py` (v1.21.0) and `katrain/core/ai.py`.
 //!

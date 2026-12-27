@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/engine.py (query construction)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! KataGo Analysis Engine JSON query protocol builder.
 //!
 //! Faithful port of `.ref/katrain/katrain/core/engine.py:446-536` (`KataGoEngine.request_analysis`)

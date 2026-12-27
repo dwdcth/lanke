@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/engine.py (local process management)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Local KataGo subprocess transport (`katrain/core/engine.py` process half).
 //!
 //! * `EngineBackend::Local`: direct argv spawn — `[exe, "analysis", "-model", model,
@@ -285,6 +287,7 @@ fn spawn_stderr_reader(
         .name("kata-engine-stderr".into())
         .spawn(move || {
             let reader = BufReader::new(stderr);
+            let mut tuning_reported = false;
             for line in reader.lines() {
                 match line {
                     Ok(line) => {
@@ -300,6 +303,15 @@ fn spawn_stderr_reader(
                                 allow_recovery: true,
                             });
                             return;
+                        }
+                        // First-start GPU tuning (OpenCL/TensorRT) looks like a
+                        // hang to users; surface it once as a friendly status.
+                        if !tuning_reported && trimmed.to_ascii_lowercase().contains("tuning") {
+                            tuning_reported = true;
+                            let _ = events_tx.send(TransportEvent::StatusChanged {
+                                status: crate::events::EngineStatus::Starting,
+                                message: "GPU tuning in progress (first startup only), engine warming up...".to_string(),
+                            });
                         }
                         let _ = events_tx.send(TransportEvent::StderrLine(trimmed));
                     }

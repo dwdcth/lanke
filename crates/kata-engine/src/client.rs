@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/engine.py (KataGoEngine analysis driver)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Unified KataGo analysis-protocol driver over any [`EngineTransport`].
 //!
 //! Faithful port of the bookkeeping half of `.ref/katrain/katrain/core/engine.py`

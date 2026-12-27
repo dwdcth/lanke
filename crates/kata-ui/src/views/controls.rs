@@ -193,12 +193,13 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
 /// The right studio panel (fixed ~360px wide, scrollable).
 pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
-    ui.container(panel_card_style(&t).w(360.0)).children(|ui| {
+    ui.container(panel_card_style(&t).w_fill()).children(|ui| {
         ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
             player_card(ui, ctrl, StoneColor::Black);
             player_card(ui, ctrl, StoneColor::White);
             navigation_toolbar(ui, ctrl);
             overlay_pills(ui, ctrl);
+            candidates_card(ui, ctrl);
             let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
             crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
             let tree_vm = crate::view_model::MoveTreeViewModel::build(ctrl);
@@ -588,5 +589,115 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
                 ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
             }
         });
+    });
+}
+
+
+/// Candidate-moves table for the current node (move / winrate / score delta /
+/// visits / PV). Rendered via `ui.table` so it scrolls and aligns cleanly.
+fn candidates_card(ui: &mut Ui<'_>, ctrl: &AppController) {
+    let t = ui.theme();
+    let cands = ctrl.game.tree.candidate_moves(ctrl.game.current);
+    if cands.is_empty() {
+        return;
+    }
+    let next = ctrl.game.next_player();
+    let size = ctrl.game.tree.board_size;
+    let thresholds = &ctrl.config.trainer.eval_thresholds;
+    let rows_data: Vec<(String, String, String, String, String)> = cands
+        .iter()
+        .take(12)
+        .map(|c| {
+            let mv = c.info.move_gtp.clone();
+            let wr = format!("{:.1}%", c.info.winrate * 100.0);
+            let delta = format!("{:+.1}", -c.points_lost * next.sign());
+            let visits = kata_core::format_visits(c.info.visits);
+            let pv = c
+                .info
+                .pv
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = (size, thresholds);
+            (mv, wr, delta, visits, pv)
+        })
+        .collect();
+    ui.container(panel_card_style(&t)).children(|ui| {
+        ui.text("候选着法").text_sm().font_semibold();
+        let columns = [
+            cpui::TableColumn::new("选点").w(52.0),
+            cpui::TableColumn::new("胜率").w(58.0),
+            cpui::TableColumn::new("目差").w(56.0),
+            cpui::TableColumn::new("计算量").w(56.0),
+            cpui::TableColumn::new("PV"),
+        ];
+        ui.table(&columns, rows_data.len())
+            .row_height(22)
+            .show(|row, i| {
+                let (mv, wr, delta, visits, pv) = &rows_data[i];
+                row.text(mv.clone());
+                row.text(wr.clone());
+                row.text(delta.clone()).muted();
+                row.text(visits.clone()).muted();
+                row.text(pv.clone()).muted();
+            });
+    });
+}
+
+/// Bottom status bar: engine status (incl. warm-up / tuning notices), total
+/// visits of the current analysis, rolling v/s rate, rules and komi.
+pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
+    let t = ui.theme();
+    let status_text = match &ctrl.engine_status {
+        kata_engine::EngineStatus::Stopped => "引擎未启动".to_string(),
+        kata_engine::EngineStatus::Starting => "引擎启动中（首次可能需要 GPU 调优）".to_string(),
+        kata_engine::EngineStatus::Ready => "引擎就绪".to_string(),
+        kata_engine::EngineStatus::Connecting => "连接引擎中".to_string(),
+        kata_engine::EngineStatus::Reconnecting { attempt } => format!("重连中（第 {attempt} 次）"),
+        kata_engine::EngineStatus::Error(msg) => format!("引擎错误: {msg}"),
+    };
+    let visits = ctrl.game.tree.node(ctrl.game.current).analysis.root_visits();
+    let visits_text = if visits > 0 {
+        format!("总计算量 {}", kata_core::format_visits(visits))
+    } else {
+        String::new()
+    };
+    let rate_text = ctrl
+        .visits_per_second
+        .map(|r| format!("{:.0} v/s", r.max(0.0)))
+        .unwrap_or_default();
+    let rules = format!(
+        "{} · 贴目 {:.1}",
+        ctrl.game.tree.ruleset.as_canonical_str(),
+        ctrl.game.tree.komi
+    );
+    let queue_text = if ctrl.queries_remaining > 0 {
+        format!("队列 {}", ctrl.queries_remaining)
+    } else {
+        String::new()
+    };
+    ui.container(
+        Style::row()
+            .w_fill()
+            .px(10)
+            .py(4)
+            .gap(12)
+            .bg(t.muted)
+            .border(1, t.border),
+    )
+    .children(|ui| {
+        ui.text(status_text).text_sm();
+        if !queue_text.is_empty() {
+            ui.text(queue_text).text_sm().muted();
+        }
+        if !visits_text.is_empty() {
+            ui.text(visits_text).text_sm().muted();
+        }
+        if !rate_text.is_empty() {
+            ui.text(rate_text).text_sm().muted();
+        }
+        ui.text(rules).text_sm().muted();
     });
 }

@@ -83,6 +83,8 @@ pub struct KataApp {
     start_sgf: Option<PathBuf>,
     sound: SoundPlayer,
     last_tick: Option<Instant>,
+    /// Draggable studio-panel width (the board takes the rest).
+    sidebar_w: f32,
 }
 
 impl KataApp {
@@ -104,6 +106,7 @@ impl KataApp {
             start_sgf,
             sound: SoundPlayer::new(),
             last_tick: None,
+            sidebar_w: 360.0,
         }
     }
 
@@ -223,6 +226,11 @@ impl App for KataApp {
                 .attach_engine_sink(Arc::new(move |ev| sink_bus.send(AppMsg::Engine(ev))));
             self.bus = Some(bus);
         }
+        // Clear the wake edge BEFORE draining so events racing the drain
+        // still request their own frame (see UiBus).
+        if let Some(bus) = &self.bus {
+            bus.clear_wake();
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 AppMsg::Engine(ev) => self.controller.handle_engine_event(ev),
@@ -258,27 +266,39 @@ impl App for KataApp {
         // 5. Clocks + PV animation.
         self.tick(ui);
 
-        // 6. Layout: top bar, board + studio panel, modals on top.
+        // 6. Layout: top bar, board + studio panel (draggable split), status
+        // bar, modals on top. Views only QUEUE user intents during layout;
+        // they are dispatched centrally once the frame is complete so CPUI's
+        // within-frame re-layouts can never re-trigger game logic.
         let vm = BoardViewModel::build(&self.controller);
         self.board_vm = vm.clone();
         let background = ui.theme().background;
+        let mut sidebar_w = self.sidebar_w;
+        self.controller.begin_deferred_frame();
         ui.container(Style::column().w_fill().h_fill().bg(background))
             .children(|ui| {
                 controls::top_bar(ui, &mut self.controller, &mut self.ui);
-                ui.container(Style::row().w_fill().h_fill().p(10).gap(10).items_stretch())
-                    .children(|ui| {
-                        // The goban fills the remaining width next to the
-                        // fixed-width studio panel.
+                ui.resizable(&mut sidebar_w)
+                    .size_second()
+                    .min(300.0)
+                    .max(520.0)
+                    .min_rest(480.0)
+                    .first(|ui| {
                         crate::views::board::declare(
                             ui,
                             &mut self.controller,
-                            vm,
+                            vm.clone(),
                             &mut self.ui.board,
                         );
+                    })
+                    .second(|ui| {
                         controls::studio_panel(ui, &mut self.controller, &mut self.ui);
                     });
+                controls::status_bar(ui, &self.controller);
                 modals::declare_all(ui, &mut self.controller, &mut self.ui);
             });
+        self.sidebar_w = sidebar_w;
+        self.controller.end_deferred_frame();
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {

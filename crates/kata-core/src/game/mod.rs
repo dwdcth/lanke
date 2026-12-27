@@ -1,4 +1,8 @@
+//! Upstream-Source: katrain/core/game.py (Game state machine)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
+
 use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::analysis::format_score;
@@ -34,6 +38,10 @@ pub struct Game {
     pub tree: GameTree,
     pub current: NodeId,
     pub board: BoardState,
+    /// O(1) board snapshots for wheel navigation / graph clicks: populated
+    /// by `play` / `set_current_node`, invalidated wholesale whenever the
+    /// tree is mutated (AE clears, branch deletes, insert-mode tail copies).
+    pub board_cache: HashMap<NodeId, BoardState>,
     pub game_id: String,
     pub sgf_filename: Option<PathBuf>,
     pub insert_mode: bool,
@@ -62,12 +70,14 @@ impl Game {
             region_of_interest: None,
             external_game: false,
             main_time_used: 0.0,
+            board_cache: HashMap::new(),
             players: [
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
             ],
         };
         let _ = game.board.rebuild_from_path(&game.tree, root);
+        game.board_cache.insert(root, game.board.clone());
         game
     }
 
@@ -142,13 +152,22 @@ impl Game {
             region_of_interest: None,
             external_game,
             main_time_used: 0.0,
+            board_cache: HashMap::new(),
             players: [
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
             ],
         };
         game.board.rebuild_from_path(&game.tree, root)?;
+        game.board_cache.insert(root, game.board.clone());
         Ok(game)
+    }
+
+    /// Drop all cached board snapshots (call after structural tree mutations
+    /// such as branch deletion or insert-mode tail copies).
+    pub fn invalidate_board_cache(&mut self) {
+        self.board_cache.clear();
+        self.board_cache.insert(self.current, self.board.clone());
     }
 
     pub fn player_info(&self, color: Color) -> &PlayerInfo {
@@ -166,11 +185,13 @@ impl Game {
     pub fn play(&mut self, mv: Move, ignore_ko: bool) -> Result<NodeId, CoreError> {
         self.board.play_move(mv, &self.tree.ruleset, ignore_ko)?;
         let child = self.tree.play_child(self.current, mv);
+        self.board_cache.insert(child, self.board.clone());
         self.current = child;
         Ok(child)
     }
 
     /// Jump to a node, rebuilding the board. Blocked while inserting moves.
+    /// Repeated visits are served from the snapshot cache in O(1).
     pub fn set_current_node(&mut self, id: NodeId) -> Result<(), CoreError> {
         if self.insert_mode {
             return Err(CoreError::IllegalMove(tr(
@@ -178,14 +199,21 @@ impl Game {
                 "finish inserting before navigating",
             )));
         }
+        self.board_cache.insert(self.current, self.board.clone());
+        if let Some(cached) = self.board_cache.get(&id).cloned() {
+            self.current = id;
+            self.board = cached;
+            return Ok(());
+        }
         self.current = id;
-        self.board.rebuild_from_path(&self.tree, id)
+        let result = self.board.rebuild_from_path(&self.tree, id);
+        self.board_cache.insert(id, self.board.clone());
+        result
     }
 
     fn set_current_node_inner(&mut self, id: NodeId) {
         if id != self.current {
-            self.current = id;
-            let _ = self.board.rebuild_from_path(&self.tree, id);
+            let _ = self.set_current_node(id);
         }
     }
 

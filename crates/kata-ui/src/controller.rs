@@ -91,6 +91,13 @@ pub struct AppController {
     pub show_coords: bool,
     pub show_move_numbers: bool,
     pub clocks: [PlayerClock; 2],
+    /// Deferred-action queue (see `begin_deferred_frame`).
+    defer_actions: bool,
+    deferred_actions: Vec<UserAction>,
+    /// Rolling analysis throughput estimate (visits per second) for the
+    /// status bar, updated on every completed analysis.
+    pub visits_per_second: Option<f64>,
+    last_visits_snapshot: Option<(u64, std::time::Instant)>,
     sink: Option<kata_engine::EngineEventSink>,
     ai_request_counter: u64,
 }
@@ -129,6 +136,10 @@ impl AppController {
             show_coords: true,
             show_move_numbers,
             clocks,
+            defer_actions: false,
+            deferred_actions: Vec::new(),
+            visits_per_second: None,
+            last_visits_snapshot: None,
             sink: None,
             ai_request_counter: 0,
             config,
@@ -211,7 +222,30 @@ impl AppController {
     // User actions
     // ------------------------------------------------------------------
 
+    /// While a UI frame is being laid out, dispatches are queued instead of
+    /// executed (CPUI may re-run layout within a frame; running game logic in
+    /// the middle of it risks double side effects). `KataApp::ui` drains the
+    /// queue once the frame is complete.
+    pub fn begin_deferred_frame(&mut self) {
+        self.defer_actions = true;
+    }
+
+    /// Execute everything queued during the frame. Returns the action count.
+    pub fn end_deferred_frame(&mut self) -> usize {
+        self.defer_actions = false;
+        let queued = std::mem::take(&mut self.deferred_actions);
+        let n = queued.len();
+        for action in queued {
+            self.dispatch(action);
+        }
+        n
+    }
+
     pub fn dispatch(&mut self, action: UserAction) {
+        if self.defer_actions {
+            self.deferred_actions.push(action);
+            return;
+        }
         match action {
             UserAction::PlayIntersection(coord) => self.play_intersection(coord),
             UserAction::Pass => {

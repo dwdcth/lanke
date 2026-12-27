@@ -1,3 +1,5 @@
+//! Upstream-Source: katrain/core/game_node.py (KaTrainSGF.parse_sgf / pysgf)
+//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Iterative SGF FF[4] parser matching pysgf's `SGFPROP_PAT` semantics:
 //! escaped values (`\]`, `\\`), multi-value properties, nested variations,
 //! multiple roots (first tree wins), and KaTrain's `KT`/`C` interception.
