@@ -1,0 +1,214 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Lang {
+    #[default]
+    ZhCn,
+    En,
+}
+
+impl Lang {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "en_us" => Self::En,
+            _ => Self::ZhCn,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::En => "en",
+        }
+    }
+}
+
+/// Argument for [`tr_format`].
+#[derive(Debug, Clone)]
+pub enum FmtArg {
+    Num(f64),
+    Int(i64),
+    Text(String),
+}
+
+impl FmtArg {
+    fn render(&self, spec: &str) -> String {
+        match self {
+            FmtArg::Text(s) => s.clone(),
+            FmtArg::Int(i) => match spec {
+                "" => i.to_string(),
+                other => format_spec(*i as f64, other),
+            },
+            FmtArg::Num(f) => match spec {
+                "" => {
+                    if f.fract() == 0.0 && f.abs() < 1e15 {
+                        format!("{}", *f as i64)
+                    } else {
+                        format!("{f}")
+                    }
+                }
+                other => format_spec(*f, other),
+            },
+        }
+    }
+}
+
+fn format_spec(value: f64, spec: &str) -> String {
+    // supports the python-style specs used in KaTrain's .po files: .0f .1f .2f .0% .1% .2%
+    if let Some(percent) = spec.strip_suffix('%') {
+        let scaled = value * 100.0;
+        match percent {
+            ".0" => format!("{scaled:.0}%"),
+            ".1" => format!("{scaled:.1}%"),
+            ".2" => format!("{scaled:.2}%"),
+            _ => format!("{scaled}{spec}"),
+        }
+    } else {
+        match spec {
+            ".0" => format!("{value:.0}"),
+            ".1" => format!("{value:.1}"),
+            ".2" => format!("{value:.2}"),
+            ".3" => format!("{value:.3}"),
+            _ => format!("{value}{spec}"),
+        }
+    }
+}
+
+/// Translate `key` for `lang`. Falls back to English, then to the key itself.
+pub fn tr(lang: Lang, key: &str) -> String {
+    match lookup(key) {
+        Some((en, zh)) => match lang {
+            Lang::En => en.to_string(),
+            Lang::ZhCn => zh.to_string(),
+        },
+        None => key.to_string(),
+    }
+}
+
+/// Translate and substitute `{name}` / `{name:.1f}` / `{name:.2%}` placeholders.
+pub fn tr_format(lang: Lang, key: &str, args: &[(&str, FmtArg)]) -> String {
+    let template = tr(lang, key);
+    format_template(&template, args)
+}
+
+/// Substitute `{name[:spec]}` placeholders in a translated template.
+pub fn format_template(template: &str, args: &[(&str, FmtArg)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let token = &after[..end];
+        let (name, spec) = match token.split_once(':') {
+            Some((n, s)) => (n, s),
+            None => (token, ""),
+        };
+        if let Some((_, arg)) = args.iter().find(|(n, _)| *n == name) {
+            out.push_str(&arg.render(spec));
+        } else {
+            out.push('{');
+            out.push_str(token);
+            out.push('}');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+mod table;
+mod table_ui;
+
+use table::MESSAGES;
+use table_ui::MESSAGES_UI;
+
+fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
+    let find = |table: &'static [(&'static str, &'static str, &'static str)]| {
+        table
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, en, zh)| (*en, *zh))
+    };
+    find(MESSAGES).or_else(|| find(MESSAGES_UI))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tr_falls_back_english_then_key() {
+        assert_eq!(tr(Lang::En, "short color B"), "B");
+        assert_eq!(tr(Lang::ZhCn, "short color B"), "黑");
+        assert_eq!(tr(Lang::En, "nonexistent key"), "nonexistent key");
+        assert_eq!(tr(Lang::ZhCn, "nonexistent key"), "nonexistent key");
+    }
+
+    #[test]
+    fn tr_ai_names_bilingual() {
+        assert_eq!(tr(Lang::ZhCn, "ai:p:rank"), "参考段位");
+        assert_eq!(tr(Lang::En, "ai:p:rank"), "Calibrated Rank");
+        assert_eq!(tr(Lang::ZhCn, "ai:default"), "KataGo");
+    }
+
+    #[test]
+    fn template_formatting_specs() {
+        let args: Vec<(&str, FmtArg)> = vec![
+            ("visits", FmtArg::Num(1200.0)),
+            ("points_lost", FmtArg::Num(3.26)),
+            ("probability", FmtArg::Num(0.4567)),
+            ("move", FmtArg::Text("Q16".into())),
+            ("num", FmtArg::Int(3)),
+        ];
+        assert_eq!(
+            format_template("extra analysis {visits}", &args),
+            "extra analysis 1200"
+        );
+        assert_eq!(
+            format_template("point loss {points_lost:.1f}", &args),
+            "point loss 3.3"
+        );
+        assert_eq!(
+            format_template("rank {probability:.2%}", &args),
+            "rank 45.67%"
+        );
+        assert_eq!(
+            format_template("best {probability:.1%}", &args),
+            "best 45.7%"
+        );
+        assert_eq!(format_template("move {move}", &args), "move Q16");
+        assert_eq!(format_template("{num} seconds", &args), "3 seconds");
+        // unknown placeholder kept verbatim
+        assert_eq!(format_template("keep {unknown}", &args), "keep {unknown}");
+    }
+
+    #[test]
+    fn tr_format_combines() {
+        let out = tr_format(
+            Lang::ZhCn,
+            "ending insert mode",
+            &[("num_copied", FmtArg::Int(4))],
+        );
+        assert_eq!(out, "嵌入完毕， 复制4手棋");
+        let out = tr_format(
+            Lang::En,
+            "ending insert mode",
+            &[("num_copied", FmtArg::Int(4))],
+        );
+        assert_eq!(out, "Inserting exchange(s) done, copied 4 following moves.");
+    }
+
+    #[test]
+    fn messages_tables_have_no_duplicate_keys() {
+        let mut all: Vec<&str> = MESSAGES.iter().map(|(k, _, _)| *k).collect();
+        all.extend(MESSAGES_UI.iter().map(|(k, _, _)| *k));
+        let mut sorted = all.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(all.len(), sorted.len(), "duplicate i18n keys present");
+    }
+}

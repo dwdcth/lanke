@@ -69,11 +69,21 @@ pub struct EngineConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-const fn default_max_visits() -> u32 { 500 }
-const fn default_fast_visits() -> u32 { 25 }
-const fn default_max_time() -> f64 { 8.0 }
-const fn default_wide_root_noise() -> f64 { 0.04 }
-const fn default_true() -> bool { true }
+const fn default_max_visits() -> u32 {
+    500
+}
+const fn default_fast_visits() -> u32 {
+    25
+}
+const fn default_max_time() -> f64 {
+    8.0
+}
+const fn default_wide_root_noise() -> f64 {
+    0.04
+}
+const fn default_true() -> bool {
+    true
+}
 
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -139,12 +149,24 @@ pub struct GeneralConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-fn default_sgf_load() -> String { "~/Downloads".into() }
-fn default_sgf_save() -> String { "./sgfout".into() }
-const fn default_anim_pv_time() -> f64 { 0.5 }
-const fn default_anim_pv_moves() -> usize { 100 }
-fn default_lang() -> String { "zh-CN".into() }
-fn default_version() -> String { "1.20.0".into() }
+fn default_sgf_load() -> String {
+    "~/Downloads".into()
+}
+fn default_sgf_save() -> String {
+    "./sgfout".into()
+}
+const fn default_anim_pv_time() -> f64 {
+    0.5
+}
+const fn default_anim_pv_moves() -> usize {
+    100
+}
+fn default_lang() -> String {
+    "zh-CN".into()
+}
+fn default_version() -> String {
+    "1.20.0".into()
+}
 
 impl Default for GeneralConfig {
     fn default() -> Self {
@@ -185,8 +207,12 @@ pub struct TimerConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-const fn default_byo_length() -> u32 { 30 }
-const fn default_byo_periods() -> u32 { 5 }
+const fn default_byo_length() -> u32 {
+    30
+}
+const fn default_byo_periods() -> u32 {
+    5
+}
 
 impl Default for TimerConfig {
     fn default() -> Self {
@@ -221,11 +247,21 @@ pub struct GameConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-fn default_size_str() -> String { "19".into() }
-const fn default_komi() -> f64 { 6.5 }
-fn default_rules() -> String { "japanese".into() }
-const fn default_setup_move() -> usize { 100 }
-const fn default_setup_adv() -> f64 { 20.0 }
+fn default_size_str() -> String {
+    "19".into()
+}
+const fn default_komi() -> f64 {
+    6.5
+}
+fn default_rules() -> String {
+    "japanese".into()
+}
+const fn default_setup_move() -> usize {
+    100
+}
+const fn default_setup_adv() -> f64 {
+    20.0
+}
 
 impl Default for GameConfig {
     fn default() -> Self {
@@ -288,14 +324,30 @@ pub struct TrainerConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-fn default_theme() -> String { "theme:normal".into() }
-fn default_undo_prompts() -> Vec<f64> { vec![1.0, 1.0, 1.0, 0.5, 0.0, 0.0] }
-fn default_eval_thresholds() -> Vec<f64> { vec![12.0, 6.0, 3.0, 1.5, 0.5, 0.0] }
-fn default_save_feedback() -> Vec<bool> { vec![true, true, true, true, false, false] }
-fn default_show_dots() -> Vec<bool> { vec![true, true, true, true, true, true] }
-const fn default_low_visits() -> u32 { 25 }
-const fn default_eval_show_last() -> usize { 3 }
-const fn default_top_secondary() -> TopMoveDisplay { TopMoveDisplay::Visits }
+fn default_theme() -> String {
+    "theme:normal".into()
+}
+fn default_undo_prompts() -> Vec<f64> {
+    vec![1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+}
+fn default_eval_thresholds() -> Vec<f64> {
+    vec![12.0, 6.0, 3.0, 1.5, 0.5, 0.0]
+}
+fn default_save_feedback() -> Vec<bool> {
+    vec![true, true, true, true, false, false]
+}
+fn default_show_dots() -> Vec<bool> {
+    vec![true, true, true, true, true, true]
+}
+const fn default_low_visits() -> u32 {
+    25
+}
+const fn default_eval_show_last() -> usize {
+    3
+}
+const fn default_top_secondary() -> TopMoveDisplay {
+    TopMoveDisplay::Visits
+}
 
 impl Default for TrainerConfig {
     fn default() -> Self {
@@ -362,7 +414,9 @@ pub struct UiStateConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-const fn default_accent_seed() -> u32 { 0x0D9488 }
+const fn default_accent_seed() -> u32 {
+    0x0D9488
+}
 fn default_play_overlays() -> ModeOverlays {
     ModeOverlays {
         show_children: true,
@@ -418,8 +472,29 @@ pub struct Config {
 }
 
 impl Config {
-    /// Migrate legacy upstream KaTrain config fields (e.g. `ui_state.play.analysis_controls`).
-    pub fn migrate(&mut self) {}
+    /// Migrate legacy upstream KaTrain config fields:
+    /// - `ui_state.play.analysis_controls` / `ui_state.analyze.analysis_controls`
+    ///   (kept in `extra` by serde) populate `play_overlays`/`analyze_overlays`;
+    /// - default settings are filled in for all AI strategies.
+    pub fn migrate(&mut self) {
+        migrate_mode_overlays(
+            &mut self.ui_state.extra,
+            "play",
+            &mut self.ui_state.play_overlays,
+        );
+        migrate_mode_overlays(
+            &mut self.ui_state.extra,
+            "analyze",
+            &mut self.ui_state.analyze_overlays,
+        );
+        for (key, defaults) in ai_strategy_defaults() {
+            self.ai
+                .strategies
+                .entry(key)
+                .or_insert_with(|| defaults.clone());
+        }
+    }
+
     pub fn default_config_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -439,5 +514,236 @@ impl Config {
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json)?;
         Ok(())
+    }
+}
+
+fn migrate_mode_overlays(
+    extra: &mut BTreeMap<String, serde_json::Value>,
+    mode_key: &str,
+    overlays: &mut ModeOverlays,
+) {
+    let Some(serde_json::Value::Object(mode)) = extra.get_mut(mode_key) else {
+        return;
+    };
+    let Some(serde_json::Value::Object(controls)) = mode.get_mut("analysis_controls") else {
+        return;
+    };
+    let get_bool = |key: &str| controls.get(key).and_then(|v| v.as_bool());
+    if let Some(v) = get_bool("show_children") {
+        overlays.show_children = v;
+    }
+    if let Some(v) = get_bool("eval") {
+        overlays.eval = v;
+    }
+    if let Some(v) = get_bool("hints") {
+        overlays.hints = v;
+    }
+    if let Some(v) = get_bool("policy") {
+        overlays.policy = v;
+    }
+    if let Some(v) = get_bool("ownership") {
+        overlays.ownership = v;
+    }
+}
+
+/// Default AI strategy settings, mirroring the `ai` section of upstream
+/// KaTrain's `config.json` (plus an empty entry for `ai:settle`).
+fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("ai:default", serde_json::json!({})),
+        ("ai:antimirror", serde_json::json!({})),
+        (
+            "ai:handicap",
+            serde_json::json!({"automatic": true, "pda": 0}),
+        ),
+        ("ai:jigo", serde_json::json!({"target_score": 0.5})),
+        ("ai:scoreloss", serde_json::json!({"strength": 0.2})),
+        ("ai:policy", serde_json::json!({"opening_moves": 22.0})),
+        (
+            "ai:simple",
+            serde_json::json!({
+                "max_points_lost": 1.75,
+                "settled_weight": 1.0,
+                "opponent_fac": 0.5,
+                "min_visits": 3,
+                "attach_penalty": 1,
+                "tenuki_penalty": 0.5
+            }),
+        ),
+        ("ai:settle", serde_json::json!({})),
+        (
+            "ai:p:weighted",
+            serde_json::json!({"weaken_fac": 1.25, "pick_override": 1.0, "lower_bound": 0.001}),
+        ),
+        (
+            "ai:p:pick",
+            serde_json::json!({"pick_override": 0.95, "pick_n": 5, "pick_frac": 0.35}),
+        ),
+        (
+            "ai:p:local",
+            serde_json::json!({"pick_override": 0.95, "stddev": 1.5, "pick_n": 15, "pick_frac": 0.0, "endgame": 0.5}),
+        ),
+        (
+            "ai:p:tenuki",
+            serde_json::json!({"pick_override": 0.85, "stddev": 7.5, "pick_n": 5, "pick_frac": 0.4, "endgame": 0.45}),
+        ),
+        (
+            "ai:p:influence",
+            serde_json::json!({"pick_override": 0.95, "pick_n": 5, "pick_frac": 0.3, "threshold": 3.5, "line_weight": 10, "endgame": 0.4}),
+        ),
+        (
+            "ai:p:territory",
+            serde_json::json!({"pick_override": 0.95, "pick_n": 5, "pick_frac": 0.3, "threshold": 3.5, "line_weight": 2, "endgame": 0.4}),
+        ),
+        ("ai:p:rank", serde_json::json!({"kyu_rank": 4.0})),
+        (
+            "ai:human",
+            serde_json::json!({"human_kyu_rank": 8, "modern_style": false}),
+        ),
+        ("ai:pro", serde_json::json!({"pro_year": 1914})),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kata-core-config-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const UPSTREAM_CONFIG: &str = r#"{
+        "engine": {
+            "backend": "",
+            "katago": "",
+            "altcommand": "",
+            "remote_url": "",
+            "model": "katrain/models/b10c384h6nbttflrs.bin.gz",
+            "humanlike_model": "",
+            "config": "katrain/KataGo/analysis_config.cfg",
+            "max_visits": 500,
+            "fast_visits": 25,
+            "max_time": 8.0,
+            "wide_root_noise": 0.04,
+            "_enable_ownership": true
+        },
+        "contribute": {"katago": "", "maxgames": 6, "username": "someone"},
+        "general": {"sgf_load": "~/Downloads", "sgf_save": "./sgfout", "lang": "en"},
+        "timer": {"byo_length": 30, "byo_periods": 5},
+        "game": {"size": "19", "komi": 6.5, "handicap": 0, "rules": "japanese"},
+        "trainer": {"eval_thresholds": [12, 6, 3, 1.5, 0.5, 0]},
+        "ai": {"ai:default": {}, "ai:p:rank": {"kyu_rank": 7.5}},
+        "ui_state": {
+            "restoresize": true,
+            "size": [],
+            "play": {
+                "analysis_controls": {"show_children": true, "eval": false, "hints": false, "policy": false, "ownership": false},
+                "panels": {"graph_panel": ["open", {"score": true}]}
+            },
+            "analyze": {
+                "analysis_controls": {"show_children": true, "eval": true, "hints": true, "policy": false, "ownership": true},
+                "panels": {}
+            }
+        }
+    }"#;
+
+    #[test]
+    fn migrate_upstream_config() {
+        let mut config: Config = serde_json::from_str(UPSTREAM_CONFIG).unwrap();
+        // unknown top-level sections survive
+        assert!(config.extra.contains_key("contribute"));
+        assert_eq!(config.engine.max_visits, 500);
+        assert_eq!(config.general.parsed_lang(), Lang::En);
+        assert_eq!(config.game.board_size(), BoardSize::square(19));
+        // before migrate: upstream ui_state overlays live in extra
+        assert!(config.ui_state.extra.contains_key("play"));
+        config.migrate();
+        // analysis_controls migrated into typed overlays
+        assert!(!config.ui_state.play_overlays.eval);
+        assert!(!config.ui_state.play_overlays.hints);
+        assert!(config.ui_state.analyze_overlays.eval);
+        assert!(config.ui_state.analyze_overlays.ownership);
+        assert!(!config.ui_state.analyze_overlays.policy);
+        // panels stay in extra (lossless)
+        assert!(config.ui_state.extra.contains_key("play"));
+        // all 17 ai strategies present
+        for key in [
+            "ai:default",
+            "ai:handicap",
+            "ai:simple",
+            "ai:settle",
+            "ai:jigo",
+            "ai:antimirror",
+            "ai:scoreloss",
+            "ai:policy",
+            "ai:p:weighted",
+            "ai:p:pick",
+            "ai:p:local",
+            "ai:p:tenuki",
+            "ai:p:influence",
+            "ai:p:territory",
+            "ai:p:rank",
+            "ai:human",
+            "ai:pro",
+        ] {
+            assert!(
+                config.ai.strategies.contains_key(key),
+                "missing default for {key}"
+            );
+        }
+        // user setting kept, missing ones filled with upstream defaults
+        assert_eq!(config.ai.settings_for("ai:p:rank")["kyu_rank"], 7.5);
+        assert_eq!(config.ai.settings_for("ai:handicap")["automatic"], true);
+        assert_eq!(config.ai.settings_for("ai:p:local")["stddev"], 1.5);
+        assert_eq!(config.ai.settings_for("ai:human")["human_kyu_rank"], 8);
+    }
+
+    #[test]
+    fn migrate_is_idempotent_and_default_config_parses() {
+        let mut config = Config::default();
+        config.migrate();
+        let snapshot = serde_json::to_string(&config).unwrap();
+        config.migrate();
+        assert_eq!(snapshot, serde_json::to_string(&config).unwrap());
+        assert_eq!(config.ai.strategies.len(), 17);
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_in_temp_dir() {
+        let dir = unique_temp_dir("roundtrip");
+        let path = dir.join("config.json");
+        let mut config: Config = serde_json::from_str(UPSTREAM_CONFIG).unwrap();
+        config.migrate();
+        config.save_to(&path).unwrap();
+        let mut reloaded = Config::load_from(&path).unwrap();
+        assert_eq!(reloaded.engine.model, config.engine.model);
+        assert_eq!(
+            reloaded.ui_state.analyze_overlays,
+            config.ui_state.analyze_overlays
+        );
+        reloaded.migrate();
+        assert_eq!(reloaded.ai.strategies.len(), config.ai.strategies.len());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backend_resolution() {
+        let mut cfg = EngineConfig::default();
+        assert_eq!(cfg.resolve_backend(), EngineBackend::Local);
+        cfg.remote_url = "ws://example.com".into();
+        assert_eq!(cfg.resolve_backend(), EngineBackend::Remote);
+        cfg.backend = "custom".into();
+        assert_eq!(cfg.resolve_backend(), EngineBackend::Custom);
+    }
+
+    #[test]
+    fn top_move_display_serde() {
+        let v: TopMoveDisplay = serde_json::from_str("\"top_move_delta_score\"").unwrap();
+        assert_eq!(v, TopMoveDisplay::DeltaScore);
+        let s = serde_json::to_string(&TopMoveDisplay::Visits).unwrap();
+        assert_eq!(s, "\"top_move_visits\"");
     }
 }
