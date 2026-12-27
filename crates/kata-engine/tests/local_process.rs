@@ -13,6 +13,7 @@ use kata_engine::protocol::QueryOptions;
 use kata_engine::traits::AnalysisEngine;
 use kata_engine::{AnalysisClient, LocalProcessTransport, create_engine};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -131,10 +132,14 @@ fn dropping_the_client_kills_the_child_and_restarts_cleanly() {
             .request_analysis(&tree, node, QueryOptions::standard(), None)
             .expect("request");
         // Wait until the child has answered so it is genuinely running.
-        match rx.recv_timeout(WAIT).expect("event") {
-            EngineEvent::AnalysisResult { .. } => {}
-            EngineEvent::StatusChanged { .. } | EngineEvent::QueriesRemaining(_) => {}
-            other => panic!("unexpected event: {other:?}"),
+        loop {
+            match rx.recv_timeout(WAIT).expect("event") {
+                EngineEvent::AnalysisResult { .. } => break,
+                EngineEvent::StatusChanged { .. }
+                | EngineEvent::QueriesRemaining(_)
+                | EngineEvent::StderrLine(_) => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
         }
         drop(engine); // Drop must stop the transport (kill + reap) — no zombie.
     }
