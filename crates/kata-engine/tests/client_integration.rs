@@ -566,7 +566,7 @@ fn warning_is_surfaced_and_query_stays_registered() {
     // remote_engine.py semantics: warning logged, then results still processed.
     h.fake.push_json(&format!(
         r#"{{"id":"QUERY:1","warning":"too many visits requested",{}"#,
-        r#""isDuringSearch":false,"rootInfo":{"visits":3},"moveInfos":[]}}"#
+        r#""isDuringSearch":false,"rootInfo":{"visits":3},"moveInfos":[]}"#
     ));
     match next_event(&h) {
         EngineEvent::StderrLine(line) => assert!(line.contains("too many visits")),
