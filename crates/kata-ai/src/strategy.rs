@@ -53,6 +53,16 @@ pub enum AiMovePlan {
     },
 }
 
+impl AiMovePlan {
+    /// Additive convenience accessor: the decision when the plan is ready.
+    pub fn ready(&self) -> Option<&AiMoveDecision> {
+        match self {
+            AiMovePlan::Ready(decision) => Some(decision),
+            AiMovePlan::NeedQuery { .. } => None,
+        }
+    }
+}
+
 pub struct StrategyContext<'a> {
     pub game: &'a Game,
     pub node_id: NodeId,
@@ -63,7 +73,8 @@ pub struct StrategyContext<'a> {
 pub trait AiStrategy: Send + Sync {
     fn metadata(&self) -> StrategyMetadata;
     fn estimate_rank(&self, settings: &serde_json::Value) -> Option<f64>;
-    fn plan(&self, ctx: &StrategyContext<'_>, rng: &mut dyn RngCore) -> Result<AiMovePlan, AiError>;
+    fn plan(&self, ctx: &StrategyContext<'_>, rng: &mut dyn RngCore)
+    -> Result<AiMovePlan, AiError>;
     fn select_from_analysis(
         &self,
         ctx: &StrategyContext<'_>,

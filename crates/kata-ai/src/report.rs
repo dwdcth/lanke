@@ -1,4 +1,11 @@
-use kata_core::Game;
+//! Game report analytics, ported from `katrain/core/ai.py:111-173`
+//! (`game_report`) and adapted to the frozen `GameReport` structure.
+
+use kata_core::GameTree;
+use kata_core::analysis::CandidateMove;
+use kata_core::{ADDITIONAL_MOVE_ORDER, Color, Game, NodeId, evaluation_class};
+
+use crate::rank::{AI_SCORELOSS_ELO, elo_to_rank, interp1d};
 
 #[derive(Debug, Clone, Default)]
 pub struct PlayerReportStats {
@@ -20,21 +27,372 @@ pub struct GameReport {
     pub depth_filter: Option<(usize, usize)>,
 }
 
+/// Main-branch node list starting at the current node (upstream:
+/// `cn.nodes_from_root` + `while cn.children: cn = cn.children[0]`).
+fn mainline_nodes(tree: &GameTree, from: NodeId) -> Vec<NodeId> {
+    let mut nodes = tree.nodes_from_root(from);
+    let mut cur = from;
+    while let Some(&first_child) = tree.node(cur).children.first() {
+        nodes.push(first_child);
+        cur = first_child;
+    }
+    nodes
+}
+
+#[derive(Default)]
+struct PlayerAccumulator {
+    point_losses: Vec<f64>,
+    weights: Vec<(f64, f64)>, // (complexity weight, adjusted weight)
+    buckets: Vec<usize>,
+    top_move_matches: usize,
+    cand_losses: Vec<f64>,
+    cand_priors: Vec<f64>,
+}
+
+impl PlayerAccumulator {
+    fn finalize(self, thresholds_len: usize) -> PlayerReportStats {
+        let n = self.point_losses.len();
+        if n == 0 {
+            return PlayerReportStats {
+                num_moves: 0,
+                accuracy: None,
+                mean_point_loss: 0.0,
+                aim_weighted_loss: 0.0,
+                max_point_loss: 0.0,
+                estimated_rank: None,
+                mistake_buckets: vec![0; thresholds_len],
+                top_move_matches: 0,
+            };
+        }
+        let sum_adj: f64 = self.weights.iter().map(|(_, aw)| aw).sum();
+        let wt_loss = if sum_adj > 0.0 {
+            self.point_losses
+                .iter()
+                .zip(self.weights.iter().map(|(_, aw)| *aw))
+                .map(|(s, aw)| s * aw)
+                .sum::<f64>()
+                / sum_adj
+        } else {
+            0.0
+        };
+        let mean = self.point_losses.iter().sum::<f64>() / n as f64;
+        PlayerReportStats {
+            num_moves: n,
+            accuracy: Some(100.0 * 0.75f64.powf(wt_loss)),
+            mean_point_loss: mean,
+            aim_weighted_loss: wt_loss,
+            max_point_loss: self.point_losses.iter().copied().fold(0.0, f64::max),
+            estimated_rank: estimate_player_rank(mean, &self.cand_losses, &self.cand_priors),
+            mistake_buckets: self.buckets,
+            top_move_matches: self.top_move_matches,
+        }
+    }
+}
+
+/// Prior-weighted expected mean point loss of a scoreloss bot with strength `c`
+/// over the recorded candidate distributions.
+fn expected_loss(strength: f64, losses: &[f64], priors: &[f64]) -> f64 {
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    for (&raw_pl, &prior) in losses.iter().zip(priors.iter()) {
+        let pl = raw_pl.max(0.0);
+        let w = prior * f64::exp(-strength * pl);
+        numerator += pl * w;
+        denominator += w;
+    }
+    if denominator > 0.0 {
+        numerator / denominator
+    } else {
+        0.0
+    }
+}
+
+/// kata_rs extension filling the frozen `estimated_rank` field: invert the
+/// calibrated `AI_SCORELOSS_ELO` curve by finding the scoreloss strength whose
+/// expected prior-weighted loss matches the player's mean point loss, then map
+/// the Elo through `CALIBRATED_RANK_ELO` (1 - kyu). Upstream leaves per-player
+/// rank estimation out of `game_report` entirely.
+fn estimate_player_rank(mean_point_loss: f64, losses: &[f64], priors: &[f64]) -> Option<f64> {
+    if losses.is_empty() || priors.is_empty() {
+        return None;
+    }
+    let target = mean_point_loss;
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    let e_lo = expected_loss(lo, losses, priors);
+    let e_hi = expected_loss(hi, losses, priors);
+    let strength = if target >= e_lo {
+        lo
+    } else if target <= e_hi {
+        hi
+    } else {
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if expected_loss(mid, losses, priors) > target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let elo = interp1d(AI_SCORELOSS_ELO, strength);
+    Some(elo_to_rank(elo))
+}
+
+/// Port of upstream `game_report(game, thresholds, depth_filter)`.
+///
+/// `depth_filter` holds absolute move-depth bounds `[lo, hi)`; upstream callers
+/// convert their board-area fractions (`ceil(frac * x * y)`) before calling.
 pub fn generate_game_report(
-    _game: &Game,
+    game: &Game,
     thresholds: &[f64],
     depth_filter: Option<(usize, usize)>,
 ) -> GameReport {
+    let tree = &game.tree;
+    let (lo, hi) = depth_filter.unwrap_or((0, usize::MAX));
+    let mut acc = [PlayerAccumulator::default(), PlayerAccumulator::default()];
+    acc[Color::Black.index()].buckets = vec![0; thresholds.len()];
+    acc[Color::White.index()].buckets = vec![0; thresholds.len()];
+
+    for nid in mainline_nodes(tree, game.current) {
+        let node = tree.node(nid);
+        let (Some(mv), false) = (node.primary_move(), node.is_root()) else {
+            continue;
+        };
+        if !(lo <= node.depth && node.depth < hi) {
+            continue;
+        }
+        let Some(raw_points_lost) = tree.points_lost(nid) else {
+            continue; // upstream: nodes without points_lost are skipped entirely
+        };
+        let points_lost = f64::max(0.0, raw_points_lost);
+        let player = mv.player;
+        let bucket = thresholds
+            .len()
+            .saturating_sub(1)
+            .saturating_sub(evaluation_class(points_lost, thresholds));
+        let player_acc = &mut acc[player.index()];
+        player_acc.point_losses.push(points_lost);
+        if bucket < player_acc.buckets.len() {
+            player_acc.buckets[bucket] += 1;
+        }
+
+        let Some(parent_id) = node.parent else {
+            continue;
+        };
+        let parent_node = tree.node(parent_id);
+        let cands = parent_node
+            .analysis
+            .candidate_moves(tree.next_player(parent_id), tree.board_size);
+        let filtered_cands: Vec<&CandidateMove> = cands
+            .iter()
+            .filter(|c| c.info.order < ADDITIONAL_MOVE_ORDER && c.info.prior > 0.0)
+            .collect();
+        let sum_prior: f64 = filtered_cands.iter().map(|c| c.info.prior).sum();
+        let weighted_loss: f64 = filtered_cands
+            .iter()
+            .map(|c| f64::max(c.points_lost, 0.0) * c.info.prior)
+            .sum();
+        // complexity capped at 1; adj_weight between 0.05 - 1
+        let weight = (weighted_loss / if sum_prior > 0.0 { sum_prior } else { 1e-6 }).min(1.0);
+        let adj_weight = f64::max(weight, points_lost / 4.0).clamp(0.05, 1.0);
+        player_acc.weights.push((weight, adj_weight));
+        for cand in &filtered_cands {
+            player_acc.cand_losses.push(cand.points_lost);
+            player_acc.cand_priors.push(cand.info.prior);
+        }
+        if parent_node.analysis.is_complete()
+            && let Some(top) = cands.first()
+            && top.info.move_gtp == mv.to_gtp()
+        {
+            player_acc.top_move_matches += 1;
+        }
+    }
+
+    let black = acc[Color::Black.index()].finalize(thresholds.len());
+    let white = acc[Color::White.index()].finalize(thresholds.len());
     GameReport {
-        black: PlayerReportStats {
-            mistake_buckets: vec![0; thresholds.len()],
-            ..PlayerReportStats::default()
-        },
-        white: PlayerReportStats {
-            mistake_buckets: vec![0; thresholds.len()],
-            ..PlayerReportStats::default()
-        },
+        black,
+        white,
         thresholds: thresholds.to_vec(),
         depth_filter,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strategies::testkit;
+
+    const THRESHOLDS: &[f64] = &[12.0, 6.0, 3.0, 1.5, 0.5, 0.0];
+
+    #[test]
+    fn empty_game_reports_zeroes() {
+        let game = testkit::game(9);
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.num_moves, 0);
+        assert_eq!(report.white.num_moves, 0);
+        assert_eq!(report.black.mistake_buckets, vec![0; 6]);
+        assert!(report.black.accuracy.is_none());
+        assert!(report.black.estimated_rank.is_none());
+        assert_eq!(report.thresholds, THRESHOLDS.to_vec());
+        assert!(report.depth_filter.is_none());
+    }
+
+    /// Two-move game: B plays E5 (loses 1.0), W plays C3 (loses 0.5).
+    fn two_move_game() -> Game {
+        let mut game = testkit::game(9);
+        let root = game.tree.root;
+        let n1 = testkit::play(&mut game, 4, 4); // B E5
+        let n2 = testkit::play(&mut game, 2, 2); // W C3
+        testkit::set_analysis(
+            &mut game,
+            root,
+            testkit::root_info(0.0, 0.5, 100),
+            vec![
+                testkit::move_info("E5", 0, 0.0, 0.5, 60, 0.6, None),
+                testkit::move_info("D4", 1, -2.0, 0.45, 30, 0.3, None),
+            ],
+        );
+        testkit::set_analysis(
+            &mut game,
+            n1,
+            testkit::root_info(-1.0, 0.45, 100),
+            vec![
+                testkit::move_info("C3", 0, -1.0, 0.45, 50, 0.5, None),
+                testkit::move_info("Q16", 1, 0.5, 0.4, 30, 0.5, None),
+            ],
+        );
+        testkit::set_analysis(
+            &mut game,
+            n2,
+            testkit::root_info(-0.5, 0.47, 100),
+            vec![testkit::move_info("A1", 0, -0.5, 0.47, 50, 0.9, None)],
+        );
+        game.set_current_node(root).expect("jump to root");
+        game
+    }
+
+    #[test]
+    fn report_counts_moves_and_losses_per_player() {
+        let game = two_move_game();
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.white.num_moves, 1);
+        assert!((report.black.mean_point_loss - 1.0).abs() < 1e-9);
+        assert!((report.white.mean_point_loss - 0.5).abs() < 1e-9);
+        assert!((report.black.max_point_loss - 1.0).abs() < 1e-9);
+        // top move matches: both played the engine's #1 candidate
+        assert_eq!(report.black.top_move_matches, 1);
+        assert_eq!(report.white.top_move_matches, 1);
+    }
+
+    #[test]
+    fn report_accuracy_and_aim_weighted_loss() {
+        let game = two_move_game();
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // black: weight = (0*0.6 + 2.0*0.3)/0.9 = 2/3; adj = max(2/3, 0.25) = 2/3
+        // wt_loss = (1.0 * 2/3) / (2/3) = 1.0 -> accuracy 75
+        assert!((report.black.aim_weighted_loss - 1.0).abs() < 1e-9);
+        assert!((report.black.accuracy.unwrap() - 75.0).abs() < 1e-9);
+        // white: weight = (0*0.5 + 1.5*0.5)/1.0 = 0.75; adj = max(0.75, 0.125) = 0.75
+        // wt_loss = 0.5 -> accuracy 100*0.75^0.5
+        assert!((report.white.aim_weighted_loss - 0.5).abs() < 1e-9);
+        assert!((report.white.accuracy.unwrap() - 100.0 * 0.75f64.powf(0.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn report_mistake_buckets() {
+        let game = two_move_game();
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // black loses 1.0: class 4 (1.5 > 1.0 >= 0.5) -> bucket 6-1-4 = 1
+        assert_eq!(report.black.mistake_buckets, vec![0, 1, 0, 0, 0, 0]);
+        // white loses 0.5: class 4 as well
+        assert_eq!(report.white.mistake_buckets, vec![0, 1, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn report_estimated_rank_is_calibrated() {
+        let game = two_move_game();
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // black mean 1.0 exceeds E(c=0) = 2/3 -> strength clamps to 0 -> elo 539
+        // kyu between 10 and 9 anchors -> rank about -8.28 (9.3k)
+        let black_rank = report.black.estimated_rank.unwrap();
+        assert!(
+            black_rank < -8.0 && black_rank > -8.6,
+            "black rank {black_rank}"
+        );
+        // white mean 0.5 inverts to roughly strength 0.46 -> elo ~1327 -> ~3.3 dan
+        let white_rank = report.white.estimated_rank.unwrap();
+        assert!(
+            white_rank > 3.0 && white_rank < 3.6,
+            "white rank {white_rank}"
+        );
+    }
+
+    #[test]
+    fn depth_filter_restricts_moves() {
+        let game = two_move_game();
+        let report = generate_game_report(&game, THRESHOLDS, Some((2, 3)));
+        assert_eq!(report.black.num_moves, 0);
+        assert_eq!(report.white.num_moves, 1);
+        assert_eq!(report.depth_filter, Some((2, 3)));
+        let report = generate_game_report(&game, THRESHOLDS, Some((0, 2)));
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.white.num_moves, 0);
+    }
+
+    #[test]
+    fn incomplete_parent_analysis_skips_top_move_match() {
+        let mut game = two_move_game();
+        let n1 = NodeId(1);
+        // mark white's parent (node 1) analysis as not-completed
+        game.tree.node_mut(n1).analysis.completed = false;
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.top_move_matches, 1);
+        assert_eq!(report.white.top_move_matches, 0);
+    }
+
+    #[test]
+    fn nodes_without_analysis_are_skipped() {
+        let mut game = testkit::game(9);
+        let n1 = testkit::play(&mut game, 4, 4);
+        let root = game.tree.root;
+        // root has analysis, node 1 does not -> no stats at all
+        testkit::set_analysis(
+            &mut game,
+            root,
+            testkit::root_info(0.0, 0.5, 100),
+            vec![testkit::move_info("E5", 0, 0.0, 0.5, 60, 0.6, None)],
+        );
+        game.set_current_node(n1).expect("jump");
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.num_moves, 0);
+    }
+
+    #[test]
+    fn mainline_extends_beyond_current_node() {
+        let mut game = testkit::game(9);
+        let root = game.tree.root;
+        let n1 = testkit::play(&mut game, 4, 4);
+        testkit::play(&mut game, 2, 2);
+        testkit::set_analysis(
+            &mut game,
+            root,
+            testkit::root_info(0.0, 0.5, 100),
+            vec![testkit::move_info("E5", 0, 0.0, 0.5, 60, 0.6, None)],
+        );
+        testkit::set_analysis(
+            &mut game,
+            n1,
+            testkit::root_info(-1.0, 0.45, 100),
+            vec![testkit::move_info("C3", 0, -1.0, 0.45, 50, 0.5, None)],
+        );
+        // even from the root, the whole main branch is reported
+        game.set_current_node(root).expect("jump");
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // node 2 has no analysis -> skipped; node 1 counted
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.white.num_moves, 0);
     }
 }
