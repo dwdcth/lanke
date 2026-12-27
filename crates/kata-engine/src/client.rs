@@ -45,11 +45,20 @@ struct QueryContext {
     payload: String,
 }
 
-#[derive(Debug, Default)]
 struct ClientState {
     queries: HashMap<String, QueryContext>,
     ponder_id: Option<String>,
     status: EngineStatus,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self {
+            queries: HashMap::new(),
+            ponder_id: None,
+            status: EngineStatus::Stopped,
+        }
+    }
 }
 
 /// Command for the dedicated writer thread.
@@ -227,11 +236,13 @@ impl AnalysisEngine for AnalysisClient {
             let signature = ponder_signature(&query);
             let existing = {
                 let state = self.inner.state.lock().expect("engine state poisoned");
-                state
-                    .ponder_id
-                    .as_ref()
-                    .and_then(|pid| state.queries.get(pid))
-                    .map(|ctx| (pid.clone(), ctx.payload.clone()))
+                match state.ponder_id.as_ref() {
+                    Some(pid) => state
+                        .queries
+                        .get(pid)
+                        .map(|ctx| (pid.clone(), ctx.payload.clone())),
+                    None => None,
+                }
             };
             if let Some((pid, payload)) = existing {
                 let same = serde_json::from_str::<AnalysisQuery>(&payload)

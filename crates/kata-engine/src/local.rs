@@ -19,7 +19,7 @@ use crate::error::EngineError;
 use crate::transport::{EngineTransport, TransportEvent};
 
 /// KataGo exit code for "process could not load required DLLs" (0xC0000135).
-const WINDOWS_MISSING_DLL: i32 = 3_221_225_781;
+const WINDOWS_MISSING_DLL: u32 = 0xC000_0135;
 /// Marker for internal KataGo C++ exceptions (`constants.py: KATAGO_EXCEPTION`).
 const KATAGO_EXCEPTION_CODE: &str = "KATAGO-INTERNAL-ERROR";
 
@@ -326,9 +326,9 @@ fn report_exit(
         .ok()
         .flatten();
     let (reason, code, allow_recovery) = match status.map(|s| (s.code(), unix_signal(&s))) {
-        Some((Some(WINDOWS_MISSING_DLL), _)) => (
-            "KataGo engine failed to start: missing DLL (0xC0000135)".to_string(),
-            Some(format!("{WINDOWS_MISSING_DLL}")),
+        Some((Some(code), _)) if (code as u32) == WINDOWS_MISSING_DLL => (
+            format!("KataGo engine failed to start: missing DLL (0x{WINDOWS_MISSING_DLL:08X})"),
+            Some(format!("{code}")),
             true,
         ),
         Some((Some(1), _)) => (

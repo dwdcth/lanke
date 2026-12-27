@@ -347,7 +347,7 @@ fn connect(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, EngineErro
             Err(e) => last_err = e.to_string(),
         }
     }
-    let mut stream = connected.ok_or_else(|| {
+    let stream = connected.ok_or_else(|| {
         EngineError::Transport(format!("cannot connect to {host}:{port}: {last_err}"))
     })?;
     stream

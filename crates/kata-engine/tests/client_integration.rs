@@ -128,7 +128,7 @@ fn setup() -> Harness {
 fn setup_with_sink(sink: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> Harness {
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<EngineEvent>();
     let forwarding_sink: Arc<dyn Fn(EngineEvent) + Send + Sync> = Arc::new(move |ev| {
-        sink(ev);
+        sink(ev.clone());
         let _ = ev_tx.send(ev);
     });
     let (line_tx, line_rx) = std::sync::mpsc::channel::<()>();
