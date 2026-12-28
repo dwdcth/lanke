@@ -15,7 +15,7 @@ use crate::view_model::MoveTreeViewModel;
 const STONE: f32 = 24.0;
 const STEP_X: f32 = 30.0;
 const STEP_Y: f32 = 28.0;
-const PAD: f32 = 14.0;
+const PAD: f32 = 20.0;
 
 /// UI-local state for the tree strip.
 #[derive(Default)]
@@ -60,7 +60,7 @@ pub fn declare(
 ) {
     let lang = ctrl.config.general.parsed_lang();
     let rows = vm.max_row + 1;
-    let content_h = (PAD * 2.0 + rows as f32 * STEP_Y).clamp(56.0, 176.0);
+    let content_h = (PAD * 2.0 + rows as f32 * STEP_Y).clamp(64.0, 176.0);
     let content_w = PAD * 2.0 + vm.max_depth as f32 * STEP_X + STONE;
 
     ui.column().w_fill().gap(4).children(|ui| {

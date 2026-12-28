@@ -216,4 +216,40 @@ mod tests {
         sorted.dedup();
         assert_eq!(all.len(), sorted.len(), "duplicate i18n keys present");
     }
+
+    #[test]
+    fn ai_param_keys_resolve_in_both_languages() {
+        for key in [
+            "ai/param/automatic",
+            "ai/param/pda",
+            "ai/param/target_score",
+            "ai/param/strength",
+            "ai/param/opening_moves",
+            "ai/param/max_points_lost",
+            "ai/param/min_visits",
+            "ai/param/settled_weight",
+            "ai/param/opponent_fac",
+            "ai/param/attach_penalty",
+            "ai/param/tenuki_penalty",
+            "ai/param/weaken_fac",
+            "ai/param/pick_override",
+            "ai/param/pick_override_two",
+            "ai/param/lower_bound",
+            "ai/param/pick_n",
+            "ai/param/pick_frac",
+            "ai/param/endgame",
+            "ai/param/stddev",
+            "ai/param/threshold",
+            "ai/param/line_weight",
+            "ai/param/kyu_rank",
+            "ai/param/human_kyu_rank",
+            "ai/param/modern_style",
+            "ai/param/pro_year",
+        ] {
+            let zh = tr(Lang::ZhCn, key);
+            let en = tr(Lang::En, key);
+            assert_ne!(zh, key, "missing zh translation for {key}");
+            assert_ne!(en, key, "missing en translation for {key}");
+        }
+    }
 }

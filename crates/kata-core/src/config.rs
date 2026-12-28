@@ -143,6 +143,8 @@ pub struct GeneralConfig {
     pub load_fast_analysis: bool,
     #[serde(default = "default_true")]
     pub load_sgf_rewind: bool,
+    #[serde(default = "default_true")]
+    pub stone_sound: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -178,6 +180,7 @@ impl Default for GeneralConfig {
             version: default_version(),
             load_fast_analysis: false,
             load_sgf_rewind: true,
+            stone_sound: true,
             extra: BTreeMap::new(),
         }
     }
@@ -404,6 +407,8 @@ pub struct UiStateConfig {
     pub dark_mode: bool,
     #[serde(default = "default_accent_seed")]
     pub accent_seed: u32,
+    #[serde(default = "default_ai_strategy")]
+    pub ai_strategy: String,
     #[serde(default = "default_play_overlays")]
     pub play_overlays: ModeOverlays,
     #[serde(default = "default_analyze_overlays")]
@@ -414,6 +419,9 @@ pub struct UiStateConfig {
 
 const fn default_accent_seed() -> u32 {
     0x0F766E
+}
+fn default_ai_strategy() -> String {
+    "ai:default".into()
 }
 fn default_play_overlays() -> ModeOverlays {
     ModeOverlays {
@@ -441,6 +449,7 @@ impl Default for UiStateConfig {
             size: Vec::new(),
             dark_mode: false,
             accent_seed: default_accent_seed(),
+            ai_strategy: default_ai_strategy(),
             play_overlays: default_play_overlays(),
             analyze_overlays: default_analyze_overlays(),
             extra: BTreeMap::new(),

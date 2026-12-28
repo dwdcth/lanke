@@ -49,6 +49,13 @@ pub enum ClockSound {
     Flagged,
 }
 
+/// One-shot stone/capture sound emitted after a move is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundEffect {
+    Stone,
+    Capture,
+}
+
 impl PlayerClock {
     fn from_config(config: &Config, color: kata_core::Color) -> Self {
         let _ = color;
@@ -77,6 +84,9 @@ pub struct AppController {
     /// Set when the engine died; the app opens the recovery dialog and clears it.
     pub engine_recovery: Option<EngineRecovery>,
     pub pending_ai_query: Option<PendingAiQuery>,
+    /// Node waiting for complete standard analysis before an AI move runs.
+    pub pending_ai_node: Option<NodeId>,
+    pending_sounds: Vec<SoundEffect>,
     /// Board intersection currently under the pointer (PV preview target).
     pub hover_coord: Option<kata_core::Coord>,
     /// PV being animated on the board (principal variation of the hovered move).
@@ -130,6 +140,8 @@ impl AppController {
             queries_remaining: 0,
             engine_recovery: None,
             pending_ai_query: None,
+            pending_ai_node: None,
+            pending_sounds: Vec::new(),
             hover_coord: None,
             animating_pv: None,
             pv_index: 0,
@@ -209,6 +221,19 @@ impl AppController {
 
     pub fn take_engine_error(&mut self) -> Option<EngineRecovery> {
         self.engine_recovery.take()
+    }
+
+    pub fn take_pending_sounds(&mut self) -> Vec<SoundEffect> {
+        std::mem::take(&mut self.pending_sounds)
+    }
+
+    pub(crate) fn push_sound(&mut self, effect: SoundEffect) {
+        self.pending_sounds.push(effect);
+    }
+
+    pub(crate) fn clear_pending_ai(&mut self) {
+        self.pending_ai_query = None;
+        self.pending_ai_node = None;
     }
 
     fn next_ai_request_id(&mut self) -> u64 {

@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use cpui::Ui;
 use kata_ai::{ParamKind, ParamSpec};
-use kata_core::TopMoveDisplay;
+use kata_core::{Lang, TopMoveDisplay};
 use kata_engine::download::{
     DEFAULT_MODEL_ID, DownloadPhase, DownloadProgress, MODEL_CATALOG, model_asset_by_id,
 };
@@ -22,6 +22,7 @@ use kata_engine::download::{
 use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
+use crate::i18n::tr;
 
 use super::{DLG_AI, DLG_ENGINE, DLG_TEACHER, ModalId};
 
@@ -356,28 +357,27 @@ pub fn declare(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     teacher_dialog(ui, ctrl, state);
 }
 
-fn katago_path_status(path: &str) -> (&'static str, bool) {
+fn katago_path_status(path: &str, lang: Lang) -> (String, bool) {
     match kata_engine::local::find_katago(path) {
-        Ok(_) if path.trim().is_empty() => ("自动识别", true),
-        Ok(_) => ("已识别", true),
-        Err(_) if path.trim().is_empty() => ("未找到", false),
-        Err(_) => ("未找到", false),
+        Ok(_) if path.trim().is_empty() => (tr(lang, "自动识别", "Auto"), true),
+        Ok(_) => (tr(lang, "已识别", "Found"), true),
+        Err(_) => (tr(lang, "未找到", "Missing"), false),
     }
 }
 
-fn file_path_status(path: &str, env_vars: &[&str]) -> (&'static str, bool) {
+fn file_path_status(path: &str, env_vars: &[&str], lang: Lang) -> (String, bool) {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         if kata_engine::local::env_file_override(env_vars).is_some() {
-            return ("自动识别", true);
+            return (tr(lang, "自动识别", "Auto"), true);
         }
-        return ("未设置", false);
+        return (tr(lang, "未设置", "Unset"), false);
     }
     let resolved = kata_engine::local::resolve_resource(trimmed);
     if std::path::Path::new(&resolved).is_file() {
-        ("已识别", true)
+        (tr(lang, "已识别", "Found"), true)
     } else {
-        ("未找到", false)
+        (tr(lang, "未找到", "Missing"), false)
     }
 }
 
@@ -387,21 +387,26 @@ fn path_row(
     value: &mut String,
     fd_key: &str,
     placeholder: &str,
-    status: (&'static str, bool),
+    status: &(String, bool),
+    lang: Lang,
 ) {
     let t = ui.theme();
+    let label_w = if matches!(lang, Lang::ZhCn) { 88.0 } else { 104.0 };
     let (status_label, ok) = status;
     ui.row().gap(8).w_fill().items_center().children(|ui| {
-        ui.text(label).text_sm().w(88.0);
+        ui.text(label).text_sm().w(label_w);
         let mut buffer = value.clone();
         ui.text_input(&mut buffer)
             .w_fill()
             .mono()
             .placeholder(placeholder);
-        if ui.button("浏览…").small().clicked() {
-            ui.show_file_dialog(fd_key, cpui::FileDialog::open_file().title("选择文件"));
+        if ui.button(tr(lang, "浏览…", "Browse…")).small().clicked() {
+            ui.show_file_dialog(
+                fd_key,
+                cpui::FileDialog::open_file().title(tr(lang, "选择文件", "Select file")),
+            );
         }
-        let (dot, fg) = if ok {
+        let (dot, fg) = if *ok {
             (t.success, t.foreground)
         } else {
             (t.danger, t.foreground)
@@ -451,7 +456,11 @@ fn format_download_status(p: &DownloadProgress) -> String {
 }
 
 fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_ENGINE).title("引擎设置").children(|ui| {
+    let lang = ctrl.config.general.parsed_lang();
+    let lw = if matches!(lang, Lang::ZhCn) { 88.0 } else { 104.0 };
+    ui.dialog(DLG_ENGINE)
+        .title(tr(lang, "引擎设置", "Engine settings"))
+        .children(|ui| {
         let t = ui.theme();
         let draft = &mut state.modals.settings.engine;
         let dl = &mut state.modals.settings.download;
@@ -461,9 +470,9 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
         ui.column().gap(8).w_fill().children(|ui| {
             let mut backend = draft.backend;
             let changed = ui.segmented(&mut backend).children(|group| {
-                group.item(0, "本地 KataGo");
-                group.item(1, "远程 WebSocket");
-                group.item(2, "自定义命令");
+                group.item(0, tr(lang, "本地 KataGo", "Local KataGo"));
+                group.item(1, tr(lang, "远程连接", "Remote WS"));
+                group.item(2, tr(lang, "自定义命令", "Custom"));
             });
             if changed {
                 draft.backend = backend;
@@ -472,7 +481,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 1 => {
                     let mut url = draft.remote_url.clone();
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text("地址").text_sm().w(88.0);
+                        ui.text(tr(lang, "地址", "URL")).text_sm().w(lw);
                         ui.text_input(&mut url)
                             .w_fill()
                             .mono()
@@ -483,48 +492,52 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 2 => {
                     let mut cmd = draft.altcommand.clone();
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text("命令").text_sm().w(88.0);
+                        ui.text(tr(lang, "命令", "Command")).text_sm().w(lw);
                         ui.text_input(&mut cmd).w_fill().mono();
                     });
                     draft.altcommand = cmd;
                 }
                 _ => {
-                    let kg_status = katago_path_status(&draft.katago);
+                    let kg_status = katago_path_status(&draft.katago, lang);
                     path_row(
                         ui,
-                        "katago",
+                        &tr(lang, "引擎程序", "KataGo"),
                         &mut draft.katago,
                         FD_KATAGO,
-                        "留空自动识别",
-                        kg_status,
+                        &tr(lang, "留空自动识别", "Auto-detect"),
+                        &kg_status,
+                        lang,
                     );
-                    let model_status = file_path_status(&draft.model, &["KATAGO_MODEL"]);
+                    let model_status = file_path_status(&draft.model, &["KATAGO_MODEL"], lang);
                     path_row(
                         ui,
-                        "模型",
+                        &tr(lang, "模型", "Model"),
                         &mut draft.model,
                         FD_MODEL,
-                        "权重 .bin.gz",
-                        model_status,
+                        &tr(lang, "权重 .bin.gz", "Weights .bin.gz"),
+                        &model_status,
+                        lang,
                     );
                     let human_status =
-                        file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"]);
+                        file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"], lang);
                     path_row(
                         ui,
-                        "人类模型",
+                        &tr(lang, "人类模型", "Human model"),
                         &mut draft.human_model,
                         FD_HUMAN_MODEL,
-                        "可选 .bin.gz",
-                        human_status,
+                        &tr(lang, "可选 .bin.gz", "Optional .bin.gz"),
+                        &human_status,
+                        lang,
                     );
-                    let cfg_status = file_path_status(&draft.config_path, &["KATAGO_CONFIG"]);
+                    let cfg_status = file_path_status(&draft.config_path, &["KATAGO_CONFIG"], lang);
                     path_row(
                         ui,
-                        "配置文件",
+                        &tr(lang, "配置文件", "Config"),
                         &mut draft.config_path,
                         FD_CONFIG,
-                        "analysis.cfg",
-                        cfg_status,
+                        &tr(lang, "配置文件 (.cfg)", "analysis.cfg"),
+                        &cfg_status,
+                        lang,
                     );
                     let selected_asset =
                         model_asset_by_id(&dl.selected_model_id).unwrap_or(&MODEL_CATALOG[0]);
@@ -537,11 +550,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         .collect();
                     let need_install = !kg_status.1 || !model_status.1;
                     let cta_label = if need_install {
-                        "一键下载并应用"
+                        tr(lang, "一键下载并应用", "Download & apply")
                     } else if !selected_model_exists {
-                        "下载所选模型"
+                        tr(lang, "下载所选模型", "Download model")
                     } else {
-                        "检查/补全下载"
+                        tr(lang, "检查/补全下载", "Verify / download")
                     };
                     // Subtle spacing between path fields and the download card.
                     ui.container(cpui::Style::row().w_fill().h(2.0))
@@ -557,19 +570,21 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     )
                     .children(|ui| {
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text("模型与引擎下载").text_sm().font_semibold();
+                            ui.text(tr(lang, "模型与引擎下载", "Engine & model download"))
+                                .text_sm()
+                                .font_semibold();
                             ui.spacer();
-                            ui.text("国内自动加速 · ~/.katrain")
+                            ui.text(tr(lang, "国内自动加速 · ~/.katrain", "Auto mirror · ~/.katrain"))
                                 .text_size(11.0)
                                 .muted()
                                 .tooltip(
                                     "自动检测国内 IP 并优先走 GitHub 镜像 (gh-proxy.com / ghproxy.net)；可通过 KATAGO_GITHUB_MIRROR 覆盖",
                                 );
                         });
-                        // Label width 76px + 12px card padding = 88px, aligning the
-                        // dropdown cleanly with the form inputs above and below.
+                        // Label width `lw - 12` + 12px card padding = `lw`, aligning
+                        // the dropdown cleanly with the form inputs above and below.
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text("主模型").text_sm().w(76.0);
+                            ui.text(tr(lang, "主模型", "Model")).text_sm().w(lw - 12.0);
                             let mut selected = dl.selected_model_id.clone();
                             ui.select(&mut selected, &model_options)
                                 .w_fill()
@@ -577,22 +592,25 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             dl.selected_model_id = selected;
                         });
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.container(cpui::Style::row().w(76.0))
+                            ui.container(cpui::Style::row().w(lw - 12.0))
                                 .children(|_| {});
                             let mut include_human = dl.include_human_model;
-                            ui.checkbox(&mut include_human, "含人类模型 (b18)")
-                                .disabled(dl.running);
+                            ui.checkbox(
+                                &mut include_human,
+                                tr(lang, "含人类模型 (b18)", "Include human model (b18)"),
+                            )
+                            .disabled(dl.running);
                             dl.include_human_model = include_human;
                             ui.spacer();
                             if dl.running {
-                                if ui.button("取消下载").small().clicked() {
+                                if ui.button(tr(lang, "取消下载", "Cancel")).small().clicked() {
                                     dl.cancel_requested = true;
                                 }
                             } else if need_install || !selected_model_exists {
-                                if ui.button(cta_label).primary().small().clicked() {
+                                if ui.button(&cta_label).primary().small().clicked() {
                                     dl.start_requested = true;
                                 }
-                            } else if ui.button(cta_label).small().clicked() {
+                            } else if ui.button(&cta_label).small().clicked() {
                                 dl.start_requested = true;
                             }
                         });
@@ -626,19 +644,19 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
             }
             ui.separator();
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("visits").text_sm().w(88.0);
+                ui.text(tr(lang, "分析计算量", "Max visits")).text_sm().w(lw);
                 let mut visits = draft.visits as i64;
                 ui.number_input(&mut visits, 1..=1_000_000).w_fill();
                 draft.visits = visits.clamp(1, 1_000_000) as u32;
             });
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("fast visits").text_sm().w(88.0);
+                ui.text(tr(lang, "快速计算量", "Fast visits")).text_sm().w(lw);
                 let mut fast = draft.fast_visits as i64;
                 ui.number_input(&mut fast, 1..=100_000).w_fill();
                 draft.fast_visits = fast.clamp(1, 100_000) as u32;
             });
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("最大用时(秒)").text_sm().w(88.0);
+                ui.text(tr(lang, "最大用时(秒)", "Max time (s)")).text_sm().w(lw);
                 let mut max_time = draft.max_time as f32;
                 ui.number_input(&mut max_time, 1.0..=600.0)
                     .decimals(1)
@@ -646,25 +664,29 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 draft.max_time = max_time as f64;
             });
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("wideRootNoise").text_sm().w(88.0);
+                ui.text(tr(lang, "宽根噪声", "Wide root noise")).text_sm().w(lw);
                 let mut noise = draft.wide_root_noise as f32;
                 ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
                 draft.wide_root_noise = noise as f64;
             });
             ui.row().gap(8).w_fill().items_center().children(|ui| {
                 if ui
-                    .button("自动识别")
+                    .button(tr(lang, "自动识别", "Auto-detect"))
                     .tooltip("扫描 PATH、Homebrew、~/.katrain 及环境变量 KATAGO_PATH / KATAGO_MODEL / KATAGO_HUMAN_MODEL / KATAGO_CONFIG")
                     .clicked()
                 {
                     redetect = true;
                 }
                 ui.spacer();
-                if ui.button("取消").clicked() {
+                if ui.button(tr(lang, "取消", "Cancel")).clicked() {
                     cancelled = true;
                     ui.close_dialog(DLG_ENGINE);
                 }
-                if ui.button("保存并重启").primary().clicked() {
+                if ui
+                    .button(tr(lang, "保存并重启", "Save & restart"))
+                    .primary()
+                    .clicked()
+                {
                     let draft = draft.clone();
                     let mut config = kata_core::EngineConfig {
                         max_visits: draft.visits,
@@ -742,72 +764,134 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
     });
 }
 
+fn localize_choice_label(lang: Lang, raw: &str) -> String {
+    if !matches!(lang, Lang::ZhCn) {
+        return raw.to_string();
+    }
+    if let Some(num) = raw.strip_suffix('k')
+        && num.parse::<u32>().is_ok()
+    {
+        return format!("{num}级");
+    }
+    if let Some(num) = raw.strip_suffix('d')
+        && num.parse::<u32>().is_ok()
+    {
+        return format!("{num}段");
+    }
+    if let Some(rest) = raw.strip_prefix("W+") {
+        return format!("白+{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix("B+") {
+        return format!("黑+{rest}");
+    }
+    raw.to_string()
+}
+
 fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_AI).title("AI 设置").children(|ui| {
-        // Build the strategy list from the registry metadata (dynamic!).
-        let metadata = ctrl.ai_registry.list_metadata();
-        let draft = &mut state.modals.settings.ai;
-        if metadata.is_empty() {
-            ui.text("（当前构建未注册任何 AI 策略）").text_sm().muted();
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("关闭").primary().clicked() {
-                    ui.close_dialog(DLG_AI);
-                }
-            });
-            return;
-        }
-        let options: Vec<(String, String)> = metadata
-            .iter()
-            .map(|m| (m.key.to_string(), m.key.to_string()))
-            .collect();
-        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
-            let mut selected = draft.selected.clone();
-            ui.select(&mut selected, &options).w_fill();
-            draft.selected = selected;
-            // Live estimated rank readout.
-            let settings = ai_settings_of(ctrl, draft);
-            let rank = ctrl
-                .ai_registry
-                .estimate_rank(&draft.selected, &settings)
-                .map(|r| kata_ai::format_rank_label(r, kata_core::Lang::ZhCn))
-                .unwrap_or_else(|| "-".to_string());
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_AI)
+        .title(tr(lang, "AI 设置", "AI settings"))
+        .children(|ui| {
+            // Build the strategy list from the registry metadata (dynamic!).
+            let metadata = ctrl.ai_registry.list_metadata();
+            let draft = &mut state.modals.settings.ai;
+            if metadata.is_empty() {
+                ui.text(tr(
+                    lang,
+                    "（当前构建未注册任何 AI 策略）",
+                    "(No AI strategies registered)",
+                ))
+                .text_sm()
+                .muted();
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr(lang, "关闭", "Close")).primary().clicked() {
+                        ui.close_dialog(DLG_AI);
+                    }
+                });
+                return;
+            }
+            let options: Vec<(String, String)> = metadata
+                .iter()
+                .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
+                .collect();
             let t = ui.theme();
-            crate::cpui_compat::badge_pill(ui, &format!("估计棋力 {rank}"), t.accent, t.foreground);
-            // Render the selected strategy's params.
-            if let Some(meta) = metadata.iter().find(|m| m.key == draft.selected) {
-                ui.key(meta.key, |ui| {
-                    ui.column().gap(8).w_fill().children(|ui| {
-                        for param in &meta.params {
-                            param_row(ui, draft, meta.key, param);
+            ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
+                let mut selected = draft.selected.clone();
+                ui.select(&mut selected, &options).w_fill();
+                draft.selected = selected;
+                // Localized strategy explanation card.
+                let help_key = draft.selected.replacen("ai:", "aihelp:", 1);
+                let help_text = kata_core::tr(lang, &help_key);
+                if help_text != help_key {
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .p(8)
+                            .bg(t.background)
+                            .border(1, t.border)
+                            .rounded(t.radius),
+                    )
+                    .children(|ui| {
+                        ui.text(help_text).text_size(11.0).muted();
+                    });
+                }
+                // Live estimated rank readout.
+                let settings = ai_settings_of(ctrl, draft);
+                let rank = ctrl
+                    .ai_registry
+                    .estimate_rank(&draft.selected, &settings)
+                    .map(|r| kata_ai::format_rank_label(r, lang))
+                    .unwrap_or_else(|| "-".to_string());
+                crate::cpui_compat::badge_pill(
+                    ui,
+                    &format!("{} {rank}", tr(lang, "估计棋力", "Est. rank")),
+                    t.accent,
+                    t.foreground,
+                );
+                // Render the selected strategy's params (scroll when > 4 params).
+                if let Some(meta) = metadata.iter().find(|m| m.key == draft.selected) {
+                    ui.key(meta.key, |ui| {
+                        if meta.params.len() > 4 {
+                            ui.scroll().w_fill().h(260.0).gap(8).children(|ui| {
+                                for param in &meta.params {
+                                    param_row(ui, draft, meta.key, param, lang);
+                                }
+                            });
+                        } else {
+                            ui.column().gap(8).w_fill().children(|ui| {
+                                for param in &meta.params {
+                                    param_row(ui, draft, meta.key, param, lang);
+                                }
+                            });
                         }
                     });
-                });
-            }
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("关闭").clicked() {
-                    ui.close_dialog(DLG_AI);
                 }
-                if ui.button("保存").primary().clicked() {
-                    // Write values back into config.ai.strategies.
-                    for meta in &metadata {
-                        let mut map = serde_json::Map::new();
-                        for param in &meta.params {
-                            let key = format!("{}/{}", meta.key, param.key);
-                            if let Some(v) = draft.values.get(&key) {
-                                map.insert(param.key.to_string(), v.clone());
-                            }
-                        }
-                        ctrl.config
-                            .ai
-                            .strategies
-                            .insert(meta.key.to_string(), serde_json::Value::Object(map));
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr(lang, "关闭", "Close")).clicked() {
+                        ui.close_dialog(DLG_AI);
                     }
-                    ctrl.persist_config();
-                    ui.close_dialog(DLG_AI);
-                }
+                    if ui.button(tr(lang, "保存", "Save")).primary().clicked() {
+                        // Write values back into config.ai.strategies + remember default.
+                        for meta in &metadata {
+                            let mut map = serde_json::Map::new();
+                            for param in &meta.params {
+                                let key = format!("{}/{}", meta.key, param.key);
+                                if let Some(v) = draft.values.get(&key) {
+                                    map.insert(param.key.to_string(), v.clone());
+                                }
+                            }
+                            ctrl.config
+                                .ai
+                                .strategies
+                                .insert(meta.key.to_string(), serde_json::Value::Object(map));
+                        }
+                        ctrl.config.ui_state.ai_strategy = draft.selected.clone();
+                        ctrl.persist_config();
+                        ui.close_dialog(DLG_AI);
+                    }
+                });
             });
         });
-    });
 }
 
 fn ai_settings_of(ctrl: &AppController, draft: &AiDraft) -> serde_json::Value {
@@ -831,14 +915,15 @@ fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     }
 }
 
-fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &ParamSpec) {
+fn param_row(
+    ui: &mut Ui<'_>,
+    draft: &mut AiDraft,
+    strategy: &str,
+    param: &ParamSpec,
+    lang: Lang,
+) {
     let key = format!("{strategy}/{}", param.key);
-    let label: String = param
-        .label_key
-        .split('/')
-        .next_back()
-        .unwrap_or(param.label_key)
-        .to_string();
+    let label = kata_core::tr(lang, param.label_key);
     match &param.kind {
         ParamKind::Bool => {
             let mut value = draft
@@ -899,7 +984,7 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
             let pairs: Vec<(usize, String)> = options
                 .iter()
                 .enumerate()
-                .map(|(i, (_, label))| (i, label.clone()))
+                .map(|(i, (_, label))| (i, localize_choice_label(lang, label)))
                 .collect();
             ui.row().gap(8).w_fill().items_center().children(|ui| {
                 ui.text(label).text_sm().w(180.0);
@@ -913,7 +998,10 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
 }
 
 fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_TEACHER).title("教学设置").children(|ui| {
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_TEACHER)
+        .title(tr(lang, "教学设置", "Teacher settings"))
+        .children(|ui| {
         let draft = &mut state.modals.settings.teacher;
         ui.column().gap(10).w_fill().children(|ui| {
             ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
@@ -964,12 +1052,12 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 ui.switch(&mut show_ai, "评价 AI 着法");
                 draft.eval_show_ai = show_ai;
                 let displays = [
-                    (0usize, "目数"),
-                    (1, "目数差"),
-                    (2, "胜率"),
-                    (3, "胜率差"),
-                    (4, "visits"),
-                    (5, "无"),
+                    (0usize, tr(lang, "目数", "Score")),
+                    (1, tr(lang, "目数差", "Score loss")),
+                    (2, tr(lang, "胜率", "Win rate")),
+                    (3, tr(lang, "胜率差", "Win rate loss")),
+                    (4, tr(lang, "计算量", "Visits")),
+                    (5, tr(lang, "无", "None")),
                 ];
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
                     ui.text("着法主显示").text_sm().w(100.0);

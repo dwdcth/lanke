@@ -83,11 +83,16 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
         ui.row().gap(4).children(|ui| {
             ui.text(ctrl.player_rank_label(color)).text_sm().muted();
             ui.spacer();
-            ui.text(format!("提子 {}", prisoners_of(ctrl, color)))
-                .text_sm()
-                .muted();
+            ui.text(format!(
+                "{} {}",
+                tr(lang, "提子", "Captures"),
+                prisoners_of(ctrl, color)
+            ))
+            .text_sm()
+            .muted();
         });
         // Type switch (dispatches player updates).
+        let current_info = ctrl.game.player_info(color).clone();
         let mut kind = kind_of(ctrl, color);
         let changed = ui.segmented(&mut kind).small().w_fill().children(|group| {
             group.item(0, tr(lang, "人类", "Human"));
@@ -97,7 +102,14 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
         if changed && kind != kind_of(ctrl, color) {
             let (player_type, subtype) = match kind {
                 1 => (kata_core::PlayerType::Human, "game:teach".to_string()),
-                2 => (kata_core::PlayerType::Ai, "ai:default".to_string()),
+                2 => {
+                    let strat = if current_info.subtype.starts_with("ai:") {
+                        current_info.subtype.clone()
+                    } else {
+                        ctrl.config.ui_state.ai_strategy.clone()
+                    };
+                    (kata_core::PlayerType::Ai, strat)
+                }
                 _ => (kata_core::PlayerType::Human, "game:normal".to_string()),
             };
             ctrl.dispatch(UserAction::UpdatePlayer {
@@ -105,6 +117,34 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
                 player_type,
                 subtype,
             });
+        }
+        // Per-player localized AI strategy dropdown when set to AI.
+        if current_info.is_ai() {
+            let metadata = ctrl.ai_registry.list_metadata();
+            if !metadata.is_empty() {
+                let options: Vec<(String, String)> = metadata
+                    .iter()
+                    .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
+                    .collect();
+                let current_key = if metadata.iter().any(|m| m.key == current_info.subtype) {
+                    current_info.subtype.clone()
+                } else {
+                    "ai:default".to_string()
+                };
+                let mut selected = current_key.clone();
+                ui.key(format!("player-ai-{}", color.as_str()), |ui| {
+                    ui.select(&mut selected, &options).w_fill();
+                });
+                if selected != current_key {
+                    ctrl.config.ui_state.ai_strategy = selected.clone();
+                    ctrl.persist_config();
+                    ctrl.dispatch(UserAction::UpdatePlayer {
+                        color,
+                        player_type: kata_core::PlayerType::Ai,
+                        subtype: selected,
+                    });
+                }
+            }
         }
         let clock = &ctrl.clocks[color.index()];
         let clock_text = if ctrl.mode != kata_core::AppMode::Play {
@@ -161,9 +201,13 @@ fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
                 &info
                     .winrate
                     .map(|w| {
+                        let side = if w >= 0.5 {
+                            tr(lang, "黑", "B")
+                        } else {
+                            tr(lang, "白", "W")
+                        };
                         format!(
-                            "{} {:.1}%",
-                            if w >= 0.5 { "B" } else { "W" },
+                            "{side} {:.1}%",
                             (if w >= 0.5 { w } else { 1.0 - w }) * 100.0
                         )
                     })
@@ -176,19 +220,23 @@ fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
                     .score_lead
                     .map(|s| {
                         if s >= 0.0 {
-                            format!("B+{s:.1}")
+                            format!("{}+{s:.1}", tr(lang, "黑", "B"))
                         } else {
-                            format!("W+{:.1}", -s)
+                            format!("{}+{:.1}", tr(lang, "白", "W"), -s)
                         }
                     })
                     .unwrap_or_else(|| "-".into()),
             );
         });
         ui.row().w_fill().gap(6).children(|ui| {
-            stat_card(ui, &tr(lang, "visits", "visits"), &kata_core::format_visits(info.visits));
             stat_card(
                 ui,
-                &tr(lang, "队列", "queue"),
+                &tr(lang, "计算量", "Visits"),
+                &kata_core::format_visits(info.visits),
+            );
+            stat_card(
+                ui,
+                &tr(lang, "队列", "Queue"),
                 &if info.queries_remaining > 0 {
                     info.queries_remaining.to_string()
                 } else {
@@ -306,7 +354,7 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         cpui::TableColumn::new(if is_zh { "胜率" } else { "Win %" }).w(52.0),
         cpui::TableColumn::new(if is_zh { "目数" } else { "Score" }).w(50.0),
         cpui::TableColumn::new(if is_zh { "计算量" } else { "Visits" }).w(50.0),
-        cpui::TableColumn::new("PV"),
+        cpui::TableColumn::new(if is_zh { "变化" } else { "PV" }),
     ];
     let rows = info.candidates.len();
     // Clicking a candidate plays it on the board (clickable move list).
@@ -317,7 +365,12 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .selected(&mut selected)
         .show(|row, i| {
             let cand = &info.candidates[i];
-            row.text(cand.label.clone());
+            let label = if cand.label == "pass" {
+                tr(lang, "虚着", "pass")
+            } else {
+                cand.label.clone()
+            };
+            row.text(label);
             row.text(cand.winrate.clone());
             row.text(cand.score.clone());
             row.text(cand.visits.clone()).muted();

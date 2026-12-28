@@ -86,13 +86,14 @@ impl Default for NewGameDraft {
     }
 }
 
-/// Timer dialog draft.
+/// Timer and sound dialog draft.
 #[derive(Debug, Clone)]
 pub struct TimerDraft {
     pub main_time_min: u32,
     pub byo_length: u32,
     pub byo_periods: u32,
     pub sound: bool,
+    pub stone_sound: bool,
 }
 
 /// Re-analyze dialog draft.
@@ -140,6 +141,7 @@ impl ModalState {
                 byo_length: 30,
                 byo_periods: 5,
                 sound: true,
+                stone_sound: true,
             },
             reanalyze: ReanalyzeDraft {
                 visits: 500,
@@ -195,6 +197,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             byo_length: timer.byo_length,
             byo_periods: timer.byo_periods,
             sound: timer.sound,
+            stone_sound: ctrl.config.general.stone_sound,
         };
         ui.open_dialog(DLG_TIMER);
     }
@@ -247,9 +250,13 @@ fn sync_new_game(ctrl: &AppController, state: &mut AppUiState) {
     draft.custom_h = size.y as u32;
     draft.komi = ctrl.game.tree.komi;
     draft.handicap = ctrl.config.game.handicap as u32;
+    if !ctrl.config.ui_state.ai_strategy.is_empty() {
+        draft.ai_strategy = ctrl.config.ui_state.ai_strategy.clone();
+    }
 }
 
 fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let lang = ctrl.config.general.parsed_lang();
     ui.dialog(DLG_NEW_GAME).title("新对局").children(|ui| {
         let draft = &mut state.modals.new_game;
         ui.column().gap(10).w_fill().children(|ui| {
@@ -307,7 +314,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 if !metadata.is_empty() {
                     let options: Vec<(String, String)> = metadata
                         .iter()
-                        .map(|m| (m.key.to_string(), m.key.to_string()))
+                        .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
                         .collect();
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
                         ui.text("AI 策略").text_sm();
@@ -344,6 +351,9 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         player_type_from_kind(draft.black_kind, &draft.ai_strategy);
                     let (white_type, white_subtype) =
                         player_type_from_kind(draft.white_kind, &draft.ai_strategy);
+                    if draft.black_kind == 2 || draft.white_kind == 2 {
+                        ctrl.config.ui_state.ai_strategy = draft.ai_strategy.clone();
+                    }
                     ctrl.dispatch(UserAction::NewGame(NewGameParams {
                         board_size: size,
                         komi: draft.komi,
@@ -399,56 +409,82 @@ fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black
 }
 
 fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_TIMER).title("计时设置").children(|ui| {
-        let draft = &mut state.modals.timer;
-        ui.column().gap(10).w_fill().children(|ui| {
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("主用时(分)").text_sm().w(110.0);
-                let mut main = draft.main_time_min as i64;
-                ui.number_input(&mut main, 0..=600).w(120);
-                draft.main_time_min = main.clamp(0, 600) as u32;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("读秒(秒)").text_sm().w(110.0);
-                let mut len = draft.byo_length as i64;
-                ui.number_input(&mut len, 5..=120).w(120);
-                draft.byo_length = len.clamp(5, 120) as u32;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("读秒次数").text_sm().w(110.0);
-                let mut periods = draft.byo_periods as i64;
-                ui.number_input(&mut periods, 0..=10).w(120);
-                draft.byo_periods = periods.clamp(0, 10) as u32;
-            });
-            let mut sound = draft.sound;
-            ui.switch(&mut sound, "读秒提示音");
-            draft.sound = sound;
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("取消").clicked() {
-                    ui.close_dialog(DLG_TIMER);
-                }
-                if ui.button("保存").primary().clicked() {
-                    let draft = draft.clone();
-                    ctrl.config.timer.main_time = draft.main_time_min;
-                    ctrl.config.timer.byo_length = draft.byo_length;
-                    ctrl.config.timer.byo_periods = draft.byo_periods;
-                    ctrl.config.timer.sound = draft.sound;
-                    // Saved timer settings reset the clocks (P0-4).
-                    ctrl.reset_clocks();
-                    ctrl.persist_config();
-                    ui.close_dialog(DLG_TIMER);
-                }
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_TIMER)
+        .title(crate::i18n::tr(lang, "计时与音效设置", "Timer & Sound Settings"))
+        .children(|ui| {
+            let draft = &mut state.modals.timer;
+            ui.column().gap(10).w_fill().children(|ui| {
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(crate::i18n::tr(lang, "主用时(分)", "Main time (min)"))
+                        .text_sm()
+                        .w(110.0);
+                    let mut main = draft.main_time_min as i64;
+                    ui.number_input(&mut main, 0..=600).w(120);
+                    draft.main_time_min = main.clamp(0, 600) as u32;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(crate::i18n::tr(lang, "读秒(秒)", "Byo-yomi (s)"))
+                        .text_sm()
+                        .w(110.0);
+                    let mut len = draft.byo_length as i64;
+                    ui.number_input(&mut len, 5..=120).w(120);
+                    draft.byo_length = len.clamp(5, 120) as u32;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(crate::i18n::tr(lang, "读秒次数", "Periods"))
+                        .text_sm()
+                        .w(110.0);
+                    let mut periods = draft.byo_periods as i64;
+                    ui.number_input(&mut periods, 0..=10).w(120);
+                    draft.byo_periods = periods.clamp(0, 10) as u32;
+                });
+                ui.separator();
+                let mut stone_sound = draft.stone_sound;
+                ui.switch(
+                    &mut stone_sound,
+                    crate::i18n::tr(lang, "下棋落子音效", "Stone placement sound"),
+                );
+                draft.stone_sound = stone_sound;
+                let mut sound = draft.sound;
+                ui.switch(
+                    &mut sound,
+                    crate::i18n::tr(lang, "读秒提示音", "Countdown sound"),
+                );
+                draft.sound = sound;
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(crate::i18n::tr(lang, "取消", "Cancel")).clicked() {
+                        ui.close_dialog(DLG_TIMER);
+                    }
+                    if ui
+                        .button(crate::i18n::tr(lang, "保存", "Save"))
+                        .primary()
+                        .clicked()
+                    {
+                        let draft = draft.clone();
+                        ctrl.config.timer.main_time = draft.main_time_min;
+                        ctrl.config.timer.byo_length = draft.byo_length;
+                        ctrl.config.timer.byo_periods = draft.byo_periods;
+                        ctrl.config.timer.sound = draft.sound;
+                        ctrl.config.general.stone_sound = draft.stone_sound;
+                        // Saved timer settings reset the clocks (P0-4).
+                        ctrl.reset_clocks();
+                        ctrl.persist_config();
+                        ui.close_dialog(DLG_TIMER);
+                    }
+                });
             });
         });
-    });
 }
 
 fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let lang = ctrl.config.general.parsed_lang();
     ui.dialog(DLG_REANALYZE).title("重新分析").children(|ui| {
         let draft = &mut state.modals.reanalyze;
         ui.column().gap(10).w_fill().children(|ui| {
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("visits").text_sm();
+                ui.text(crate::i18n::tr(lang, "每手计算量", "Visits"))
+                    .text_sm();
                 let mut visits = draft.visits as i64;
                 ui.number_input(&mut visits, 10..=100_000).w(140);
                 draft.visits = visits.clamp(10, 100_000) as u32;

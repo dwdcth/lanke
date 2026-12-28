@@ -1,107 +1,294 @@
-//! Sound effects. Clean no-op unless the `audio` feature is enabled; with
-//! `audio`, KaTrain-style wav files are looked up in `~/.katrain/sounds/`
-//! (stone1..5 / capturing / countdownbeep / boing) and played through rodio.
+//! Cross-platform stone, capture, and timer sound effects.
+//!
+//! Zero `unsafe`, zero extra C/bindgen crates: MIT-licensed Go stone WAVs from
+//! upstream KaTrain are embedded directly in the binary (~216 KB total), while
+//! the countdown beep and time-exceeded alert are synthesized on demand as
+//! small 44.1 kHz 16-bit PCM WAVs. User overrides placed in
+//! `~/.katrain/sounds/<name>` take precedence over the embedded files.
+//!
+//! Playback runs through the OS audio command (`afplay` on macOS,
+//! `pw-play`/`paplay`/`aplay` on Linux, PowerShell `SoundPlayer` with
+//! `CREATE_NO_WINDOW` on Windows) on a short-lived reaping thread, with
+//! rate-limiting and a hard concurrency cap so rapid moves never pile up.
+//! Under `#[cfg(test)]`, playback is a strict no-op.
 
-#[cfg(not(feature = "audio"))]
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const STONE_WAVS: [(&str, &[u8]); 5] = [
+    ("stone1.wav", include_bytes!("../assets/sounds/stone1.wav")),
+    ("stone2.wav", include_bytes!("../assets/sounds/stone2.wav")),
+    ("stone3.wav", include_bytes!("../assets/sounds/stone3.wav")),
+    ("stone4.wav", include_bytes!("../assets/sounds/stone4.wav")),
+    ("stone5.wav", include_bytes!("../assets/sounds/stone5.wav")),
+];
+const CAPTURE_WAV: (&str, &[u8]) = (
+    "capturing.wav",
+    include_bytes!("../assets/sounds/capturing.wav"),
+);
+const COUNTDOWN_NAME: &str = "countdownbeep.wav";
+const EXCEEDED_NAME: &str = "boing.wav";
+
+const SAMPLE_RATE: u32 = 44_100;
+const MIN_STONE_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_CONCURRENT_PLAYERS: usize = 4;
+
+static STONE_SEQ: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_PLAYERS: AtomicUsize = AtomicUsize::new(0);
+static LAST_STONE_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SoundPlayer;
 
-#[cfg(not(feature = "audio"))]
 impl SoundPlayer {
     pub fn new() -> Self {
         Self
     }
-    pub fn play_stone(&self) {}
-    pub fn play_capture(&self) {}
-    pub fn play_mistake(&self) {}
-    pub fn play_countdown(&self) {}
-    pub fn play_time_exceeded(&self) {}
-}
 
-#[cfg(feature = "audio")]
-pub mod backend {
-    //! rodio-backed player: files come from the KaTrain sound directory when
-    //! present; everything missing is silently skipped. One shared output
-    //! stream lives in a global for the process lifetime (no per-sound
-    //! `mem::forget` leaks).
-    use std::io::BufReader;
-    use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
-
-    fn sound_dir() -> PathBuf {
-        std::env::temp_dir().join("kata-ui-audio")
-    }
-
-    fn enabled() -> bool {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| sound_dir().join("stone1.wav").exists())
-    }
-
-    /// The process-wide audio device: created once, kept alive forever.
-    /// `Mutex` is required for sync access; the stream itself is `Send`.
-    fn with_device(f: impl FnOnce(&rodio::OutputStreamHandle)) {
-        static DEVICE: OnceLock<Mutex<Option<(rodio::OutputStream, rodio::OutputStreamHandle)>>> =
-            OnceLock::new();
-        let cell = DEVICE.get_or_init(|| {
-            Mutex::new(
-                rodio::OutputStream::try_default()
-                    .ok()
-                    .map(|(stream, handle)| (stream, handle)),
-            )
-        });
-        let Ok(guard) = cell.lock() else {
-            return;
-        };
-        let Some((_, handle)) = guard.as_ref() else {
-            return;
-        };
-        f(handle);
-    }
-
-    fn play(name: &str) {
-        if !enabled() {
+    pub fn play_stone(&self) {
+        if !allow_stone_now() {
             return;
         }
-        let path = sound_dir().join(name);
-        let Ok(file) = std::fs::File::open(&path) else {
-            return;
-        };
-        // The device lock is held while the sink attaches, so the shared
-        // stream outlives every sound without any `mem::forget`.
-        with_device(|handle| {
-            if let Ok(source) = rodio::Decoder::new(BufReader::new(file))
-                && let Ok(sink) = rodio::Sink::try_new(handle)
-            {
-                sink.append(source);
-                sink.detach();
-            }
-        });
+        let idx = STONE_SEQ.fetch_add(1, Ordering::Relaxed) % STONE_WAVS.len();
+        let (name, bytes) = STONE_WAVS[idx];
+        play_bytes(name, bytes);
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct SoundPlayer;
+    pub fn play_capture(&self) {
+        if !allow_stone_now() {
+            return;
+        }
+        let (name, bytes) = CAPTURE_WAV;
+        play_bytes(name, bytes);
+    }
 
-    impl SoundPlayer {
-        pub fn new() -> Self {
-            Self
-        }
-        pub fn play_stone(&self) {
-            play("stone1.wav");
-        }
-        pub fn play_capture(&self) {
-            play("capturing.wav");
-        }
-        pub fn play_mistake(&self) {
-            // KaTrain ships no default mistake sound; reserved for user files.
-        }
-        pub fn play_countdown(&self) {
-            play("countdownbeep.wav");
-        }
-        pub fn play_time_exceeded(&self) {
-            play("boing.wav");
-        }
+    pub fn play_mistake(&self) {
+        // KaTrain ships no default mistake sound; reserved for user files.
+    }
+
+    pub fn play_countdown(&self) {
+        static WAV: OnceLock<Vec<u8>> = OnceLock::new();
+        let bytes = WAV.get_or_init(|| synth_tone_wav(880.0, 880.0, 80, 0.28));
+        play_bytes(COUNTDOWN_NAME, bytes);
+    }
+
+    pub fn play_time_exceeded(&self) {
+        static WAV: OnceLock<Vec<u8>> = OnceLock::new();
+        let bytes = WAV.get_or_init(|| synth_tone_wav(520.0, 340.0, 220, 0.35));
+        play_bytes(EXCEEDED_NAME, bytes);
     }
 }
 
-#[cfg(feature = "audio")]
-pub use backend::SoundPlayer;
+fn allow_stone_now() -> bool {
+    let lock = LAST_STONE_AT.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    if let Some(last) = *guard
+        && now.duration_since(last) < MIN_STONE_INTERVAL
+    {
+        return false;
+    }
+    *guard = Some(now);
+    true
+}
+
+/// Resolve a sound asset to a local file path: prefer a user override under
+/// `~/.katrain/sounds/<name>`, otherwise materialize the embedded bytes into
+/// `cache_dir/<name>` when missing or size-mismatched.
+fn ensure_sound_file_in(cache_dir: &Path, user_dir: Option<&Path>, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    if let Some(dir) = user_dir {
+        let custom = dir.join(name);
+        if custom.is_file() {
+            return Some(custom);
+        }
+    }
+    let path = cache_dir.join(name);
+    let already_ok = std::fs::metadata(&path)
+        .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64);
+    if !already_ok {
+        std::fs::create_dir_all(cache_dir).ok()?;
+        let tmp = path.with_extension("wav.part");
+        std::fs::write(&tmp, bytes).ok()?;
+        std::fs::rename(&tmp, &path).ok()?;
+    }
+    Some(path)
+}
+
+#[cfg(not(test))]
+fn play_bytes(name: &str, bytes: &[u8]) {
+    let prev = ACTIVE_PLAYERS.fetch_add(1, Ordering::AcqRel);
+    if prev >= MAX_CONCURRENT_PLAYERS {
+        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        return;
+    }
+    let cache_dir = std::env::temp_dir().join("katrain-rs-sounds");
+    let user_dir = kata_engine::local::katrain_data_dir().join("sounds");
+    let Some(path) = ensure_sound_file_in(&cache_dir, Some(&user_dir), name, bytes) else {
+        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("kata-sound".into())
+        .spawn(move || {
+            play_file_os(&path);
+            ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        });
+    if spawned.is_err() {
+        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+fn play_bytes(_name: &str, _bytes: &[u8]) {
+    // Keep tests silent and side-effect free.
+    let _ = (&ACTIVE_PLAYERS, MAX_CONCURRENT_PLAYERS, ensure_sound_file_in);
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn play_file_os(path: &Path) {
+    let _ = std::process::Command::new("/usr/bin/afplay")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn play_file_os(path: &Path) {
+    static PLAYER: OnceLock<Option<&'static str>> = OnceLock::new();
+    let bin = PLAYER.get_or_init(|| {
+        ["pw-play", "paplay", "aplay"].into_iter().find(|cmd| {
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join(cmd).is_file())
+            })
+        })
+    });
+    if let Some(cmd) = bin {
+        let _ = std::process::Command::new(cmd)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(all(not(test), windows))]
+fn play_file_os(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    let script = format!("(New-Object Media.SoundPlayer '{escaped}').PlaySync()");
+    let _ = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(all(
+    not(test),
+    not(target_os = "macos"),
+    not(target_os = "linux"),
+    not(windows)
+))]
+fn play_file_os(_path: &Path) {}
+
+/// Generate a small 44.1 kHz mono 16-bit PCM WAV sweeping from `freq_start`
+/// to `freq_end` over `duration_ms` with a smooth attack/decay envelope.
+pub fn synth_tone_wav(freq_start: f64, freq_end: f64, duration_ms: u32, amplitude: f64) -> Vec<u8> {
+    let num_samples = (SAMPLE_RATE as u64 * duration_ms as u64 / 1000) as usize;
+    let data_bytes = (num_samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let mut phase = 0.0f64;
+    let fade = (num_samples / 10).max(1);
+    for i in 0..num_samples {
+        let t = i as f64 / num_samples.max(1) as f64;
+        let freq = freq_start + (freq_end - freq_start) * t;
+        phase += 2.0 * std::f64::consts::PI * freq / SAMPLE_RATE as f64;
+        let env = if i < fade {
+            i as f64 / fade as f64
+        } else {
+            ((num_samples - i) as f64 / (num_samples - fade).max(1) as f64).powf(1.4)
+        };
+        let sample = (phase.sin() * env * amplitude * i16::MAX as f64)
+            .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synth_tone_wav_has_valid_riff_header() {
+        let wav = synth_tone_wav(880.0, 880.0, 80, 0.3);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(&wav[36..40], b"data");
+        let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+        assert_eq!(wav.len(), 44 + data_len);
+        assert!(data_len > 6000);
+    }
+
+    #[test]
+    fn ensure_sound_file_materializes_and_respects_user_override() {
+        let root = std::env::temp_dir().join(format!(
+            "kata-sound-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = root.join("cache");
+        let user = root.join("user");
+        std::fs::create_dir_all(&user).unwrap();
+
+        let p1 = ensure_sound_file_in(&cache, Some(&user), "stone1.wav", STONE_WAVS[0].1)
+            .expect("materialize embedded");
+        assert_eq!(p1, cache.join("stone1.wav"));
+        assert_eq!(std::fs::read(&p1).unwrap().len(), STONE_WAVS[0].1.len());
+
+        let override_path = user.join("stone1.wav");
+        std::fs::write(&override_path, b"custom").unwrap();
+        let p2 = ensure_sound_file_in(&cache, Some(&user), "stone1.wav", STONE_WAVS[0].1)
+            .expect("prefer override");
+        assert_eq!(p2, override_path);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

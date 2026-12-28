@@ -684,3 +684,134 @@ fn query_error_clears_pending_ai_query() {
     assert!(ctrl.pending_ai_query.is_none());
     assert!(ctrl.status_message.contains("分析错误"));
 }
+
+#[test]
+fn real_default_strategy_auto_plays_after_analysis_completes() {
+    let mut ctrl = AppController::new(test_config());
+    let (pump, sink) = EventPump::new();
+    let engine = TestEngine::new(
+        sink,
+        Arc::new(|req| {
+            // Emit a partial result for move 1 first; test pushes the final
+            // result manually to verify partial results never trigger AI early.
+            if req.node == NodeId(1) {
+                Some(EngineEvent::AnalysisResult {
+                    query_id: QueryId("T1-partial".into()),
+                    node_id: req.node,
+                    generation: 0,
+                    response: Box::new(fake_response("T1-partial", 0.0, 0.5, &[("E5", 0.0, 0)])),
+                    partial: true,
+                    refine_move: None,
+                    find_alternatives: false,
+                    region_of_interest: None,
+                    ai_request_id: None,
+                })
+            } else {
+                None
+            }
+        }),
+    );
+    ctrl.install_engine(engine);
+    ctrl.mode = AppMode::Play;
+    {
+        let info = ctrl.game.player_info_mut(Color::White);
+        info.player_type = PlayerType::Ai;
+        info.subtype = "ai:default".to_string();
+    }
+
+    // Human plays Black D4: standard analysis is queued, AI defers cleanly.
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 3)));
+    assert_eq!(ctrl.game.current, NodeId(1));
+    assert_eq!(ctrl.pending_ai_node, Some(NodeId(1)));
+    assert!(ctrl.status_message.contains("思考"));
+
+    // Draining the partial analysis must NOT trigger the AI move yet.
+    pump.drain_into(&mut ctrl, 5);
+    assert_eq!(ctrl.game.current, NodeId(1));
+    assert_eq!(ctrl.pending_ai_node, Some(NodeId(1)));
+
+    // Completing analysis triggers White `ai:default` automatically.
+    pump.push(analysis_event(
+        NodeId(1),
+        fake_response("T1-final", 0.2, 0.48, &[("E5", 0.2, 0)]),
+        None,
+    ));
+    pump.drain_into(&mut ctrl, 5);
+    assert_eq!(ctrl.game.current, NodeId(2));
+    assert!(ctrl.pending_ai_node.is_none());
+    let white_mv = ctrl.game.tree.node(NodeId(2)).primary_move().unwrap();
+    assert_eq!(white_mv.player, Color::White);
+    assert_eq!(white_mv.to_gtp(), "E5");
+    assert_eq!(
+        ctrl.take_pending_sounds(),
+        vec![
+            crate::controller::SoundEffect::Stone,
+            crate::controller::SoundEffect::Stone
+        ]
+    );
+}
+
+#[test]
+fn new_game_with_black_ai_auto_plays_first_move() {
+    let mut ctrl = AppController::new(test_config());
+    let (pump, sink) = EventPump::new();
+    let engine = TestEngine::new(sink, Arc::new(|_| None));
+    ctrl.install_engine(engine);
+
+    ctrl.dispatch(UserAction::NewGame(NewGameParams {
+        board_size: BoardSize::square(9),
+        komi: 6.5,
+        handicap: 0,
+        ruleset: kata_core::Ruleset::Japanese,
+        black_type: PlayerType::Ai,
+        black_subtype: "ai:default".to_string(),
+        white_type: PlayerType::Human,
+        white_subtype: "game:normal".to_string(),
+    }));
+    assert_eq!(ctrl.game.current, NodeId(0));
+    assert_eq!(ctrl.pending_ai_node, Some(NodeId(0)));
+
+    let mut ev = analysis_event(
+        NodeId(0),
+        fake_response("T1", 0.0, 0.5, &[("E5", 0.0, 0)]),
+        None,
+    );
+    // `NewGame` calls `engine.on_new_game()`, bumping generation from 0 -> 1.
+    if let EngineEvent::AnalysisResult { generation, .. } = &mut ev {
+        *generation = 1;
+    }
+    pump.push(ev);
+    pump.drain_into(&mut ctrl, 5);
+    assert_eq!(ctrl.game.current, NodeId(1));
+    assert!(ctrl.pending_ai_node.is_none());
+    let black_mv = ctrl.game.tree.node(NodeId(1)).primary_move().unwrap();
+    assert_eq!(black_mv.player, Color::Black);
+    assert_eq!(black_mv.to_gtp(), "E5");
+}
+
+#[test]
+fn capture_emits_capture_sound_and_toggle_persists() {
+    let mut ctrl = AppController::new(test_config());
+    let (_pump, sink) = EventPump::new();
+    let engine = TestEngine::new(sink, Arc::new(|_| None));
+    ctrl.install_engine(engine);
+    ctrl.mode = AppMode::Analyze;
+    // Surround a White stone at (1, 0) on a 9x9 board and capture it with Black.
+    ctrl.game = kata_core::Game::new(BoardSize::square(9), 6.5, kata_core::Ruleset::Japanese, 0);
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(0, 0))); // B
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(1, 0))); // W
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(2, 0))); // B
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(8, 8))); // W
+    let _ = ctrl.take_pending_sounds();
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(1, 1))); // B captures W (1,0)
+    assert_eq!(
+        ctrl.take_pending_sounds(),
+        vec![crate::controller::SoundEffect::Capture]
+    );
+
+    assert!(ctrl.config.general.stone_sound);
+    ctrl.dispatch(UserAction::ToggleStoneSound);
+    assert!(!ctrl.config.general.stone_sound);
+    ctrl.dispatch(UserAction::ToggleStoneSound);
+    assert!(ctrl.config.general.stone_sound);
+}

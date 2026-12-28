@@ -141,7 +141,7 @@ fn file_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, 
             state.modals.request(ModalId::Teacher);
         }
         if ui
-            .menu_item(tr(lang, "计时设置", "Timer settings"))
+            .menu_item(tr(lang, "计时与音效", "Timer & sound"))
             .shortcut(cpui::Shortcut::new(cpui::Key::F5))
             .clicked()
         {
@@ -201,7 +201,7 @@ fn overlay_quick_toggles(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) 
         }
         if pill_button(
             ui,
-            "Policy",
+            &tr(lang, "直觉", "Policy"),
             overlays.policy,
             &tr(lang, "显示策略热图 (R)", "Policy heatmap (R)"),
         ) {
@@ -281,6 +281,14 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         {
             state.modals.request(ModalId::Engine);
         }
+        if pill_button(
+            ui,
+            &tr(lang, "落子音", "Sound"),
+            ctrl.config.general.stone_sound,
+            &tr(lang, "开关下棋落子与提子音效", "Toggle stone placement sound"),
+        ) {
+            ctrl.dispatch(UserAction::ToggleStoneSound);
+        }
         // Cycle the board visual theme.
         if ui
             .button(tr(lang, "主题", "Theme"))
@@ -338,26 +346,29 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
 
 fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
     let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
     let pondering = ctrl.pondering;
     let (label, color) = match &ctrl.engine_status {
         kata_engine::EngineStatus::Ready => {
             if ctrl.queries_remaining > 0 || pondering {
-                ("分析中", Color::hex(0xE6661A))
+                (tr(lang, "分析中", "Analyzing"), Color::hex(0xE6661A))
             } else {
-                ("引擎就绪", t.success)
+                (tr(lang, "引擎就绪", "Ready"), t.success)
             }
         }
-        kata_engine::EngineStatus::Error(_) => ("引擎错误", t.danger),
-        kata_engine::EngineStatus::Stopped => ("引擎停止", t.muted_foreground),
+        kata_engine::EngineStatus::Error(_) => (tr(lang, "引擎错误", "Error"), t.danger),
+        kata_engine::EngineStatus::Stopped => (tr(lang, "引擎停止", "Stopped"), t.muted_foreground),
         kata_engine::EngineStatus::Starting | kata_engine::EngineStatus::Connecting => {
-            ("连接中", t.warning)
+            (tr(lang, "连接中", "Starting"), t.warning)
         }
-        kata_engine::EngineStatus::Reconnecting { .. } => ("重连中", t.warning),
+        kata_engine::EngineStatus::Reconnecting { .. } => {
+            (tr(lang, "重连中", "Reconnecting"), t.warning)
+        }
     };
     let text = if ctrl.queries_remaining > 0 {
         format!("{label} · {n}", n = ctrl.queries_remaining)
     } else {
-        label.to_string()
+        label
     };
     badge_pill(ui, &text, color, t.foreground);
 }
@@ -366,31 +377,47 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
 /// total visits + v/s, ruleset & komi.
 pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
     let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
     let status_text = match &ctrl.engine_status {
-        kata_engine::EngineStatus::Stopped => "引擎未启动".to_string(),
-        kata_engine::EngineStatus::Starting => "引擎启动中（首次可能需要 GPU 调优）".to_string(),
-        kata_engine::EngineStatus::Ready => "引擎就绪".to_string(),
-        kata_engine::EngineStatus::Connecting => "连接引擎中".to_string(),
-        kata_engine::EngineStatus::Reconnecting { attempt } => format!("重连中（第 {attempt} 次）"),
-        kata_engine::EngineStatus::Error(msg) => format!("引擎错误: {msg}"),
+        kata_engine::EngineStatus::Stopped => tr(lang, "引擎未启动", "Engine stopped"),
+        kata_engine::EngineStatus::Starting => tr(
+            lang,
+            "引擎启动中（首次可能需要 GPU 调优）",
+            "Starting engine (first run may tune GPU)",
+        ),
+        kata_engine::EngineStatus::Ready => tr(lang, "引擎就绪", "Engine ready"),
+        kata_engine::EngineStatus::Connecting => tr(lang, "连接引擎中", "Connecting"),
+        kata_engine::EngineStatus::Reconnecting { attempt } => match lang {
+            Lang::ZhCn => format!("重连中（第 {attempt} 次）"),
+            Lang::En => format!("Reconnecting (#{attempt})"),
+        },
+        kata_engine::EngineStatus::Error(msg) => match lang {
+            Lang::ZhCn => format!("引擎错误: {msg}"),
+            Lang::En => format!("Engine error: {msg}"),
+        },
     };
     let visits = ctrl.game.tree.node(ctrl.game.current).analysis.root_visits();
     let visits_text = if visits > 0 {
-        format!("总计算量 {}", kata_core::format_visits(visits))
+        format!(
+            "{} {}",
+            tr(lang, "总计算量", "Visits"),
+            kata_core::format_visits(visits)
+        )
     } else {
         String::new()
     };
     let rate_text = ctrl
         .visits_per_second
-        .map(|r| format!("{:.0} v/s", r.max(0.0)))
+        .map(|r| format!("{:.0} {}", r.max(0.0), tr(lang, "次/秒", "v/s")))
         .unwrap_or_default();
+    let ruleset_label = kata_core::tr(lang, &ctrl.game.tree.ruleset.as_canonical_str());
     let rules = format!(
-        "{} · 贴目 {:.1}",
-        ctrl.game.tree.ruleset.as_canonical_str(),
+        "{ruleset_label} · {} {:.1}",
+        tr(lang, "贴目", "Komi"),
         ctrl.game.tree.komi
     );
     let queue_text = if ctrl.queries_remaining > 0 {
-        format!("队列 {}", ctrl.queries_remaining)
+        format!("{} {}", tr(lang, "队列", "Queue"), ctrl.queries_remaining)
     } else {
         String::new()
     };

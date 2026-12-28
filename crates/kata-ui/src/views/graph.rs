@@ -70,7 +70,7 @@ pub fn declare(
         let canvas = ui
             .canvas(Sizing::FILL, 128)
             .track_pointer()
-            .paint(|p| paint_graph(&vm, state, p));
+            .paint(|p| paint_graph(&vm, state, lang, p));
         // Click or drag jumps to the move under the pointer (drag-scrub).
         let pointer_down = canvas.hovered() && ui.input().down;
         if (canvas.clicked() || pointer_down)
@@ -99,13 +99,23 @@ fn node_at_x(vm: &GraphViewModel, local_x: f32, width: f32) -> Option<NodeId> {
     vm.points.get(idx).map(|p| p.node)
 }
 
-fn paint_graph(vm: &GraphViewModel, state: &GraphState, p: &mut cpui::Painter<'_>) {
+fn paint_graph(
+    vm: &GraphViewModel,
+    state: &GraphState,
+    lang: kata_core::Lang,
+    p: &mut cpui::Painter<'_>,
+) {
     let t = p.theme();
     let (muted_fg, muted, grid_color) = (t.muted_foreground, t.muted, t.border);
     let (w, h) = p.size();
     p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, muted);
     let pad = 6.0;
-    let usable_w = (w - pad * 2.0 - 26.0).max(1.0);
+    let right_gutter = if matches!(lang, kata_core::Lang::ZhCn) {
+        32.0
+    } else {
+        26.0
+    };
+    let usable_w = (w - pad * 2.0 - right_gutter).max(1.0);
     let usable_h = (h - pad * 2.0).max(1.0);
 
     // Score maps +-15 points onto the full height; winrate 0..1.
@@ -127,10 +137,10 @@ fn paint_graph(vm: &GraphViewModel, state: &GraphState, p: &mut cpui::Painter<'_
 
     // Midlines: 50% winrate and Jigo.
     let mid = pad + usable_h * 0.5;
-    p.line((pad, mid), (w - pad - 26.0, mid), 1.0, grid_color);
+    p.line((pad, mid), (w - pad - right_gutter, mid), 1.0, grid_color);
     for frac in [0.3, 0.7] {
         let y = pad + usable_h * frac;
-        p.line((pad, y), (w - pad - 26.0, y), 0.5, grid_color.alpha(0.5));
+        p.line((pad, y), (w - pad - right_gutter, y), 0.5, grid_color.alpha(0.5));
     }
 
     // Dynamic labels (B+5 / Jigo / W+5 on the score axis, 70% / 30% on the
@@ -139,10 +149,11 @@ fn paint_graph(vm: &GraphViewModel, state: &GraphState, p: &mut cpui::Painter<'_
     p.text(font, (pad + 2.0, pad), "70%", muted_fg);
     p.text(font, (pad + 2.0, mid - 10.0), "50%", muted_fg);
     p.text(font, (pad + 2.0, h - pad - 10.0), "30%", muted_fg);
-    let lx = w - pad - 24.0;
-    p.text(font, (lx, pad), "B+15", muted_fg);
-    p.text(font, (lx, mid - 10.0), "Jigo", muted_fg);
-    p.text(font, (lx, h - pad - 10.0), "W+15", muted_fg);
+    let lx = w - pad - right_gutter + 2.0;
+    let is_zh = matches!(lang, kata_core::Lang::ZhCn);
+    p.text(font, (lx, pad), if is_zh { "黑+15" } else { "B+15" }, muted_fg);
+    p.text(font, (lx, mid - 10.0), if is_zh { "和棋" } else { "Jigo" }, muted_fg);
+    p.text(font, (lx, h - pad - 10.0), if is_zh { "白+15" } else { "W+15" }, muted_fg);
 
     // Draw both curves.
     let mut draw_curve = |get: &dyn Fn(&crate::view_model::GraphPoint) -> f64,

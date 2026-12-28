@@ -401,7 +401,11 @@ impl BoardViewModel {
         // Pass / game-end center badge.
         let end_badge = game
             .end_result_with_lang(ctrl.config.general.parsed_lang())
-            .or_else(|| last_move_is_pass.then(|| "Pass".to_string()));
+            .or_else(|| {
+                last_move_is_pass.then(|| {
+                    kata_core::tr(ctrl.config.general.parsed_lang(), "board-pass")
+                })
+            });
 
         Self {
             board_size: size,

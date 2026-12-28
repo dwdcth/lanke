@@ -6,7 +6,7 @@
 use kata_core::{AppMode, Game, MistakeNavigation, Move, NodeId, SgfSaveOptions, tsumego_frame_nodes};
 
 use crate::actions::{ExtraAnalysisKind, NewGameParams, OverlayKind, UserAction};
-use crate::controller::{AppController, apply_player_info};
+use crate::controller::{AppController, SoundEffect, apply_player_info};
 use kata_engine::EngineStatus;
 use std::path::Path;
 
@@ -42,6 +42,7 @@ impl AppController {
         match action {
             UserAction::PlayIntersection(coord) => self.play_intersection(coord),
             UserAction::Pass => {
+                self.clear_pending_ai();
                 let player = self.game.next_player();
                 match self.game.play(Move::pass(player), false) {
                     Ok(node) => {
@@ -56,12 +57,14 @@ impl AppController {
                 }
             }
             UserAction::Resign => {
+                self.clear_pending_ai();
                 let player = self.game.next_player();
                 self.game.resign(player);
                 self.set_status(format!("{} 方认输", player.as_str()));
                 self.bump_board();
             }
             UserAction::Undo(n) => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 self.game.undo(n);
                 // Smart 2-ply undo in Play vs AI: land on the human's turn.
@@ -69,11 +72,13 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::Redo(n) => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 self.game.redo(n);
                 self.bump_board();
             }
             UserAction::SwitchBranch(dir) => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 self.switch_branch(dir);
                 self.bump_board();
@@ -89,11 +94,13 @@ impl AppController {
                 self.stop_all_analysis();
             }
             UserAction::UndoToBranch => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 self.game.undo_to_branch();
                 self.bump_board();
             }
             UserAction::UndoToMainBranch => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 self.game.undo_to_main_branch();
                 self.bump_board();
@@ -102,11 +109,13 @@ impl AppController {
                 if let Err(e) = self.game.set_current_node(id) {
                     self.set_status(format!("无法跳转: {e}"));
                 } else {
+                    self.clear_pending_ai();
                     self.animating_pv = None;
                     self.bump_board();
                 }
             }
             UserAction::PrevMistake => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 let threshold = self.mistake_threshold();
                 self.game
@@ -114,6 +123,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::NextMistake => {
+                self.clear_pending_ai();
                 self.animating_pv = None;
                 let threshold = self.mistake_threshold();
                 self.game.find_mistake(MistakeNavigation::Next, threshold);
@@ -243,6 +253,10 @@ impl AppController {
                 self.config.ui_state.dark_mode = !self.config.ui_state.dark_mode;
                 self.persist_config();
             }
+            UserAction::ToggleStoneSound => {
+                self.config.general.stone_sound = !self.config.general.stone_sound;
+                self.persist_config();
+            }
         }
     }
 
@@ -328,9 +342,18 @@ impl AppController {
     }
 
     fn play_intersection(&mut self, coord: kata_core::Coord) {
+        self.clear_pending_ai();
         let player = self.game.next_player();
+        let before_prisoners = self.game.board.prisoners_black + self.game.board.prisoners_white;
         match self.game.play(Move::play(player, coord.x, coord.y), false) {
             Ok(node) => {
+                let after_prisoners =
+                    self.game.board.prisoners_black + self.game.board.prisoners_white;
+                self.push_sound(if after_prisoners > before_prisoners {
+                    SoundEffect::Capture
+                } else {
+                    SoundEffect::Stone
+                });
                 self.after_move_played(node);
                 // P0-6: a taught human's move must survive the auto-undo
                 // verdict before the AI opponent takes its turn.
@@ -422,6 +445,7 @@ impl AppController {
         );
         self.persist_config();
         self.start_game(game, None, AppMode::Play);
+        self.maybe_trigger_ai_turn();
     }
 
     fn start_game(&mut self, game: Game, sgf_filename: Option<std::path::PathBuf>, mode: AppMode) {
@@ -431,7 +455,7 @@ impl AppController {
         self.mode = mode;
         self.rotation = 0;
         self.hover_coord = None;
-        self.pending_ai_query = None;
+        self.clear_pending_ai();
         self.game = game;
         self.game.sgf_filename = sgf_filename;
         if let Some(engine) = &self.engine {
@@ -560,6 +584,7 @@ impl AppController {
         }
         self.engine = None;
         self.pondering = false;
+        self.clear_pending_ai();
         self.engine_status = EngineStatus::Stopped;
         if self.ensure_engine() {
             self.set_status("引擎配置已更新并重启");

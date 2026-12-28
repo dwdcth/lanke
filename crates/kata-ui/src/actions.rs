@@ -89,4 +89,5 @@ pub enum UserAction {
         subtype: String,
     },
     ToggleDarkMode,
+    ToggleStoneSound,
 }

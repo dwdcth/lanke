@@ -11,7 +11,7 @@ use kata_core::{
 };
 use kata_engine::{EngineEvent, EngineStatus, QueryOptions};
 
-use crate::controller::{AppController, EngineRecovery, PendingAiQuery};
+use crate::controller::{AppController, EngineRecovery, PendingAiQuery, SoundEffect};
 
 /// Outcome of one AI move attempt.
 pub(crate) enum AiStep {
@@ -108,7 +108,7 @@ impl AppController {
         opts.region_of_interest = self.game.region_of_interest;
         let visits_str = visits.to_string();
         if self.request_node_analysis(node, opts) {
-            self.set_status(format!("追加分析: {visits_str} visits"));
+            self.set_status(format!("追加分析: {visits_str} 计算量"));
         }
     }
 
@@ -145,7 +145,7 @@ impl AppController {
                 self.request_node_analysis(node, opts);
             }
         }
-        self.set_status(format!("均衡分析: {visits} visits"));
+        self.set_status(format!("均衡分析: {visits} 计算量"));
     }
 
     /// "Sweep": quickly analyze every plausible move from the current node.
@@ -194,7 +194,7 @@ impl AppController {
             opts.next_move = Some(mv);
             self.request_node_analysis(node, opts);
         }
-        self.set_status(format!("扫描分析: {visits} visits"));
+        self.set_status(format!("扫描分析: {visits} 计算量"));
     }
 
     /// "Find alternatives": re-analyze the position while avoiding known moves.
@@ -211,6 +211,7 @@ impl AppController {
     pub(crate) fn stop_all_analysis(&mut self) {
         self.pondering = false;
         self.selfplaying = false;
+        self.clear_pending_ai();
         if let Some(engine) = &self.engine {
             engine.stop_pondering();
             // Bulk-cancel every outstanding query, whole-game queues too.
@@ -266,8 +267,8 @@ impl AppController {
             self.request_node_analysis(node, opts);
         }
         match move_range {
-            Some((a, b)) => self.set_status(format!("区间分析 {a}-{b}: {visits} visits")),
-            None => self.set_status(format!("整局分析: {visits} visits")),
+            Some((a, b)) => self.set_status(format!("区间分析 {a}-{b}: {visits} 计算量")),
+            None => self.set_status(format!("整局分析: {visits} 计算量")),
         }
     }
 
@@ -310,17 +311,38 @@ impl AppController {
                 .as_ref()
                 .is_some_and(|e| e.capabilities().human_model_configured == Some(false))
         {
-            self.set_status(format!("AI 策略 {strategy_key} 需要人类模型，但引擎未配置"));
+            let label = kata_core::tr(self.config.general.parsed_lang(), &strategy_key);
+            self.set_status(format!("AI 策略 {label} 需要人类模型，但引擎未配置"));
+            self.clear_pending_ai();
             self.selfplaying = false;
             return AiStep::Stopped;
+        }
+        // Wait for complete standard analysis when a non-extra-query strategy
+        // already has partial results in flight (do not block Ready mock
+        // strategies whose nodes have no analysis at all).
+        let needs_extra_query = self
+            .ai_registry
+            .get(&strategy_key)
+            .is_some_and(|s| s.metadata().needs_extra_query);
+        if !needs_extra_query {
+            let analysis = &self.game.tree.node(node).analysis;
+            if analysis.exists() && !analysis.is_complete() {
+                self.pending_ai_node = Some(node);
+                self.set_status("AI 思考中…");
+                return AiStep::Queried;
+            }
         }
         let mut rng = rand::thread_rng();
         match self
             .ai_registry
             .plan_move(&strategy_key, &self.game, node, &settings, &mut rng)
         {
-            Ok(AiMovePlan::Ready(decision)) => self.play_ai_decision(node, decision),
+            Ok(AiMovePlan::Ready(decision)) => {
+                self.pending_ai_node = None;
+                self.play_ai_decision(node, decision)
+            }
             Ok(AiMovePlan::NeedQuery { opts, .. }) => {
+                self.pending_ai_node = None;
                 if !self.ensure_engine() {
                     self.set_status("引擎未启动，无法生成 AI 着法");
                     self.selfplaying = false;
@@ -344,7 +366,24 @@ impl AppController {
                     }
                 }
             }
+            Err(kata_ai::AiError::AnalysisMissing) => {
+                // Non-extra-query strategies (including `ai:default`) depend on
+                // KataGo's async analysis of `node`: queue it if needed and
+                // resume automatically once `on_analysis_result` completes.
+                let already_requested = self.game.tree.node(node).analysis_visits_requested > 0
+                    && self.queries_remaining > 0;
+                if !already_requested && !self.analyze_node(node, false, PRIORITY_DEFAULT) {
+                    self.pending_ai_node = None;
+                    self.selfplaying = false;
+                    return AiStep::Stopped;
+                }
+                self.pending_ai_node = Some(node);
+                self.set_status("AI 思考中…");
+                AiStep::Queried
+            }
             Err(e) => {
+                self.pending_ai_node = None;
+                self.selfplaying = false;
                 self.set_status(format!("AI 策略错误: {e}"));
                 AiStep::Stopped
             }
@@ -353,10 +392,26 @@ impl AppController {
 
     /// Play a chosen AI decision on the board. Returns the new child node.
     fn play_ai_decision(&mut self, node: NodeId, decision: AiMoveDecision) -> AiStep {
-        self.pending_ai_query = None;
+        self.clear_pending_ai();
+        if self.status_message == "AI 思考中…" {
+            self.status_message.clear();
+        }
+        let before_prisoners = self.game.board.prisoners_black + self.game.board.prisoners_white;
+        let is_pass = decision.mv.is_pass();
         let child = if self.game.current == node {
             match self.game.play(decision.mv, false) {
-                Ok(child) => Some(child),
+                Ok(child) => {
+                    if !is_pass && !self.selfplaying {
+                        let after_prisoners =
+                            self.game.board.prisoners_black + self.game.board.prisoners_white;
+                        self.push_sound(if after_prisoners > before_prisoners {
+                            SoundEffect::Capture
+                        } else {
+                            SoundEffect::Stone
+                        });
+                    }
+                    Some(child)
+                }
                 Err(e) => {
                     self.set_status(format!("AI 落子非法: {e}"));
                     None
@@ -404,7 +459,13 @@ impl AppController {
 
     /// In Play mode, hand the turn to the AI when it is its move.
     pub fn maybe_trigger_ai_turn(&mut self) {
-        if self.mode != AppMode::Play || self.pending_ai_query.is_some() || self.selfplaying {
+        if self.mode != AppMode::Play
+            || self.pending_ai_query.is_some()
+            || self.pending_ai_node.is_some()
+            || self.selfplaying
+            || self.game.end_result().is_some()
+            || !self.game.tree.ordered_children(self.game.current).is_empty()
+        {
             return;
         }
         let next = self.game.next_player();
@@ -452,6 +513,7 @@ impl AppController {
                 {
                     self.pending_ai_query = None;
                 }
+                self.pending_ai_node = None;
                 self.set_status(format!("分析错误: {message}"));
             }
             EngineEvent::StatusChanged { status, .. } => {
@@ -464,6 +526,7 @@ impl AppController {
                 allow_recovery,
             } => {
                 self.pondering = false;
+                self.clear_pending_ai();
                 self.engine_status = EngineStatus::Error(message.clone());
                 if allow_recovery && self.config.engine.allow_recovery {
                     self.engine_recovery = Some(EngineRecovery {
@@ -560,7 +623,9 @@ impl AppController {
         // Teaching auto-undo once the (complete) analysis of the played move
         // is in — only for a taught player's leaf move in a running game, and
         // the AI opponent waits for the verdict (P0-6).
+        let mut teaching_undid = false;
         if !partial
+            && !pending_ai
             && self.mode == AppMode::Play
             && node_id == self.game.current
             && let Some(mv) = self.game.tree.node(node_id).primary_move()
@@ -571,8 +636,23 @@ impl AppController {
             let trainer = self.config.trainer.clone();
             if let Some(true) = self.game.analyze_undo(node_id, &trainer) {
                 let label = mv.to_gtp();
+                self.pending_ai_node = None;
                 self.set_status(format!("教学模式: 收回 {label}（失误过大）"));
-            } else {
+                teaching_undid = true;
+            }
+        }
+        // Resume deferred AI turn once standard analysis completes.
+        if !partial && !pending_ai && !teaching_undid {
+            if self.pending_ai_node == Some(node_id) {
+                self.pending_ai_node = None;
+                if node_id == self.game.current && self.game.end_result().is_none() {
+                    self.request_ai_move(node_id);
+                }
+            } else if self.mode == AppMode::Play
+                && node_id == self.game.current
+                && self.game.tree.ordered_children(node_id).is_empty()
+                && self.game.end_result().is_none()
+            {
                 self.maybe_trigger_ai_turn();
             }
         }

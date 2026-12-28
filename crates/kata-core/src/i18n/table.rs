@@ -109,7 +109,7 @@ pub(super) static MESSAGES: &[(&str, &str, &str)] = &[
     ("ai:simple", "Simple Style", "简明风格"),
     ("ai:settle", "Settling Style", "定型风格"),
     ("ai:jigo", "KataJigo", "Kata控目"),
-    ("ai:antimirror", "KataAntiMirror", "KataAntiMirror"),
+    ("ai:antimirror", "KataAntiMirror", "破模仿棋"),
     ("ai:scoreloss", "Score Loss", "目数损失"),
     ("ai:policy", "Policy", "直觉"),
     ("ai:p:weighted", "Policy Weighted", "直觉权重"),

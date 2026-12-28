@@ -196,6 +196,19 @@ impl KataApp {
         }
     }
 
+    fn flush_pending_sounds(&mut self) {
+        let sounds = self.controller.take_pending_sounds();
+        if !self.controller.config.general.stone_sound {
+            return;
+        }
+        for effect in sounds {
+            match effect {
+                crate::controller::SoundEffect::Stone => self.sound.play_stone(),
+                crate::controller::SoundEffect::Capture => self.sound.play_capture(),
+            }
+        }
+    }
+
     fn tick(&mut self, ui: &mut Ui<'_>) {
         let now = Instant::now();
         let dt = self
@@ -375,6 +388,7 @@ impl App for KataApp {
         if app.windows().is_empty() {
             app.quit();
         }
+        self.flush_pending_sounds();
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -441,6 +455,7 @@ impl App for KataApp {
         self.sidebar_w = sidebar_w;
         self.poll_download_requests();
         self.controller.end_deferred_frame();
+        self.flush_pending_sounds();
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {

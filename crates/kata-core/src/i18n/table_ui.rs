@@ -1,6 +1,36 @@
 //! UI message table part 2 (dialogs, settings, errors, downloads).
 
 pub(super) static MESSAGES_UI: &[(&str, &str, &str)] = &[
+    // -- AI parameter labels
+    ("ai/param/automatic", "Automatic", "自动计算让子优势"),
+    ("ai/param/pda", "Playout doubling (PDA)", "让子优势 (PDA)"),
+    ("ai/param/target_score", "Target score", "目标胜目"),
+    ("ai/param/strength", "Strength", "棋力强度"),
+    ("ai/param/opening_moves", "Opening moves", "布局随机手数"),
+    ("ai/param/max_points_lost", "Max points lost", "最大允许损目"),
+    ("ai/param/min_visits", "Min visits", "最小计算量"),
+    ("ai/param/settled_weight", "Settled weight", "己方定型权重"),
+    ("ai/param/opponent_fac", "Opponent factor", "对方定型系数"),
+    ("ai/param/attach_penalty", "Attach penalty", "避免碰棋惩罚"),
+    ("ai/param/tenuki_penalty", "Tenuki penalty", "避免脱先惩罚"),
+    ("ai/param/weaken_fac", "Weaken factor", "降力系数"),
+    ("ai/param/pick_override", "Pick override", "高直觉保底阈值"),
+    (
+        "ai/param/pick_override_two",
+        "Pick override 2",
+        "次高直觉保底阈值",
+    ),
+    ("ai/param/lower_bound", "Lower bound", "直觉概率下限"),
+    ("ai/param/pick_n", "Pick N", "随机抽样数"),
+    ("ai/param/pick_frac", "Pick fraction", "随机抽样比例"),
+    ("ai/param/endgame", "Endgame", "官子停用比例"),
+    ("ai/param/stddev", "Stddev", "局部范围标准差"),
+    ("ai/param/threshold", "Line threshold", "路数分界线"),
+    ("ai/param/line_weight", "Line weight", "边路惩罚权重"),
+    ("ai/param/kyu_rank", "Rank", "目标段级位"),
+    ("ai/param/human_kyu_rank", "Human rank", "模仿段级位"),
+    ("ai/param/modern_style", "Modern style", "现代 AI 布局风格"),
+    ("ai/param/pro_year", "Pro year", "职业棋谱年份"),
     // -- AI settings dialog
     ("ai settings", "Advanced AI Settings", "高级AI设置"),
     ("Select AI", "Select AI strategy to configure", "选择AI设置"),
