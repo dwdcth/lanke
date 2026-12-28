@@ -93,6 +93,22 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         overlay_quick_toggles(ui, ctrl, lang);
         analysis_options_menu(ui, ctrl, state, lang);
         ui.spacer();
+        // Phase B: progressive hint button (H: 0->1->2->3->0).
+        let hint_tier = ctrl.hint.tier;
+        let hint_label = if hint_tier > 0 {
+            format!("{} {hint_tier}/3", tr_ui(lang, "hint:btn"))
+        } else {
+            tr_ui(lang, "hint:btn")
+        };
+        let mut hint_btn = ui.button(hint_label).icon(IconName::Sparkle).small();
+        if hint_tier > 0 {
+            hint_btn = hint_btn.variant(ButtonVariant::Secondary);
+        } else {
+            hint_btn = hint_btn.ghost();
+        }
+        if hint_btn.tooltip("H").clicked() {
+            ctrl.dispatch(UserAction::RequestProgressiveHint);
+        }
         // Draft (试下推演) toggle & emergency refresh.
         let in_draft = ctrl.game.is_in_draft();
         let mut draft_btn = ui
@@ -418,6 +434,20 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 .clicked()
             {
                 state.modals.request(ModalId::Records);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "joseki:title"))
+                .icon(IconName::Bookmark)
+                .clicked()
+            {
+                state.modals.request(ModalId::Joseki);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "dojo:title"))
+                .icon(IconName::FileText)
+                .clicked()
+            {
+                state.modals.request(ModalId::Dojo);
             }
             ui.menu_separator();
             if ui

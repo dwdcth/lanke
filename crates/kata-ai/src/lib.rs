@@ -1,6 +1,8 @@
 pub mod annotate;
 pub mod coach;
+pub mod dojo_judge;
 pub mod error;
+pub mod hint;
 pub mod rank;
 pub mod registry;
 pub mod report;
@@ -31,7 +33,11 @@ pub use coach::sanitize::{
 };
 pub use coach::service::{CoachPipeline, PipelineState};
 pub use coach::verdict::{VerdictGrade, best_point_note, hand_verdict, verdict_lead};
+pub use dojo_judge::{DojoVerdict, judge_from_analysis, judge_from_solution_tree};
 pub use error::AiError;
+pub use hint::{
+    FocusBox, HintCandidate, HintTier, ProgressiveHint, compute_progressive_hint,
+};
 pub use rank::{
     AI_INFLUENCE_ELO_GRID, AI_LOCAL_ELO_GRID, AI_PICK_ELO_GRID, AI_SCORELOSS_ELO,
     AI_TENUKI_ELO_GRID, AI_TERRITORY_ELO_GRID, AI_WEIGHTED_ELO, CALIBRATED_RANK_ELO, EloGrid,

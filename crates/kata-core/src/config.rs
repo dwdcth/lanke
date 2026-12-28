@@ -319,6 +319,74 @@ pub struct RecordsConfig {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// Joseki dictionary & drill settings (Phase B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JosekiConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active_pack_paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub show_ai_delta: bool,
+    #[serde(default = "default_joseki_window")]
+    pub corner_window_size: u8,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+const fn default_joseki_window() -> u8 {
+    9
+}
+
+impl Default for JosekiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            active_pack_paths: Vec::new(),
+            show_ai_delta: true,
+            corner_window_size: default_joseki_window(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Tsumego/Tesuji/Endgame Dojo settings (Phase B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DojoConfig {
+    #[serde(default)]
+    pub dir: String,
+    #[serde(default = "default_dojo_daily_new")]
+    pub daily_new_limit: u32,
+    #[serde(default = "default_dojo_judge_visits")]
+    pub default_judge_visits: u32,
+    #[serde(default = "default_dojo_extract_loss")]
+    pub auto_extract_blunder_loss: f64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+const fn default_dojo_daily_new() -> u32 {
+    20
+}
+const fn default_dojo_judge_visits() -> u32 {
+    200
+}
+const fn default_dojo_extract_loss() -> f64 {
+    5.0
+}
+
+impl Default for DojoConfig {
+    fn default() -> Self {
+        Self {
+            dir: String::new(),
+            daily_new_limit: default_dojo_daily_new(),
+            default_judge_visits: default_dojo_judge_visits(),
+            auto_extract_blunder_loss: default_dojo_extract_loss(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 impl GeneralConfig {
     pub fn parsed_lang(&self) -> Lang {
         Lang::parse(&self.lang)
@@ -690,6 +758,10 @@ pub struct Config {
     pub coach: CoachConfig,
     #[serde(default)]
     pub records: RecordsConfig,
+    #[serde(default)]
+    pub joseki: JosekiConfig,
+    #[serde(default)]
+    pub dojo: DojoConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
     /// Preserve unknown top-level sections from upstream KaTrain config.json.

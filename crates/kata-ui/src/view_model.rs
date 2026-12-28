@@ -157,6 +157,9 @@ pub struct BoardViewModel {
     /// M8-20: policy of the pass move (last element of the raw policy array)
     /// while the policy heatmap is shown; drives the pass indicator ring.
     pub pass_policy: Option<f32>,
+    // --- Phase B: 3-tier progressive hint overlay ---
+    pub hint_focus_box: Option<kata_ai::FocusBox>,
+    pub hint_candidates: Vec<(Coord, String)>,
 }
 
 /// Upstream `badukpan.format_loss` (badukpan.py:882-890).
@@ -581,6 +584,26 @@ impl BoardViewModel {
             loss_marks,
             colourblind,
             pass_policy,
+            hint_focus_box: (ctrl.hint.node_id == Some(node_id)).then_some(ctrl.hint.focus_box).flatten(),
+            hint_candidates: if ctrl.hint.node_id == Some(node_id) {
+                ctrl.hint
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        c.coord.map(|coord| {
+                            let tag = if ctrl.hint.tier == 3 {
+                                "★".to_string()
+                            } else {
+                                (i + 1).to_string()
+                            };
+                            (coord, tag)
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 }

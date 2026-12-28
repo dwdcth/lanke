@@ -805,3 +805,53 @@ fn visual_17_modal_coach_diag() {
     app.ui.modals.request(ModalId::CoachSettings);
     snapshot_scene("17_modal_coach_diag.png", &mut app, true, 8.0, 500);
 }
+
+/// Phase B: Tier-1 5x5 progressive hint focus box on board + studio Joseki tab.
+#[test]
+fn visual_18_hint_focus_box() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::RefreshJoseki);
+    ctrl.dispatch(crate::actions::UserAction::RequestProgressiveHint);
+    let mut app = studio_app(ctrl, true);
+    app.ui.set_info_tab_index(3); // Joseki tab
+    snapshot_scene("18_hint_focus_box.png", &mut app, true, 10.0, 800);
+}
+
+/// Phase B: Joseki Dictionary & Drill right sheet (showing active match card + drill progress).
+#[test]
+fn visual_19_sheet_joseki() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::StartJosekiDrill(Some("星位".into())));
+    if let Some(expected0) = ctrl
+        .joseki
+        .drill
+        .as_ref()
+        .and_then(|d| d.expected_next().first().map(|(c, _, _)| *c))
+    {
+        ctrl.dispatch(crate::actions::UserAction::PlayIntersection(expected0));
+    }
+    ctrl.dispatch(crate::actions::UserAction::RefreshJoseki);
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Joseki);
+    snapshot_scene("19_sheet_joseki.png", &mut app, false, 8.0, 500);
+}
+
+/// Phase B: Life & Death Dojo right sheet (temp-dir isolated starters + active solver).
+#[test]
+fn visual_20_sheet_dojo() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("kata_rs_vis_dojo_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem("builtin_ld_01_eye_point".into()));
+    ctrl.dispatch(crate::actions::UserAction::PlayDojoMove(kata_core::Coord::new(1, 0)));
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Dojo);
+    snapshot_scene("20_sheet_dojo.png", &mut app, false, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}

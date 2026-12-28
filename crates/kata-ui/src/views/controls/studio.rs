@@ -480,7 +480,8 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                         group.item(0, tr_key(lang, "tab:info"));
                         group.item(1, tr_ui(lang, "candidates"));
                         group.item(2, tr_ui(lang, "coach:tab"));
-                        group.item(3, tr_key(lang, "tab:notes"));
+                        group.item(3, tr_ui(lang, "joseki:tab"));
+                        group.item(4, tr_key(lang, "tab:notes"));
                     });
                     if changed {
                         state.set_info_tab_index(tab);
@@ -509,7 +510,8 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                 match tab {
                     1 => candidates_tab(ui, ctrl, state),
                     2 => coach_tab(ui, ctrl, state),
-                    3 => note_tab(ui, ctrl, state),
+                    3 => joseki_tab(ui, ctrl, state),
+                    4 => note_tab(ui, ctrl, state),
                     _ => info_tab(ui, ctrl, state, new_details),
                 }
             }
@@ -753,6 +755,15 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 ctrl.dispatch(UserAction::CancelCoach);
             }
             if ui
+                .button(tr_ui(lang, "dojo:extract_mistake"))
+                .icon(IconName::PlusCircle)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExtractCurrentMistakeToDojo);
+                state.modals.request(crate::views::modals::ModalId::Dojo);
+            }
+            if ui
                 .button(tr_ui(lang, "settings"))
                 .icon(IconName::Settings)
                 .small()
@@ -825,6 +836,82 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 ui.text(ctrl.coach.display_text.clone()).text_sm();
             } else if ctrl.coach.title.is_empty() {
                 ui.text(tr_ui(lang, "coach:empty_hint")).text_sm().muted();
+            }
+        });
+    });
+}
+
+fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    ui.column().w_fill().gap(6).children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(tr_ui(lang, "joseki:matches_title"))
+                .text_sm()
+                .font_semibold();
+            ui.spacer();
+            if ui
+                .button(tr_ui(lang, "records:refresh"))
+                .icon(IconName::Refresh)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RefreshJoseki);
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:title"))
+                .small()
+                .clicked()
+            {
+                state.modals.request(crate::views::modals::ModalId::Joseki);
+            }
+        });
+        let matches = ctrl.joseki.matches.clone();
+        if matches.is_empty() {
+            ui.text(tr_ui(lang, "joseki:empty")).text_sm().muted();
+            return;
+        }
+        ui.scroll().w_fill().max_h(180.0).gap(4).children(|ui| {
+            for m in matches {
+                ui.key(format!("st-jos-{}", m.quadrant.label_zh()), |ui| {
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .p(6)
+                            .gap(3)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.row().w_fill().gap(4).items_center().children(|ui| {
+                            badge_pill(ui, m.quadrant.label_zh(), t.accent, t.foreground);
+                            ui.text(m.family.clone()).text_sm().font_semibold().truncate();
+                        });
+                        for (bi, b) in m.branches.iter().take(4).enumerate() {
+                            let Some(coord) = b.board_coord else {
+                                continue;
+                            };
+                            let gtp = kata_core::Move::play(b.color, coord.x, coord.y).to_gtp();
+                            let col = match b.category {
+                                kata_core::JosekiCategory::Standard => t.success,
+                                kata_core::JosekiCategory::AiModern => t.accent,
+                                kata_core::JosekiCategory::Variation => t.warning,
+                                kata_core::JosekiCategory::Trick => t.danger,
+                            };
+                            ui.key(format!("st-jos-b-{gtp}-{bi}"), |ui| {
+                                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                                    if ui.button(gtp).small().clicked() {
+                                        ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
+                                    }
+                                    badge_pill(ui, b.category.label_zh(), col, t.foreground);
+                                    ui.text(b.label.clone()).text_size(11.0).truncate();
+                                });
+                            });
+                        }
+                    });
+                });
             }
         });
     });

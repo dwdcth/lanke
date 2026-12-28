@@ -168,6 +168,10 @@ pub fn handle(
     if ui.shortcut_pressed(Shortcut::new('t').shift()) {
         ctrl.dispatch(UserAction::ToggleDraftMode);
     }
+    // Phase B: bare H cycles 3-tier progressive hints (0->1->2->3->0).
+    if ui.shortcut_pressed(Shortcut::new('h')) {
+        ctrl.dispatch(UserAction::RequestProgressiveHint);
+    }
     // PageUp: make the current node mainline.
     if ui.key_pressed(Key::PageUp) {
         ctrl.dispatch(UserAction::MakeMainline(ctrl.game.current));

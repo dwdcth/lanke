@@ -252,6 +252,14 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Records);
         }
+        if menu_action_row(ui, IconName::Bookmark, &tr_ui(lang, "joseki:title"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Joseki);
+        }
+        if menu_action_row(ui, IconName::FileText, &tr_ui(lang, "dojo:title"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Dojo);
+        }
         ui.row().w_fill().gap(6).py(4).children(|ui| {
             if ui
                 .button(tr_ui(lang, "copy_sgf"))

@@ -174,6 +174,51 @@ pub fn coach_model_by_id(id: &str) -> Option<&'static CoachModelEntry> {
     COACH_MODEL_CATALOG.iter().find(|m| m.id == trimmed)
 }
 
+/// Optional non-commercial learning resource pack (joseki dictionary / tsumego
+/// pack) surfaced with explicit license & attribution requirements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackEntry {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: &'static str,
+    pub url: &'static str,
+    pub license_notice: &'static str,
+    pub attribution_url: &'static str,
+}
+
+pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
+    ResourcePackEntry {
+        id: "kogo-joseki",
+        label: "Kogo's Joseki Dictionary（经典定式辞典，按需导入）",
+        kind: "joseki-sgf",
+        url: "https://www.waterfire.us/joseki.htm",
+        license_notice: "非商业社区条款：保留 SGF 原始版权头与署名回链",
+        attribution_url: "https://www.waterfire.us/joseki.htm",
+    },
+    ResourcePackEntry {
+        id: "kata-rs-starter-joseki",
+        label: "kata_rs 内置基础定式起步树",
+        kind: "joseki-builtin",
+        url: "",
+        license_notice: "CC0-1.0（公有领域原创基础定式）",
+        attribution_url: "",
+    },
+    ResourcePackEntry {
+        id: "kata-rs-starter-tsumego",
+        label: "kata_rs 内置入门死活/手筋/官子题（6 题）",
+        kind: "dojo-builtin",
+        url: "",
+        license_notice: "CC0-1.0（公有领域原创入门题）",
+        attribution_url: "",
+    },
+];
+
+/// Verify an imported KJD SGF preserves copyright/attribution header info.
+pub fn verify_attribution_header(sgf: &str) -> bool {
+    let lower = sgf.to_ascii_lowercase();
+    lower.contains("kogo") || lower.contains("copyright") || lower.contains("waterfire") || lower.contains("cc0")
+}
+
 /// Whether `url` points at huggingface.co and can be served by hf-mirror.
 fn is_huggingface_url(url: &str) -> bool {
     url.starts_with("https://huggingface.co/")

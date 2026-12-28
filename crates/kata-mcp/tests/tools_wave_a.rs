@@ -80,7 +80,7 @@ fn payload(result: &Value) -> &Value {
 fn catalog_is_23_tools_and_7_resources_with_full_backcompat() {
     let tools = list_tools();
     let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 23, "expected 14 legacy + 9 new tools");
+    assert_eq!(names.len(), 27, "expected 14 legacy + 9 Wave A + 4 Wave B tools");
     for legacy in LEGACY_TOOLS {
         assert!(names.contains(legacy), "legacy tool {legacy} missing");
     }
@@ -93,7 +93,7 @@ fn catalog_is_23_tools_and_7_resources_with_full_backcompat() {
 
     let resources = list_resources();
     let uris: Vec<&str> = resources.iter().map(|r| r.uri).collect();
-    assert_eq!(uris.len(), 7, "expected 4 legacy + 3 new resources");
+    assert_eq!(uris.len(), 9, "expected 4 legacy + 3 Wave A + 2 Wave B resources");
     for legacy in LEGACY_RESOURCES {
         assert!(uris.contains(legacy), "legacy resource {legacy} missing");
     }

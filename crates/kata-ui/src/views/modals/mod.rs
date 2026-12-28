@@ -15,6 +15,8 @@
 
 pub mod coach;
 pub mod contribute;
+pub mod dojo;
+pub mod joseki;
 pub mod records;
 pub mod report;
 pub mod settings;
@@ -46,6 +48,10 @@ pub const DLG_HUMAN_MODEL_PROMPT: &str = "human-model-prompt";
 pub const DLG_RECORDS: &str = "records";
 /// Phase A: coach (讲棋), diagnostics & manual update dialog.
 pub const DLG_COACH_SETTINGS: &str = "coach-settings";
+/// Phase B: Joseki dictionary & drill right sheet (700px).
+pub const DLG_JOSEKI: &str = "joseki";
+/// Phase B: Tsumego/Tesuji/Endgame Dojo right sheet (760px).
+pub const DLG_DOJO: &str = "dojo";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -62,6 +68,8 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_HUMAN_MODEL_PROMPT,
     DLG_RECORDS,
     DLG_COACH_SETTINGS,
+    DLG_JOSEKI,
+    DLG_DOJO,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +88,8 @@ pub enum ModalId {
     HumanModelPrompt,
     Records,
     CoachSettings,
+    Joseki,
+    Dojo,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -183,6 +193,8 @@ pub struct ModalState {
     pub contribute: contribute::ContributeDraft,
     pub records: records::RecordsDraft,
     pub coach: coach::CoachDraft,
+    pub joseki: joseki::JosekiDraft,
+    pub dojo: dojo::DojoDraft,
 }
 
 impl Default for ModalState {
@@ -226,6 +238,8 @@ impl ModalState {
             contribute: contribute::ContributeDraft::default(),
             records: records::RecordsDraft::default(),
             coach: coach::CoachDraft::default(),
+            joseki: joseki::JosekiDraft::default(),
+            dojo: dojo::DojoDraft::default(),
         }
     }
 
@@ -376,6 +390,14 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         coach::sync_from_config(ctrl, state);
         ui.open_dialog(DLG_COACH_SETTINGS);
     }
+    if state.modals.consume_open(ModalId::Joseki) {
+        ctrl.dispatch(UserAction::RefreshJoseki);
+        ui.open_dialog(DLG_JOSEKI);
+    }
+    if state.modals.consume_open(ModalId::Dojo) {
+        ctrl.dispatch(UserAction::RefreshDojo);
+        ui.open_dialog(DLG_DOJO);
+    }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
     // already on screen a new error is dropped instead of resetting the
@@ -400,6 +422,8 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     contribute::contribute_dialog(ui, ctrl, state);
     records::records_sheet(ui, ctrl, state);
     coach::coach_dialog(ui, ctrl, state);
+    joseki::joseki_sheet(ui, ctrl, state);
+    dojo::dojo_sheet(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 

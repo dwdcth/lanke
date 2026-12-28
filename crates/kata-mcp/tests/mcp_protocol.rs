@@ -73,15 +73,15 @@ fn stdio_handshake_tools_and_resources_catalog() {
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "kata-mcp");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
-    // 14 original + 9 Wave A coach/records tools (append-only extension).
-    assert_eq!(tools.len(), 23);
+    // 14 original + 9 Wave A coach/records + 4 Wave B learning tools.
+    assert_eq!(tools.len(), 27);
     for t in tools {
         assert!(t["name"].is_string());
         assert!(t["inputSchema"].is_object());
     }
     let resources = lines[3]["result"]["resources"].as_array().unwrap();
-    // 4 original + 3 Wave A resources (coach facts, comments, records index).
-    assert_eq!(resources.len(), 7);
+    // 4 original + 3 Wave A + 2 Wave B resources.
+    assert_eq!(resources.len(), 9);
 }
 
 #[test]

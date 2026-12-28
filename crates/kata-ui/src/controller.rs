@@ -15,10 +15,16 @@ mod actions;
 mod analysis;
 mod coach;
 mod contribute;
+mod dojo;
 mod draft;
+mod hint;
+mod joseki;
 mod records;
 
 pub use coach::{CoachChunkUpdate, CoachControllerState, PendingCoachJob};
+pub use dojo::DojoControllerState;
+pub use hint::HintControllerState;
+pub use joseki::JosekiControllerState;
 pub use records::RecordsControllerState;
 
 /// Error report for the engine-recovery dialog.
@@ -167,6 +173,10 @@ pub struct AppController {
     /// Nodes queued by an explicit `reanalyze_game` request, allowed to overwrite
     /// higher-visit existing analyses once when their final result arrives.
     pub(crate) force_overwrite_nodes: std::collections::HashSet<NodeId>,
+    // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
+    pub hint: HintControllerState,
+    pub joseki: JosekiControllerState,
+    pub dojo: DojoControllerState,
 }
 
 impl AppController {
@@ -224,6 +234,9 @@ impl AppController {
             records: RecordsControllerState::default(),
             coach: CoachControllerState::default(),
             force_overwrite_nodes: std::collections::HashSet::new(),
+            hint: HintControllerState::default(),
+            joseki: JosekiControllerState::default(),
+            dojo: DojoControllerState::default(),
             config,
         }
     }
@@ -351,6 +364,8 @@ impl AppController {
             }
         }
         let fast = self.game.region_of_interest.is_some();
+        self.clear_progressive_hint();
+        self.refresh_joseki();
         self.analyze_node(node, fast, PRIORITY_DEFAULT);
         self.bump_board();
     }
@@ -476,6 +491,11 @@ impl AppController {
         ];
     }
 
+    pub(crate) fn after_board_change(&mut self) {
+        self.clear_progressive_hint();
+        self.refresh_joseki();
+    }
+
     pub fn current_note(&self) -> String {
         self.game.tree.node(self.game.current).note.clone()
     }
@@ -542,6 +562,8 @@ mod tests;
 mod tests_nav;
 #[cfg(test)]
 mod tests_phase_a;
+#[cfg(test)]
+mod tests_phase_b;
 #[cfg(test)]
 mod tests_track4;
 #[cfg(test)]

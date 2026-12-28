@@ -30,8 +30,9 @@ pub use diagnostics::{
     probe_katago_backend, probe_llama_devices,
 };
 pub use download::{
-    COACH_MODEL_CATALOG, CoachModelEntry, RemoteModelInfo, coach_model_by_id,
-    coach_model_candidate_urls, fetch_katagotraining_models, parse_katagotraining_response,
+    COACH_MODEL_CATALOG, CoachModelEntry, RESOURCE_PACK_CATALOG, RemoteModelInfo,
+    ResourcePackEntry, coach_model_by_id, coach_model_candidate_urls,
+    fetch_katagotraining_models, parse_katagotraining_response, verify_attribution_header,
 };
 pub use error::EngineError;
 pub use events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};

@@ -13,6 +13,7 @@ pub mod server;
 pub mod session;
 pub mod tools;
 pub mod tools_coach;
+pub mod tools_learn;
 pub mod tools_records;
 
 pub use error::McpError;

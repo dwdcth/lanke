@@ -561,6 +561,7 @@ pub fn paint(
         clip,
     );
     overlays::hover_ghost(vm, &geometry, rect, cell, frame, clip);
+    overlays::progressive_hint(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.
     if let Some(roi) = vm.roi {

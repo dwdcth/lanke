@@ -52,6 +52,8 @@ pub struct FileUiState {
     pub import_records_request: bool,
     pub llama_server_request: bool,
     pub coach_model_request: bool,
+    /// Phase B: one-shot trigger for joseki SGF import.
+    pub joseki_import_request: bool,
 }
 
 impl Default for AppUiState {
@@ -227,6 +229,13 @@ impl KataApp {
         {
             self.ui.modals.coach.model_path = p.display().to_string();
         }
+        // Phase B: unconditional polling for joseki SGF import.
+        if let Some(paths) = ui.file_dialog_result(modals::joseki::FD_JOSEKI_IMPORT)
+            && let Some(p) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::LoadJosekiSgf(p.clone()));
+        }
 
         // One-shot triggers for opening the dialogs.
         let lang = self.controller.config.general.parsed_lang();
@@ -260,6 +269,14 @@ impl KataApp {
                 cpui::FileDialog::open_file()
                     .title(crate::i18n::tr_ui(lang, "coach:model_select_title"))
                     .filter("GGUF", &["gguf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.joseki_import_request) {
+            ui.show_file_dialog(
+                modals::joseki::FD_JOSEKI_IMPORT,
+                cpui::FileDialog::open_file()
+                    .title(crate::i18n::tr_ui(lang, "joseki:import_title"))
+                    .filter("SGF", &["sgf"]),
             );
         }
         if std::mem::take(&mut self.ui.file.save_request) {

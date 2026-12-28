@@ -52,7 +52,13 @@ impl AppController {
             return;
         }
         match action {
-            UserAction::PlayIntersection(coord) => self.play_intersection(coord),
+            UserAction::PlayIntersection(coord) => {
+                if self.joseki.drill.is_some() {
+                    self.play_joseki_branch(coord);
+                } else {
+                    self.play_intersection(coord);
+                }
+            }
             UserAction::Pass => {
                 if self.reject_move_too_fast() {
                     return;
@@ -86,6 +92,7 @@ impl AppController {
                 self.game.undo(n);
                 // Smart 2-ply undo in Play vs AI: land on the human's turn.
                 self.undo_extra_ai_moves();
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::Redo(n) => {
@@ -94,6 +101,7 @@ impl AppController {
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.redo(n);
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::SwitchBranch(dir) => {
@@ -102,6 +110,7 @@ impl AppController {
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.switch_branch(dir);
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::ToggleCollapseBranch(id) => {
@@ -120,6 +129,7 @@ impl AppController {
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.undo_to_branch();
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::UndoToMainBranch => {
@@ -128,6 +138,7 @@ impl AppController {
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.undo_to_main_branch();
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::JumpToNode(id) => {
@@ -138,6 +149,7 @@ impl AppController {
                     self.animating_pv = None;
                     self.teaching_loss_grid = None;
                     self.setup_position = None;
+                    self.after_board_change();
                     self.bump_board();
                 }
             }
@@ -149,6 +161,7 @@ impl AppController {
                 let threshold = self.mistake_threshold();
                 self.game
                     .find_mistake(MistakeNavigation::Previous, threshold);
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::NextMistake => {
@@ -158,6 +171,7 @@ impl AppController {
                 self.setup_position = None;
                 let threshold = self.mistake_threshold();
                 self.game.find_mistake(MistakeNavigation::Next, threshold);
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::MakeMainline(id) => {
@@ -219,6 +233,7 @@ impl AppController {
                     }
                     Err(e) => self.set_status(format!("插入模式失败: {e}")),
                 }
+                self.after_board_change();
                 self.bump_board();
             }
             UserAction::RotateBoard => {
@@ -275,6 +290,7 @@ impl AppController {
                 if self.game.prune_branch(id) {
                     self.teaching_loss_grid = None;
                     self.setup_position = None;
+                    self.after_board_change();
                     self.bump_board();
                     self.set_status("已剪枝");
                 } else {
@@ -379,6 +395,20 @@ impl AppController {
                 self.persist_config();
                 self.set_status("讲棋配置已保存");
             }
+            // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
+            UserAction::RequestProgressiveHint => self.request_progressive_hint(),
+            UserAction::ClearProgressiveHint => self.clear_progressive_hint(),
+            UserAction::RefreshJoseki => self.refresh_joseki(),
+            UserAction::PlayJosekiBranch(coord) => self.play_joseki_branch(coord),
+            UserAction::StartJosekiDrill(family) => self.start_joseki_drill(family),
+            UserAction::StopJosekiDrill => self.stop_joseki_drill(),
+            UserAction::LoadJosekiSgf(path) => self.load_joseki_sgf(&path),
+            UserAction::RefreshDojo => self.refresh_dojo(),
+            UserAction::OpenDojoProblem(id) => self.open_dojo_problem(&id),
+            UserAction::ExtractCurrentMistakeToDojo => self.extract_current_mistake_to_dojo(),
+            UserAction::PlayDojoMove(coord) => self.play_dojo_move(coord),
+            UserAction::ResetDojoProblem => self.reset_dojo_problem(),
+            UserAction::RateDojoProblem(rating) => self.rate_dojo_problem(rating),
         }
     }
 
@@ -489,7 +519,7 @@ impl AppController {
         true
     }
 
-    fn play_intersection(&mut self, coord: kata_core::Coord) {
+    pub(crate) fn play_intersection(&mut self, coord: kata_core::Coord) {
         if self.reject_move_too_fast() {
             return;
         }
@@ -660,7 +690,11 @@ impl AppController {
         self.teaching_loss_grid = None;
         self.setup_position = None;
         self.force_overwrite_nodes.clear();
+        self.clear_progressive_hint();
+        self.joseki.drill = None;
+        self.joseki.drill_entered_draft = false;
         self.game = game;
+        self.refresh_joseki();
         self.game.sgf_filename = sgf_filename;
         if let Some(engine) = &self.engine {
             engine.on_new_game();
@@ -763,6 +797,7 @@ impl AppController {
         } else {
             self.game.redo(usize::MAX);
         }
+        self.after_board_change();
         // 4. Analyze everything the SGF did not carry.
         self.analyze_all_nodes(fast, false);
     }
@@ -848,6 +883,7 @@ impl AppController {
             self.mode = AppMode::Analyze;
         }
         self.analyze_current(false);
+        self.after_board_change();
         self.set_status("死活题框架已附加（原棋谱保留，ROI 已限定）");
         self.bump_board();
     }
@@ -891,6 +927,7 @@ impl AppController {
                 Err(_) => break,
             }
         }
+        self.after_board_change();
         self.bump_board();
     }
 

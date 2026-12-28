@@ -732,6 +732,11 @@ impl AppController {
                 self.pending_ai_node = None;
                 self.set_status(format!("教学模式: 收回 {label}（失误过大）"));
                 teaching_undid = true;
+                // Z12: immediately attach a Tier-1 5x5 focus-box hint (no coord leak).
+                if let Some(parent) = self.game.tree.node(node_id).parent {
+                    self.attach_teaching_undo_hint(parent);
+                }
+                self.refresh_joseki();
                 // M6-19/M8-19: keep the red-tint loss grid for the board —
                 // the per-point ownership change of the undone move relative
                 // to its parent, signed so "loss for the mover" is positive
@@ -883,6 +888,7 @@ impl AppController {
             setup.until_move
         ));
         self.setup_position_query(child);
+        self.after_board_change();
         self.bump_board();
     }
 

@@ -22,9 +22,12 @@ impl AppController {
         }
         self.queries_remaining = 0;
         self.force_overwrite_nodes.clear();
+        self.joseki.drill = None;
+        self.joseki.drill_entered_draft = false;
         if self.game.is_in_draft() {
             match self.game.exit_draft() {
                 Ok(()) => {
+                    self.after_board_change();
                     self.set_status("已退出试下推演，已恢复原局面");
                     self.bump_board();
                 }
@@ -33,6 +36,7 @@ impl AppController {
         } else {
             match self.game.enter_draft() {
                 Ok(()) => {
+                    self.after_board_change();
                     self.set_status("已进入试下推演（退出后自动复原，不污染棋谱）");
                     self.bump_board();
                 }
@@ -49,6 +53,7 @@ impl AppController {
             self.animating_pv = None;
             self.teaching_loss_grid = None;
             self.setup_position = None;
+            self.after_board_change();
             self.set_status("已删除分支（可撤销恢复）");
             self.bump_board();
         }
@@ -65,6 +70,7 @@ impl AppController {
                 let _ = self.game.set_current_node(restored);
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
+                self.after_board_change();
                 self.set_status("已恢复删除的分支");
                 self.bump_board();
             }
@@ -105,6 +111,7 @@ impl AppController {
                 self.animating_pv = None;
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
+                self.after_board_change();
                 self.bump_board();
             }
         } else {

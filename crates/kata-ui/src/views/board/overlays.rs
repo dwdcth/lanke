@@ -792,6 +792,75 @@ pub(crate) fn end_badge(
 }
 
 // ---------------------------------------------------------------------
+// Phase B: 3-tier progressive hint overlay (5x5 focus box / top-3 rings)
+// ---------------------------------------------------------------------
+
+pub(crate) fn progressive_hint(
+    vm: &BoardViewModel,
+    geometry: &BoardGeometry,
+    rect: Rect,
+    cell: f32,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+) {
+    let accent = Color::hex(0x0D9488);
+    if let Some(bx) = vm.hint_focus_box {
+        // Compute screen bounds from all 4 corners so board rotation works cleanly.
+        let corners = [
+            geometry.coord_to_pixel(kata_core::Coord::new(bx.x_min, bx.y_min)),
+            geometry.coord_to_pixel(kata_core::Coord::new(bx.x_max, bx.y_min)),
+            geometry.coord_to_pixel(kata_core::Coord::new(bx.x_min, bx.y_max)),
+            geometry.coord_to_pixel(kata_core::Coord::new(bx.x_max, bx.y_max)),
+        ];
+        let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let max_x = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let max_y = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        let pad = cell * 0.52;
+        let box_rect = Rect::new(
+            rect.x + min_x - pad,
+            rect.y + min_y - pad,
+            (max_x - min_x) + pad * 2.0,
+            (max_y - min_y) + pad * 2.0,
+        );
+        frame.rounded(box_rect, 8.0, accent.alpha(0.16));
+        frame.stroke(
+            &Stroke::rounded_rect(box_rect, 8.0),
+            2.4,
+            accent.alpha(0.88),
+            clip,
+        );
+    }
+    if !vm.hint_candidates.is_empty() {
+        let font = Font::ui((cell * 0.42).clamp(10.0, 18.0)).bold();
+        for (coord, tag) in &vm.hint_candidates {
+            let (x, y) = geometry.coord_to_pixel(*coord);
+            let (cx, cy) = (rect.x + x, rect.y + y);
+            let r = cell * 0.36;
+            frame.rounded(
+                Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+                r,
+                accent.alpha(0.88),
+            );
+            frame.stroke(
+                &[Stroke::Circle(cx, cy, r)],
+                2.0,
+                Color::hex(0xFFFFFF),
+                clip,
+            );
+            let tw = frame.measure_line(font, tag, TextDirection::Ltr);
+            frame.text(
+                font,
+                (cx - tw / 2.0, cy + font.size * 0.34),
+                tag,
+                Color::hex(0xFFFFFF),
+                clip,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
 // Blended-territory raster cache plumbing
 // ---------------------------------------------------------------------
 

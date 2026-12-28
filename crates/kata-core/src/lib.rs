@@ -1,9 +1,11 @@
 pub mod analysis;
 pub mod board;
 pub mod config;
+pub mod dojo;
 pub mod error;
 pub mod game;
 pub mod i18n;
+pub mod joseki;
 pub mod records;
 pub mod sgf;
 pub mod tree;
@@ -16,13 +18,23 @@ pub use analysis::{
 };
 pub use board::BoardState;
 pub use config::{
-    AiConfig, CoachBackend, CoachConfig, Config, ContributeConfig, EngineBackend, EngineConfig,
-    GameConfig, GeneralConfig, RecordsConfig, TimerConfig, TopMoveDisplay, TrainerConfig,
-    UiStateConfig, json_truncate_arrays,
+    AiConfig, CoachBackend, CoachConfig, Config, ContributeConfig, DojoConfig, EngineBackend,
+    EngineConfig, GameConfig, GeneralConfig, JosekiConfig, RecordsConfig, TimerConfig,
+    TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
+};
+pub use dojo::{
+    DojoLibrary, DojoProblem, DojoTopic, ReviewRating, SrsCard, builtin_starter_problems,
+    extract_mistake_problem,
 };
 pub use error::CoreError;
 pub use game::{Game, GameCommentOptions, MistakeNavigation};
 pub use i18n::{Lang, tr};
+pub use joseki::{
+    BUILTIN_JOSEKI_META_LICENSE, BUILTIN_JOSEKI_META_NAME, BUILTIN_JOSEKI_SGF, CornerCanonicalKey,
+    CornerQuadrant, CornerTransform, D4Transform, DrillOutcome, JosekiBranch, JosekiCategory,
+    JosekiDrillSession, JosekiIndex, JosekiMatch, JosekiPackMeta, apply_d4, canonicalize_corner,
+    canonicalize_local_stones, inverse_d4,
+};
 pub use records::{RecordEntry, RecordLibrary, RecordText};
 pub use sgf::formats::{
     parse_game_file, parse_game_file_with_default_ruleset, parse_gib, parse_ngf,

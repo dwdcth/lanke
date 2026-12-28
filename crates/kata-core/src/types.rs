@@ -18,7 +18,7 @@ pub const SGF_SEPARATOR_MARKER: &str = "\u{3164}\u{3164}";
 
 pub const GTP_COLS: &[u8] = b"ABCDEFGHJKLMNOPQRSTUVWXYZ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Color {
     #[serde(rename = "B")]
     Black,
@@ -73,7 +73,7 @@ impl fmt::Display for Color {
 }
 
 /// 0-indexed board coordinate with origin (0, 0) at bottom-left (A1), matching KaTrain/pysgf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Coord {
     pub x: u8,
     pub y: u8,
@@ -85,7 +85,7 @@ impl Coord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct BoardSize {
     pub x: u8,
     pub y: u8,
@@ -148,7 +148,7 @@ impl BoardSize {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Move {
     pub coords: Option<Coord>,
     pub player: Color,

@@ -170,4 +170,18 @@ pub enum UserAction {
     ExplainTopPicks,
     CancelCoach,
     UpdateCoachConfig(CoachConfig),
+    // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
+    RequestProgressiveHint,
+    ClearProgressiveHint,
+    RefreshJoseki,
+    PlayJosekiBranch(Coord),
+    StartJosekiDrill(Option<String>),
+    StopJosekiDrill,
+    LoadJosekiSgf(PathBuf),
+    RefreshDojo,
+    OpenDojoProblem(String),
+    ExtractCurrentMistakeToDojo,
+    PlayDojoMove(Coord),
+    ResetDojoProblem,
+    RateDojoProblem(kata_core::ReviewRating),
 }

@@ -51,6 +51,18 @@ pub fn list_resources() -> Vec<ResourceDefinition> {
             description: "Records in the local library (sgf/ngf/gib/zgf) with sidecar flags, sniffed players, and modification times.",
             mime_type: "application/json",
         },
+        ResourceDefinition {
+            uri: "kata://joseki/current",
+            name: "Active Corner Joseki Matches (JSON)",
+            description: "D4-normalized joseki dictionary matches for the active game's four corners.",
+            mime_type: "application/json",
+        },
+        ResourceDefinition {
+            uri: "kata://dojo/queue",
+            name: "Dojo Review Queue (JSON)",
+            description: "SM-2 due count and next problem from the local Tsumego/Tesuji Dojo library.",
+            mime_type: "application/json",
+        },
     ]
 }
 
@@ -173,6 +185,27 @@ pub fn read_resource(session: &McpGameSession, uri: &str) -> Result<Value, McpEr
                 .map(crate::tools_records::record_entry_json)
                 .collect();
             let body = serde_json::json!({ "records": records });
+            Ok(serde_json::json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": serde_json::to_string_pretty(&body)?,
+                }]
+            }))
+        }
+        "kata://joseki/current" => {
+            let window = session.config.joseki.corner_window_size;
+            let body = crate::tools_learn::joseki_lookup_payload(session, None, window)?;
+            Ok(serde_json::json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": serde_json::to_string_pretty(&body)?,
+                }]
+            }))
+        }
+        "kata://dojo/queue" => {
+            let body = crate::tools_learn::dojo_queue_payload(session)?;
             Ok(serde_json::json!({
                 "contents": [{
                     "uri": uri,

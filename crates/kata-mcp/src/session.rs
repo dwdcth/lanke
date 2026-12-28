@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use kata_ai::{AiMovePlan, AiRegistry, format_rank_label};
 use kata_core::types::GTP_COLS;
 use kata_core::{
-    AnalysisData, AnalysisResponse, BoardSize, BranchTrash, Color, Config, Coord, EngineConfig,
-    Game, GameTree, Lang, Move, MoveInfo, NodeId, PlayerType, RecordLibrary, RootInfo, Ruleset,
-    SgfSaveOptions, format_visits, parse_sgf, serialize_sgf,
+    AnalysisData, AnalysisResponse, BoardSize, BranchTrash, Color, Config, Coord, DojoLibrary,
+    EngineConfig, Game, GameTree, JosekiIndex, Lang, Move, MoveInfo, NodeId, PlayerType,
+    RecordLibrary, RootInfo, Ruleset, SgfSaveOptions, format_visits, parse_sgf, serialize_sgf,
 };
 use kata_engine::{
     AnalysisEngine, EngineError, EngineEvent, EngineStatus, ProtocolCapabilities, QueryId,
@@ -63,6 +63,8 @@ pub struct McpConfig {
     /// Resolution order when `None`: `config.records.dir` (if non-empty), then
     /// `~/.katrain/records`.
     pub records_root: Option<PathBuf>,
+    /// Optional root directory for the Tsumego/Tesuji Dojo library (`dojo_*` tools).
+    pub dojo_root: Option<PathBuf>,
 }
 
 impl Default for McpConfig {
@@ -74,6 +76,7 @@ impl Default for McpConfig {
             sync_sgf_path: None,
             rng_seed: None,
             records_root: None,
+            dojo_root: None,
         }
     }
 }
@@ -86,6 +89,10 @@ pub struct McpGameSession {
     /// Local record library backing the `records_*` tools and the
     /// `kata://records/index` resource. `RecordLibrary::new` performs zero IO.
     pub records: RecordLibrary,
+    /// D4-symmetric joseki dictionary (seeded with the builtin CC0 starter tree).
+    pub joseki: JosekiIndex,
+    /// Local Dojo problem repository (`dojo_*` tools & `kata://dojo/queue`).
+    pub dojo: DojoLibrary,
     /// Most recent undoable branch deletion of the active slot (single undo
     /// slot for `branch_action`'s `undo_delete_branch`).
     pub last_trash: Option<BranchTrash>,
@@ -146,12 +153,23 @@ impl McpGameSession {
             .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("records")))
             .unwrap_or_else(|| PathBuf::from(".katrain/records"));
 
+        let dojo_root = mcp_cfg
+            .dojo_root
+            .or_else(|| {
+                let dir = config.dojo.dir.trim();
+                (!dir.is_empty()).then(|| PathBuf::from(dir))
+            })
+            .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("dojo")))
+            .unwrap_or_else(|| PathBuf::from(".katrain/dojo"));
+
         Ok(Self {
             config,
             games,
             active_game_id: "default".to_string(),
             ai_registry: AiRegistry::with_builtin_strategies(),
             records: RecordLibrary::new(records_root),
+            joseki: JosekiIndex::with_builtin_starter(),
+            dojo: DojoLibrary::new(dojo_root),
             last_trash: None,
             engine,
             events_rx,
