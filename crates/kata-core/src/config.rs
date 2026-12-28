@@ -413,7 +413,7 @@ pub struct UiStateConfig {
 }
 
 const fn default_accent_seed() -> u32 {
-    0x0D9488
+    0x0F766E
 }
 fn default_play_overlays() -> ModeOverlays {
     ModeOverlays {

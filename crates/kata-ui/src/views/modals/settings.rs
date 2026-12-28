@@ -145,9 +145,36 @@ fn detect_katago() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+/// Pick the first sorted filename matching `suffixes` without containing any
+/// case-insensitive substring from `exclude_substrings`.
+fn pick_matching_filename(
+    names: &mut [String],
+    suffixes: &[&str],
+    exclude_substrings: &[&str],
+) -> Option<String> {
+    names.sort();
+    for name in names.iter() {
+        let lower = name.to_ascii_lowercase();
+        if exclude_substrings
+            .iter()
+            .any(|ex| lower.contains(&ex.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        if suffixes.iter().any(|s| lower.ends_with(&s.to_ascii_lowercase())) {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
 /// Scan env overrides, `~/.katrain`, Homebrew share dirs, and bundle resources
 /// for a model / config file matching `suffixes`.
-fn detect_katrain_file(env_vars: &[&str], suffixes: &[&str]) -> Option<String> {
+fn detect_katrain_file(
+    env_vars: &[&str],
+    suffixes: &[&str],
+    exclude_substrings: &[&str],
+) -> Option<String> {
     if let Some(p) = kata_engine::local::env_file_override(env_vars) {
         return Some(p.display().to_string());
     }
@@ -169,11 +196,8 @@ fn detect_katrain_file(env_vars: &[&str], suffixes: &[&str]) -> Option<String> {
             .flatten()
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .collect();
-        names.sort();
-        for name in names {
-            if suffixes.iter().any(|s| name.ends_with(s)) {
-                return Some(root.join(name).display().to_string());
-            }
+        if let Some(name) = pick_matching_filename(&mut names, suffixes, exclude_substrings) {
+            return Some(root.join(name).display().to_string());
         }
     }
     None
@@ -205,7 +229,8 @@ impl SettingsDrafts {
         if draft.model.is_empty()
             && !draft.model_autofilled
             && engine.model.is_empty()
-            && let Some(found) = detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"])
+            && let Some(found) =
+                detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
         {
             draft.model = found;
             draft.model_autofilled = true;
@@ -217,8 +242,11 @@ impl SettingsDrafts {
         if draft.human_model.is_empty()
             && !draft.human_autofilled
             && engine.humanlike_model.is_empty()
-            && let Some(found) =
-                detect_katrain_file(&["KATAGO_HUMAN_MODEL"], &["humanlike.bin.gz", "human_SL.bin"])
+            && let Some(found) = detect_katrain_file(
+                &["KATAGO_HUMAN_MODEL"],
+                &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
+                &[],
+            )
         {
             draft.human_model = found;
             draft.human_autofilled = true;
@@ -230,8 +258,11 @@ impl SettingsDrafts {
         if draft.config_path.is_empty()
             && !draft.config_autofilled
             && engine.config.is_empty()
-            && let Some(found) =
-                detect_katrain_file(&["KATAGO_CONFIG"], &["analysis.cfg", "analysis_config.cfg"])
+            && let Some(found) = detect_katrain_file(
+                &["KATAGO_CONFIG"],
+                &["analysis.cfg", "analysis_config.cfg"],
+                &[],
+            )
         {
             draft.config_path = found;
             draft.config_autofilled = true;
@@ -495,10 +526,6 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         "analysis.cfg",
                         cfg_status,
                     );
-                    ui.text("环境变量: KATAGO_{PATH, MODEL, HUMAN_MODEL, CONFIG}")
-                        .text_size(11.0)
-                        .muted()
-                        .truncate();
                     let selected_asset =
                         model_asset_by_id(&dl.selected_model_id).unwrap_or(&MODEL_CATALOG[0]);
                     let selected_model_exists = kata_engine::local::katrain_data_dir()
@@ -516,18 +543,33 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     } else {
                         "检查/补全下载"
                     };
+                    // Subtle spacing between path fields and the download card.
+                    ui.container(cpui::Style::row().w_fill().h(2.0))
+                        .children(|_| {});
                     ui.container(
                         cpui::Style::column()
                             .w_fill()
-                            .p(10)
-                            .gap(6)
-                            .bg(t.muted)
+                            .p(12)
+                            .gap(8)
+                            .bg(t.background)
                             .border(1, t.border)
-                            .rounded(t.radius),
+                            .rounded(t.radius_lg),
                     )
                     .children(|ui| {
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text("主模型").text_sm().w(44.0);
+                            ui.text("模型与引擎下载").text_sm().font_semibold();
+                            ui.spacer();
+                            ui.text("国内自动加速 · ~/.katrain")
+                                .text_size(11.0)
+                                .muted()
+                                .tooltip(
+                                    "自动检测国内 IP 并优先走 GitHub 镜像 (gh-proxy.com / ghproxy.net)；可通过 KATAGO_GITHUB_MIRROR 覆盖",
+                                );
+                        });
+                        // Label width 76px + 12px card padding = 88px, aligning the
+                        // dropdown cleanly with the form inputs above and below.
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text("主模型").text_sm().w(76.0);
                             let mut selected = dl.selected_model_id.clone();
                             ui.select(&mut selected, &model_options)
                                 .w_fill()
@@ -535,6 +577,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             dl.selected_model_id = selected;
                         });
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.container(cpui::Style::row().w(76.0))
+                                .children(|_| {});
                             let mut include_human = dl.include_human_model;
                             ui.checkbox(&mut include_human, "含人类模型 (b18)")
                                 .disabled(dl.running);
@@ -576,11 +620,6 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 .text_size(11.0)
                                 .text_color(t.success)
                                 .truncate();
-                        } else {
-                            ui.text("自动识别国内 IP 并优先走 GitHub 镜像 (gh-proxy.com / ghproxy.net)")
-                                .text_size(11.0)
-                                .muted()
-                                .truncate();
                         }
                     });
                 }
@@ -612,10 +651,15 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
                 draft.wide_root_noise = noise as f64;
             });
-            ui.row().gap(8).w_fill().items_center().justify_end().children(|ui| {
-                if ui.button("自动识别").small().clicked() {
+            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                if ui
+                    .button("自动识别")
+                    .tooltip("扫描 PATH、Homebrew、~/.katrain 及环境变量 KATAGO_PATH / KATAGO_MODEL / KATAGO_HUMAN_MODEL / KATAGO_CONFIG")
+                    .clicked()
+                {
                     redetect = true;
                 }
+                ui.spacer();
                 if ui.button("取消").clicked() {
                     cancelled = true;
                     ui.close_dialog(DLG_ENGINE);
@@ -669,7 +713,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 d.katago = found;
                 d.katago_autofilled = true;
             }
-            if let Some(found) = detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"])
+            if let Some(found) =
+                detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
                 && d.model.trim().is_empty()
             {
                 d.model = found;
@@ -677,7 +722,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
             }
             if let Some(found) = detect_katrain_file(
                 &["KATAGO_HUMAN_MODEL"],
-                &["humanlike.bin.gz", "human_SL.bin"],
+                &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
+                &[],
             ) && d.human_model.trim().is_empty()
             {
                 d.human_model = found;
@@ -686,6 +732,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
             if let Some(found) = detect_katrain_file(
                 &["KATAGO_CONFIG"],
                 &["analysis.cfg", "analysis_config.cfg"],
+                &[],
             ) && d.config_path.trim().is_empty()
             {
                 d.config_path = found;
@@ -970,4 +1017,34 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_matching_filename;
+
+    #[test]
+    fn main_model_detection_skips_human_model() {
+        let mut names = vec![
+            "b18c384nbt-humanv0.bin.gz".to_string(),
+            "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz".to_string(),
+        ];
+        assert_eq!(
+            pick_matching_filename(&mut names, &["bin.gz", "txt.gz"], &["human"]),
+            Some("b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz".to_string())
+        );
+        assert_eq!(
+            pick_matching_filename(
+                &mut names,
+                &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
+                &[]
+            ),
+            Some("b18c384nbt-humanv0.bin.gz".to_string())
+        );
+        let mut only_human = vec!["b18c384nbt-humanv0.bin.gz".to_string()];
+        assert_eq!(
+            pick_matching_filename(&mut only_human, &["bin.gz", "txt.gz"], &["human"]),
+            None
+        );
+    }
 }

@@ -184,7 +184,14 @@ pub fn bubble_ink(color: Color) -> Color {
 }
 
 pub fn build_theme(dark: bool, seed_rgb: u32) -> Theme {
-    let accent = Color::hex(seed_rgb);
+    // Deepen legacy default teal (0x0D9488) in light mode so CPUI selects crisp
+    // white button ink (WCAG contrast 5.47:1 vs 3.77:1).
+    let effective_seed = if !dark && seed_rgb == 0x0D9488 {
+        0x0F766E
+    } else {
+        seed_rgb
+    };
+    let accent = Color::hex(effective_seed);
     if dark {
         Theme {
             background: Color::hex(0x0E1117),
