@@ -1005,3 +1005,45 @@ fn visual_26_draft_compare_dojo_board() {
     let mut app = studio_app(ctrl, true);
     snapshot_scene("26_draft_compare_dojo_board.png", &mut app, true, 8.0, 500);
 }
+
+/// Active Dojo solving workspace projected onto the main 9×9 board with dedicated right panel.
+#[test]
+fn visual_27_dojo_board_solving() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("kata_rs_vis_dojo_board_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem(
+        "builtin_ld_01_eye_point".into(),
+    ));
+    ctrl.dispatch(crate::actions::UserAction::SetDojoBoardMode(true));
+    let mut app = studio_app(ctrl, true);
+    snapshot_scene("27_dojo_board_solving.png", &mut app, true, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Active Joseki Explore workspace showing NE corner A/B/C markers and study banner.
+#[test]
+fn visual_28_joseki_explore_board() {
+    let mut ctrl = build_midgame_controller();
+    let entry = ctrl
+        .joseki
+        .index
+        .opening_catalog(ctrl.game.tree.board_size)
+        .into_iter()
+        .next()
+        .expect("builtin joseki catalog entry");
+    ctrl.dispatch(crate::actions::UserAction::ExploreJosekiOpening {
+        family: entry.family,
+        label: entry.label,
+        moves: entry.setup_moves,
+    });
+    let mut app = studio_app(ctrl, true);
+    snapshot_scene("28_joseki_explore_board.png", &mut app, true, 8.0, 500);
+}

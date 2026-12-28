@@ -125,8 +125,16 @@ impl AppController {
     }
 
     pub(crate) fn set_dojo_board_mode(&mut self, enabled: bool) {
-        if enabled && self.game.is_in_draft() {
-            self.toggle_draft_mode();
+        if enabled {
+            if self.game.is_in_draft() {
+                self.toggle_draft_mode();
+            }
+            self.joseki.drill = None;
+            self.joseki.drill_entered_draft = false;
+            self.joseki.drill_hint_coord = None;
+            self.joseki.explore_mode = false;
+            self.joseki.explore_entered_draft = false;
+            self.joseki.explore_title.clear();
         }
         if enabled && self.dojo.active_problem.is_none() {
             if self.dojo.problems.is_empty() {

@@ -160,6 +160,8 @@ pub struct BoardViewModel {
     // --- Phase B: 3-tier progressive hint overlay ---
     pub hint_focus_box: Option<kata_ai::FocusBox>,
     pub hint_candidates: Vec<(Coord, String)>,
+    // --- Joseki Explore / Drill on-board markers ---
+    pub joseki_marks: Vec<(Coord, String, kata_core::JosekiCategory)>,
 }
 
 /// Upstream `badukpan.format_loss` (badukpan.py:882-890).
@@ -347,6 +349,7 @@ impl BoardViewModel {
                 pass_policy: None,
                 hint_focus_box: None,
                 hint_candidates: Vec::new(),
+                joseki_marks: Vec::new(),
             };
         }
 
@@ -681,6 +684,50 @@ impl BoardViewModel {
             } else {
                 Vec::new()
             },
+            joseki_marks: if ctrl.joseki.explore_mode {
+                let mut seen = Vec::new();
+                let mut marks = Vec::new();
+                for m in &ctrl.joseki.matches {
+                    for b in &m.branches {
+                        let Some(coord) = b.board_coord else {
+                            continue;
+                        };
+                        if !size.contains(coord)
+                            || game.board.at(coord).is_some()
+                            || seen.contains(&coord)
+                        {
+                            continue;
+                        }
+                        let idx = seen.len();
+                        if idx >= 12 {
+                            break;
+                        }
+                        seen.push(coord);
+                        let label = ((b'A' + idx as u8) as char).to_string();
+                        marks.push((coord, label, b.category));
+                    }
+                    if seen.len() >= 12 {
+                        break;
+                    }
+                }
+                marks
+            } else if let Some(drill) = &ctrl.joseki.drill {
+                let mut marks = Vec::new();
+                if let Some(hc) = ctrl.joseki.drill_hint_coord {
+                    if size.contains(hc) && game.board.at(hc).is_none() {
+                        marks.push((hc, "?".to_string(), kata_core::JosekiCategory::AiModern));
+                    }
+                } else if drill.step_index == 0
+                    && let Some((c0, _, _)) = drill.expected_next().into_iter().next()
+                    && size.contains(c0)
+                    && game.board.at(c0).is_none()
+                {
+                    marks.push((c0, "1".to_string(), kata_core::JosekiCategory::AiModern));
+                }
+                marks
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -924,7 +971,11 @@ pub struct DraftComparisonView {
 
 impl DraftComparisonView {
     pub fn build(ctrl: &AppController) -> Option<Self> {
-        if !ctrl.game.is_in_draft() || ctrl.joseki.drill.is_some() || ctrl.dojo.board_mode {
+        if !ctrl.game.is_in_draft()
+            || ctrl.joseki.drill.is_some()
+            || ctrl.joseki.explore_mode
+            || ctrl.dojo.board_mode
+        {
             return None;
         }
         let origin = ctrl.game.draft_origin_info()?;

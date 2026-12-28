@@ -90,6 +90,17 @@ pub struct JosekiBranch {
     pub cached_score_lead: Option<f64>,
 }
 
+/// Browsable opening entry surfaced inside the Joseki Dictionary sheet so
+/// users can jump straight onto a pattern from an empty board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JosekiOpeningEntry {
+    pub family: String,
+    pub label: String,
+    pub category: JosekiCategory,
+    pub setup_moves: Vec<(Coord, Color)>,
+    pub continuation_count: usize,
+}
+
 /// Joseki dictionary match for one corner of the current board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JosekiMatch {
@@ -472,6 +483,144 @@ impl JosekiIndex {
             }
         }
         seq
+    }
+
+    /// Build a browsable catalog of opening joseki patterns anchored in the NE
+    /// corner so the dictionary sheet is useful even on an empty board.
+    pub fn opening_catalog(&self, size: BoardSize) -> Vec<JosekiOpeningEntry> {
+        const MAX_ENTRIES: usize = 36;
+        const MAX_CHILDREN_PER_OPENING: usize = 6;
+
+        let empty = BoardState::new(size);
+        let (empty_key, _) = canonicalize_corner(&empty, CornerQuadrant::Ne, self.window, false);
+        let Some(root_node) = self.entries.get(&empty_key) else {
+            return Vec::new();
+        };
+        let tx = CornerTransform {
+            quadrant: CornerQuadrant::Ne,
+            swap_xy: false,
+            invert_colors: false,
+        };
+        let mut entries: Vec<JosekiOpeningEntry> = Vec::new();
+        let mut seen: Vec<Vec<(Coord, Color)>> = Vec::new();
+        let push_unique = |entries: &mut Vec<JosekiOpeningEntry>,
+                           seen: &mut Vec<Vec<(Coord, Color)>>,
+                           entry: JosekiOpeningEntry| {
+            if entries.len() >= MAX_ENTRIES || seen.contains(&entry.setup_moves) {
+                return;
+            }
+            seen.push(entry.setup_moves.clone());
+            entries.push(entry);
+        };
+
+        for b0 in &root_node.branches {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let Some(c0) = tx.to_board(size, b0.canonical_local) else {
+                continue;
+            };
+            let mut b1 = BoardState::new(size);
+            if b1
+                .play_move(
+                    Move::play(b0.color, c0.x, c0.y),
+                    &crate::types::Ruleset::Chinese,
+                    true,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let base_family = if !b0.family.is_empty() {
+                b0.family.clone()
+            } else {
+                b0.label.clone()
+            };
+            let matches1 = self.lookup_corners(&b1, self.window);
+            let Some(m1) = matches1.into_iter().find(|m| m.quadrant == CornerQuadrant::Ne) else {
+                push_unique(
+                    &mut entries,
+                    &mut seen,
+                    JosekiOpeningEntry {
+                        family: base_family,
+                        label: b0.label.clone(),
+                        category: b0.category,
+                        setup_moves: vec![(c0, b0.color)],
+                        continuation_count: 0,
+                    },
+                );
+                continue;
+            };
+            if m1.branches.is_empty() {
+                push_unique(
+                    &mut entries,
+                    &mut seen,
+                    JosekiOpeningEntry {
+                        family: base_family,
+                        label: b0.label.clone(),
+                        category: b0.category,
+                        setup_moves: vec![(c0, b0.color)],
+                        continuation_count: 0,
+                    },
+                );
+                continue;
+            }
+            let family = if !base_family.is_empty() {
+                base_family
+            } else {
+                m1.family.clone()
+            };
+            for branch1 in m1.branches.into_iter().take(MAX_CHILDREN_PER_OPENING) {
+                if entries.len() >= MAX_ENTRIES {
+                    break;
+                }
+                let Some(c1) = branch1.board_coord else {
+                    continue;
+                };
+                let mut b2 = b1.clone();
+                if b2
+                    .play_move(
+                        Move::play(branch1.color, c1.x, c1.y),
+                        &crate::types::Ruleset::Chinese,
+                        true,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                let cont_count = self
+                    .lookup_corners(&b2, self.window)
+                    .into_iter()
+                    .find(|m| m.quadrant == CornerQuadrant::Ne)
+                    .map_or(0, |m| m.branches.len());
+                if cont_count > 0 {
+                    push_unique(
+                        &mut entries,
+                        &mut seen,
+                        JosekiOpeningEntry {
+                            family: family.clone(),
+                            label: branch1.label,
+                            category: branch1.category,
+                            setup_moves: vec![(c0, b0.color), (c1, branch1.color)],
+                            continuation_count: cont_count,
+                        },
+                    );
+                } else {
+                    push_unique(
+                        &mut entries,
+                        &mut seen,
+                        JosekiOpeningEntry {
+                            family: family.clone(),
+                            label: b0.label.clone(),
+                            category: b0.category,
+                            setup_moves: vec![(c0, b0.color)],
+                            continuation_count: 1,
+                        },
+                    );
+                }
+            }
+        }
+        entries
     }
 }
 

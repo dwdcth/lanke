@@ -19,6 +19,10 @@ pub struct JosekiControllerState {
     pub drill: Option<JosekiDrillSession>,
     pub drill_entered_draft: bool,
     pub drill_feedback: String,
+    pub drill_hint_coord: Option<Coord>,
+    pub explore_mode: bool,
+    pub explore_entered_draft: bool,
+    pub explore_title: String,
     pub live_deltas: HashMap<Coord, f64>,
     pub pending_health_queries: HashMap<QueryId, (Coord, Color, u64, NodeId, u64)>,
     pub health_checking: bool,
@@ -37,6 +41,10 @@ impl Default for JosekiControllerState {
             drill: None,
             drill_entered_draft: false,
             drill_feedback: String::new(),
+            drill_hint_coord: None,
+            explore_mode: false,
+            explore_entered_draft: false,
+            explore_title: String::new(),
             live_deltas: HashMap::new(),
             pending_health_queries: HashMap::new(),
             health_checking: false,
@@ -215,6 +223,75 @@ impl AppController {
         true
     }
 
+    pub(crate) fn explore_joseki_opening(
+        &mut self,
+        family: String,
+        label: String,
+        moves: Vec<(Coord, Color)>,
+    ) {
+        self.dojo.board_mode = false;
+        self.joseki.drill = None;
+        self.joseki.drill_feedback.clear();
+        self.joseki.drill_hint_coord = None;
+        if !self.game.is_in_draft() {
+            if let Err(e) = self.game.enter_draft() {
+                self.joseki.last_error = Some(format!("无法进入隔离研究模式: {e}"));
+                return;
+            }
+            self.joseki.explore_entered_draft = true;
+        } else if self.joseki.drill_entered_draft {
+            self.joseki.drill_entered_draft = false;
+            self.joseki.explore_entered_draft = true;
+        }
+        if let Some(engine) = &self.engine {
+            engine.terminate_all();
+        }
+        self.queries_remaining = 0;
+        self.force_overwrite_nodes.clear();
+        self.clear_pending_ai();
+        self.animating_pv = None;
+        self.teaching_loss_grid = None;
+        self.setup_position = None;
+        let size = self.game.tree.board_size;
+        self.game.tree = kata_core::GameTree::new(size, 7.5, kata_core::Ruleset::Chinese);
+        self.game.current = self.game.tree.root;
+        self.game.board = kata_core::BoardState::new(size);
+        self.game.invalidate_board_cache();
+        for (coord, color) in moves {
+            let _ = self.game.play(Move::play(color, coord.x, coord.y), false);
+        }
+        self.joseki.explore_mode = true;
+        self.joseki.explore_title = if label.is_empty() || label == family {
+            family
+        } else {
+            format!("{family} · {label}")
+        };
+        self.joseki.last_error = None;
+        self.after_board_change();
+        self.bump_board();
+        self.set_status(format!(
+            "正在研究定式：{}（已隔离至推演盘，退出后自动复原）",
+            self.joseki.explore_title
+        ));
+    }
+
+    pub(crate) fn stop_joseki_explore(&mut self) {
+        self.joseki.explore_mode = false;
+        self.joseki.explore_title.clear();
+        if self.joseki.explore_entered_draft {
+            self.joseki.explore_entered_draft = false;
+            if let Some(engine) = &self.engine {
+                engine.terminate_all();
+            }
+            self.queries_remaining = 0;
+            self.force_overwrite_nodes.clear();
+            let _ = self.game.exit_draft();
+            self.after_board_change();
+            self.bump_board();
+            self.set_status("已退出定式研究，原对局已恢复");
+        }
+    }
+
     pub(crate) fn start_joseki_drill(&mut self, family: Option<String>) {
         let size = self.game.tree.board_size;
         let Some(session) =
@@ -223,6 +300,10 @@ impl AppController {
             self.joseki.last_error = Some("未找到可用于闯关的定式序列".into());
             return;
         };
+        self.dojo.board_mode = false;
+        self.joseki.explore_mode = false;
+        self.joseki.explore_title.clear();
+        self.joseki.drill_hint_coord = None;
         // Isolate the drill inside a Draft snapshot on a clean empty board so
         // drill moves never collide with or pollute the user's real game.
         if !self.game.is_in_draft() {
@@ -230,6 +311,9 @@ impl AppController {
                 self.joseki.last_error = Some(format!("无法进入隔离演练模式: {e}"));
                 return;
             }
+            self.joseki.drill_entered_draft = true;
+        } else if self.joseki.explore_entered_draft {
+            self.joseki.explore_entered_draft = false;
             self.joseki.drill_entered_draft = true;
         }
         self.clear_pending_ai();
@@ -251,9 +335,25 @@ impl AppController {
         self.set_status(self.joseki.drill_feedback.clone());
     }
 
+    pub(crate) fn show_joseki_drill_hint(&mut self) {
+        let Some((coord, _, label)) = self
+            .joseki
+            .drill
+            .as_ref()
+            .and_then(|d| d.expected_next().into_iter().next())
+        else {
+            return;
+        };
+        let gtp = Move::play(self.game.next_player(), coord.x, coord.y).to_gtp();
+        self.joseki.drill_hint_coord = Some(coord);
+        self.joseki.drill_feedback = format!("提示下一手：{gtp}（{label}）");
+        self.bump_board();
+    }
+
     pub(crate) fn stop_joseki_drill(&mut self) {
         self.joseki.drill = None;
         self.joseki.drill_feedback.clear();
+        self.joseki.drill_hint_coord = None;
         if self.joseki.drill_entered_draft {
             self.joseki.drill_entered_draft = false;
             if let Some(engine) = &self.engine {
@@ -272,6 +372,7 @@ impl AppController {
         if let Some(mut drill) = self.joseki.drill.take() {
             match drill.step(coord) {
                 DrillOutcome::CorrectContinue { next_index, label } => {
+                    self.joseki.drill_hint_coord = None;
                     self.joseki.drill_feedback = format!("第 {next_index} 步正确：{label}");
                     self.joseki.drill = Some(drill);
                     self.play_intersection(coord);
@@ -280,6 +381,7 @@ impl AppController {
                     moves_played,
                     mistakes,
                 } => {
+                    self.joseki.drill_hint_coord = None;
                     self.joseki.drill_feedback =
                         format!("闯关完成！共 {moves_played} 步，失误 {mistakes} 次。");
                     self.joseki.drill = Some(drill);
@@ -288,8 +390,10 @@ impl AppController {
                 DrillOutcome::WrongMove { expected, hint } => {
                     let next = self.game.next_player();
                     let gtp = Move::play(next, expected.x, expected.y).to_gtp();
+                    self.joseki.drill_hint_coord = Some(expected);
                     self.joseki.drill_feedback = format!("偏离定式：提示正着在 {gtp}（{hint}）");
                     self.joseki.drill = Some(drill);
+                    self.bump_board();
                 }
             }
             self.refresh_joseki();

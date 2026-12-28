@@ -1,6 +1,6 @@
 //! Joseki Dictionary & Drill right sheet (`DLG_JOSEKI`, 700px wide).
 
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Style, TableColumn, Ui};
 use kata_core::{JosekiCategory, Move};
 
 use crate::actions::UserAction;
@@ -159,6 +159,9 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ctrl.dispatch(UserAction::StartJosekiDrill(
                                     (!fam.is_empty()).then_some(fam),
                                 ));
+                                if ctrl.joseki.drill.is_some() {
+                                    ui.close_dialog(DLG_JOSEKI);
+                                }
                             }
                         });
                         if let Some(drill) = &ctrl.joseki.drill {
@@ -177,6 +180,90 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             ui.text(ctrl.joseki.drill_feedback.clone()).text_sm();
                         }
                     });
+
+                    // Browsable catalog of built-in & loaded opening patterns.
+                    let catalog = ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
+                    if !catalog.is_empty() {
+                        ui.text(tr_ui(lang, "joseki:catalog_title"))
+                            .text_sm()
+                            .font_semibold();
+                        let col_name = tr_ui(lang, "joseki:col_name");
+                        let col_cat = tr_ui(lang, "joseki:col_cat");
+                        let col_branches = tr_ui(lang, "joseki:col_branches");
+                        let col_ops = tr_ui(lang, "records:col_ops");
+                        let open_label = tr_ui(lang, "records:open");
+                        let drill_label = tr_ui(lang, "joseki:drill_btn");
+                        let columns = [
+                            TableColumn::new(&col_name),
+                            TableColumn::new(&col_cat).w(84.0),
+                            TableColumn::new(&col_branches).w(68.0),
+                            TableColumn::new(&col_ops).w(130.0),
+                        ];
+                        let row_h = 34.0;
+                        let table_h = ((catalog.len() as f32) * row_h + 36.0).clamp(150.0, 280.0);
+                        let mut pending_explore: Option<kata_core::JosekiOpeningEntry> = None;
+                        let mut pending_drill: Option<String> = None;
+                        ui.table(&columns, catalog.len())
+                            .h(table_h)
+                            .row_height(row_h)
+                            .show(|row, idx| {
+                                let entry = &catalog[idx];
+                                let title = if entry.label.is_empty() || entry.label == entry.family
+                                {
+                                    entry.family.clone()
+                                } else {
+                                    format!("{} · {}", entry.family, entry.label)
+                                };
+                                let badge_col = match entry.category {
+                                    JosekiCategory::Standard => t.success,
+                                    JosekiCategory::AiModern => t.accent,
+                                    JosekiCategory::Variation => t.warning,
+                                    JosekiCategory::Trick => t.danger,
+                                };
+                                row.cell(|ui| {
+                                    ui.key(format!("jos-cat-n-{idx}"), |ui| {
+                                        ui.text(title).text_sm().truncate();
+                                    });
+                                });
+                                row.cell(|ui| {
+                                    badge_pill(
+                                        ui,
+                                        entry.category.label_zh(),
+                                        badge_col,
+                                        t.foreground,
+                                    );
+                                });
+                                row.text(entry.continuation_count.to_string())
+                                    .text_sm()
+                                    .mono();
+                                row.cell(|ui| {
+                                    ui.key(format!("jos-cat-o-{idx}"), |ui| {
+                                        ui.row().gap(4).items_center().children(|ui| {
+                                            if ui.button(&open_label).small().primary().clicked() {
+                                                pending_explore = Some(entry.clone());
+                                            }
+                                            if ui.button(&drill_label).small().clicked() {
+                                                pending_drill = Some(entry.family.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                            });
+                        if let Some(entry) = pending_explore {
+                            ctrl.dispatch(UserAction::ExploreJosekiOpening {
+                                family: entry.family,
+                                label: entry.label,
+                                moves: entry.setup_moves,
+                            });
+                            ui.close_dialog(DLG_JOSEKI);
+                        }
+                        if let Some(fam) = pending_drill {
+                            ctrl.dispatch(UserAction::StartJosekiDrill(Some(fam)));
+                            if ctrl.joseki.drill.is_some() {
+                                ui.close_dialog(DLG_JOSEKI);
+                            }
+                        }
+                    }
 
                     // Live matched corners & branches.
                     ui.text(tr_ui(lang, "joseki:matches_title"))
@@ -238,6 +325,8 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                                         ctrl.dispatch(
                                                             UserAction::PlayJosekiBranch(coord),
                                                         );
+                                                        state.set_info_tab_index(3);
+                                                        ui.close_dialog(DLG_JOSEKI);
                                                     }
                                                     badge_pill(
                                                         ui,

@@ -495,7 +495,14 @@ impl AppController {
             UserAction::ClearProgressiveHint => self.clear_progressive_hint(),
             UserAction::RefreshJoseki => self.refresh_joseki(),
             UserAction::PlayJosekiBranch(coord) => self.play_joseki_branch(coord),
+            UserAction::ExploreJosekiOpening {
+                family,
+                label,
+                moves,
+            } => self.explore_joseki_opening(family, label, moves),
+            UserAction::StopJosekiExplore => self.stop_joseki_explore(),
             UserAction::StartJosekiDrill(family) => self.start_joseki_drill(family),
+            UserAction::ShowJosekiDrillHint => self.show_joseki_drill_hint(),
             UserAction::StopJosekiDrill => self.stop_joseki_drill(),
             UserAction::LoadJosekiSgf(path) => self.load_joseki_sgf(&path),
             UserAction::RefreshDojo => self.refresh_dojo(),
@@ -855,6 +862,10 @@ impl AppController {
         self.clear_progressive_hint();
         self.joseki.drill = None;
         self.joseki.drill_entered_draft = false;
+        self.joseki.drill_hint_coord = None;
+        self.joseki.explore_mode = false;
+        self.joseki.explore_entered_draft = false;
+        self.joseki.explore_title.clear();
         self.dojo.board_mode = false;
         self.game = game;
         self.refresh_joseki();

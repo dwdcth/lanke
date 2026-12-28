@@ -33,8 +33,8 @@ pub use i18n::{Lang, tr};
 pub use joseki::{
     BUILTIN_JOSEKI_META_LICENSE, BUILTIN_JOSEKI_META_NAME, BUILTIN_JOSEKI_SGF, CornerCanonicalKey,
     CornerQuadrant, CornerTransform, D4Transform, DrillOutcome, JosekiBranch, JosekiCategory,
-    JosekiDrillSession, JosekiIndex, JosekiMatch, JosekiPackMeta, apply_d4, canonicalize_corner,
-    canonicalize_local_stones, inverse_d4,
+    JosekiDrillSession, JosekiIndex, JosekiMatch, JosekiOpeningEntry, JosekiPackMeta, apply_d4,
+    canonicalize_corner, canonicalize_local_stones, inverse_d4,
 };
 pub use rating::{
     CampaignKind, CampaignOutcome, CampaignPreset, CampaignStage, CampaignState, DEFAULT_RATING,

@@ -763,3 +763,141 @@ fn review_p2_4_collect_mainline_matches_children_zero_not_ordered() {
     let collected = ctrl.collect_mainline_move_nodes();
     assert_eq!(collected, vec![m1, main_m2]);
 }
+
+#[test]
+fn joseki_explore_isolates_in_draft_produces_board_marks_and_restores_game() {
+    let mut ctrl = isolated_controller();
+    let main_coord = Coord::new(10, 10);
+    let _ = ctrl
+        .game
+        .play(Move::play(Color::Black, main_coord.x, main_coord.y), true)
+        .expect("seed main game stone");
+
+    let catalog = ctrl
+        .joseki
+        .index
+        .opening_catalog(ctrl.game.tree.board_size);
+    let entry = catalog.into_iter().next().expect("non-empty builtin catalog");
+
+    ctrl.dispatch(UserAction::ExploreJosekiOpening {
+        family: entry.family,
+        label: entry.label,
+        moves: entry.setup_moves,
+    });
+    assert!(ctrl.joseki.explore_mode);
+    assert!(ctrl.game.is_in_draft());
+    assert_eq!(ctrl.game.board.at(main_coord), None);
+    assert!(crate::view_model::DraftComparisonView::build(&ctrl).is_none());
+
+    let vm = BoardViewModel::build(&ctrl);
+    assert!(!vm.joseki_marks.is_empty(), "expected on-board A/B markers");
+    assert_eq!(vm.joseki_marks[0].1, "A");
+
+    ctrl.dispatch(UserAction::StopJosekiExplore);
+    assert!(!ctrl.joseki.explore_mode);
+    assert!(!ctrl.game.is_in_draft());
+    assert_eq!(ctrl.game.board.at(main_coord), Some(Color::Black));
+}
+
+#[test]
+fn joseki_drill_hint_sets_board_mark_and_clears_on_correct_move() {
+    let mut ctrl = isolated_controller();
+    ctrl.dispatch(UserAction::StartJosekiDrill(Some("星位".into())));
+    let expected0 = ctrl
+        .joseki
+        .drill
+        .as_ref()
+        .expect("active drill")
+        .expected_next()[0]
+        .0;
+    let vm0 = BoardViewModel::build(&ctrl);
+    assert!(
+        vm0.joseki_marks
+            .iter()
+            .any(|(c, tag, _)| *c == expected0 && tag == "1"),
+        "expected step-0 marker '1' at {expected0:?}, got {:?}",
+        vm0.joseki_marks
+    );
+
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(10, 10)));
+    assert_eq!(ctrl.joseki.drill_hint_coord, Some(expected0));
+    let vm_wrong = BoardViewModel::build(&ctrl);
+    assert!(
+        vm_wrong
+            .joseki_marks
+            .iter()
+            .any(|(c, tag, _)| *c == expected0 && tag == "?")
+    );
+
+    ctrl.dispatch(UserAction::PlayIntersection(expected0));
+    assert_eq!(ctrl.joseki.drill_hint_coord, None);
+
+    let expected1 = ctrl
+        .joseki
+        .drill
+        .as_ref()
+        .expect("drill continues")
+        .expected_next()[0]
+        .0;
+    ctrl.dispatch(UserAction::ShowJosekiDrillHint);
+    assert_eq!(ctrl.joseki.drill_hint_coord, Some(expected1));
+    let vm_hint = BoardViewModel::build(&ctrl);
+    assert!(
+        vm_hint
+            .joseki_marks
+            .iter()
+            .any(|(c, tag, _)| *c == expected1 && tag == "?")
+    );
+
+    ctrl.dispatch(UserAction::PlayIntersection(expected1));
+    assert_eq!(ctrl.joseki.drill_hint_coord, None);
+}
+
+#[test]
+fn ai_turn_suppressed_during_dojo_and_joseki_modes() {
+    let dir = temp_dir("ai_suppress");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.mode = AppMode::Play;
+    ctrl.game.player_info_mut(Color::White).player_type = kata_core::PlayerType::Ai;
+    // Play a black move so it is White (AI)'s turn.
+    let _ = ctrl.game.play(Move::play(Color::Black, 3, 3), true);
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_c = hits.clone();
+    let mock = Arc::new(MockEngine::new(Arc::new(move |ev| {
+        let _ = tx.send(ev);
+    })));
+    mock.set_handler(move |_q| {
+        hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        MockOutcome::Analysis(Box::default(), false)
+    });
+    ctrl.install_engine(mock);
+
+    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+    assert!(ctrl.dojo.board_mode);
+    ctrl.maybe_trigger_ai_turn();
+    assert!(ctrl.pending_ai_query.is_none());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    ctrl.dispatch(UserAction::StartJosekiDrill(Some("星位".into())));
+    assert!(ctrl.joseki.drill.is_some());
+    ctrl.maybe_trigger_ai_turn();
+    assert!(ctrl.pending_ai_query.is_none());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    ctrl.dispatch(UserAction::ExploreJosekiOpening {
+        family: "星位占角".into(),
+        label: "星位".into(),
+        moves: vec![(Coord::new(15, 15), Color::Black)],
+    });
+    assert!(ctrl.joseki.explore_mode);
+    assert_eq!(ctrl.game.next_player(), Color::White);
+    ctrl.maybe_trigger_ai_turn();
+    assert!(ctrl.pending_ai_query.is_none());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

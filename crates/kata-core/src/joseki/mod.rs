@@ -7,7 +7,9 @@ pub mod symmetry;
 
 pub use builtin::{BUILTIN_JOSEKI_META_LICENSE, BUILTIN_JOSEKI_META_NAME, BUILTIN_JOSEKI_SGF};
 pub use drill::{DrillOutcome, JosekiDrillSession};
-pub use index::{JosekiBranch, JosekiCategory, JosekiIndex, JosekiMatch, JosekiPackMeta};
+pub use index::{
+    JosekiBranch, JosekiCategory, JosekiIndex, JosekiMatch, JosekiOpeningEntry, JosekiPackMeta,
+};
 pub use symmetry::{
     CornerCanonicalKey, CornerQuadrant, CornerTransform, D4Transform, apply_d4,
     canonicalize_corner, canonicalize_local_stones, inverse_d4,
@@ -135,6 +137,27 @@ mod tests {
                 matches.iter().any(|m| m.quadrant == CornerQuadrant::Nw),
                 "expected NW match with caller window={win}: {matches:?}"
             );
+        }
+    }
+
+    #[test]
+    fn opening_catalog_lists_builtin_patterns_with_ne_coords() {
+        let idx = JosekiIndex::with_builtin_starter();
+        let size = BoardSize::square(19);
+        let catalog = idx.opening_catalog(size);
+        assert_eq!(
+            catalog.len(),
+            8,
+            "expected all 8 built-in starter patterns, got {catalog:?}"
+        );
+        for entry in &catalog {
+            assert!(!entry.family.is_empty());
+            assert!(!entry.setup_moves.is_empty());
+            assert!(entry.continuation_count >= 1, "entry={entry:?}");
+            for &(c, _) in &entry.setup_moves {
+                assert!(size.contains(c), "out of bounds coord {c:?}");
+                assert!(c.x * 2 >= size.x && c.y * 2 >= size.y, "expected NE coord {c:?}");
+            }
         }
     }
 }

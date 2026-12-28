@@ -860,6 +860,52 @@ pub(crate) fn progressive_hint(
     }
 }
 
+/// Joseki exploration branch labels (`A`/`B`/`C`...) and drill start/hint
+/// markers (`1`/`?`), colored by `JosekiCategory`.
+pub(crate) fn joseki_markers(
+    vm: &BoardViewModel,
+    geometry: &BoardGeometry,
+    rect: Rect,
+    cell: f32,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+) {
+    if vm.joseki_marks.is_empty() {
+        return;
+    }
+    let font = Font::ui((cell * 0.42).clamp(10.0, 18.0)).bold();
+    for (coord, tag, category) in &vm.joseki_marks {
+        let color = match category {
+            kata_core::JosekiCategory::Standard => Color::hex(0x1E8E5A),
+            kata_core::JosekiCategory::AiModern => Color::hex(0x147D8B),
+            kata_core::JosekiCategory::Variation => Color::hex(0xD97706),
+            kata_core::JosekiCategory::Trick => Color::hex(0xDC2626),
+        };
+        let (x, y) = geometry.coord_to_pixel(*coord);
+        let (cx, cy) = (rect.x + x, rect.y + y);
+        let r = cell * 0.36;
+        frame.rounded(
+            Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+            r,
+            color.alpha(0.90),
+        );
+        frame.stroke(
+            &[Stroke::Circle(cx, cy, r)],
+            2.0,
+            Color::hex(0xFFFFFF),
+            clip,
+        );
+        let tw = frame.measure_line(font, tag, TextDirection::Ltr);
+        frame.text(
+            font,
+            (cx - tw / 2.0, cy + font.size * 0.34),
+            tag,
+            Color::hex(0xFFFFFF),
+            clip,
+        );
+    }
+}
+
 // ---------------------------------------------------------------------
 // Blended-territory raster cache plumbing
 // ---------------------------------------------------------------------

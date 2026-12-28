@@ -43,6 +43,8 @@ pub struct AppUiState {
     /// Phase D: inline player-card name edit state.
     pub editing_player: Option<kata_core::Color>,
     pub player_name_draft: String,
+    /// Problem ID whose Dojo solution hint pills are currently expanded.
+    pub dojo_hint_problem: Option<String>,
 }
 
 #[derive(Default)]
@@ -86,6 +88,7 @@ impl AppUiState {
             zen_mode: 0,
             editing_player: None,
             player_name_draft: String::new(),
+            dojo_hint_problem: None,
         }
     }
 

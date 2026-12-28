@@ -204,7 +204,7 @@ pub fn declare(
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
     // badukpan.py:1033-1036 / on_mouse_pos:150-162).
-    if !ctrl.selecting_roi {
+    if !ctrl.selecting_roi && !ctrl.dojo.board_mode {
         let hovered_candidate =
             hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
         let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
@@ -249,7 +249,7 @@ pub fn declare(
     }
 
     // Mouse wheel: step the animated PV, else navigate Redo/Undo (P1-11).
-    if resp.hovered() {
+    if resp.hovered() && !ctrl.dojo.board_mode {
         let scroll = ui.input().scroll;
         if scroll != 0.0 {
             if ctrl.animating_pv.is_some() {
@@ -267,6 +267,7 @@ pub fn declare(
     // index, or all of it while auto-animating; here the visible cap
     // `anim_pv_moves` bounds the sequence).
     if resp.middle_clicked()
+        && !ctrl.dojo.board_mode
         && let Some(pv) = ctrl.animating_pv.clone()
     {
         let cap = ctrl.config.general.anim_pv_moves.max(1);
@@ -279,7 +280,7 @@ pub fn declare(
     }
 
     // ROI drag selection.
-    if ctrl.selecting_roi {
+    if ctrl.selecting_roi && !ctrl.dojo.board_mode {
         ui.set_cursor(cpui::CursorIcon::Crosshair);
         if resp.pressed() && interaction.roi_drag_start.is_none() {
             interaction.roi_drag_start = hover;
@@ -307,7 +308,13 @@ pub fn declare(
         && let Some(coord) = hover
     {
         let occupied = vm.stones.iter().any(|s| s.coord == coord);
-        if let Some(ghost) = vm.ghosts.iter().find(|g| g.coord == coord) {
+        if ctrl.dojo.board_mode {
+            if !occupied {
+                interaction.stone_click = None;
+                interaction.stone_click_node = None;
+                ctrl.dispatch(UserAction::PlayIntersection(coord));
+            }
+        } else if let Some(ghost) = vm.ghosts.iter().find(|g| g.coord == coord) {
             interaction.stone_click = None;
             interaction.stone_click_node = None;
             ctrl.stop_pv_animation();
@@ -353,7 +360,7 @@ pub fn declare(
     if resp.secondary_clicked() {
         ctrl.stop_pv_animation();
         interaction.hover_pv_target = None;
-        if vm.roi.is_some() {
+        if !ctrl.dojo.board_mode && vm.roi.is_some() {
             ctrl.dispatch(UserAction::SelectRoi(None));
         }
     }
@@ -562,6 +569,7 @@ pub fn paint(
     );
     overlays::hover_ghost(vm, &geometry, rect, cell, frame, clip);
     overlays::progressive_hint(vm, &geometry, rect, cell, frame, clip);
+    overlays::joseki_markers(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.
     if let Some(roi) = vm.roi {

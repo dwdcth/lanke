@@ -59,7 +59,11 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             .small()
                             .clicked()
                         {
-                            ctrl.dispatch(UserAction::SetDojoBoardMode(!ctrl.dojo.board_mode));
+                            let entering = !ctrl.dojo.board_mode;
+                            ctrl.dispatch(UserAction::SetDojoBoardMode(entering));
+                            if entering && ctrl.dojo.board_mode {
+                                ui.close_dialog(DLG_DOJO);
+                            }
                         }
                         if ui
                             .button(tr_ui(lang, "dojo:extract_mistake"))
@@ -173,6 +177,8 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 
                     if let Some(id) = pending_open {
                         ctrl.dispatch(UserAction::OpenDojoProblem(id));
+                        ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+                        ui.close_dialog(DLG_DOJO);
                     }
 
                     // Active problem solver panel.
@@ -261,6 +267,19 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                     .clicked()
                                 {
                                     ctrl.dispatch(UserAction::ResetDojoProblem);
+                                }
+                                if !ctrl.dojo.board_mode
+                                    && ui
+                                        .button(tr_ui(lang, "dojo:board_mode_enter"))
+                                        .icon(IconName::Move)
+                                        .small()
+                                        .primary()
+                                        .clicked()
+                                {
+                                    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+                                    if ctrl.dojo.board_mode {
+                                        ui.close_dialog(DLG_DOJO);
+                                    }
                                 }
                             });
 

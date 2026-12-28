@@ -534,6 +534,9 @@ impl AppController {
             || self.pending_ai_query.is_some()
             || self.pending_ai_node.is_some()
             || self.selfplaying
+            || self.joseki.drill.is_some()
+            || self.joseki.explore_mode
+            || self.dojo.board_mode
             || self.game.end_result().is_some()
             || !self
                 .game

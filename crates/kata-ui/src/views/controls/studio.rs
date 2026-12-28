@@ -99,6 +99,17 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6))
         .children(|ui| {
             ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
+                // Dedicated Dojo solver workspace while solving on the main board.
+                if ctrl.dojo.board_mode && ctrl.dojo.active_problem.is_some() {
+                    dojo_studio_panel(ui, ctrl, state);
+                    return;
+                }
+                // Dedicated Joseki drill or exploration banner when active.
+                if ctrl.joseki.drill.is_some() {
+                    joseki_drill_banner(ui, ctrl, state);
+                } else if ctrl.joseki.explore_mode {
+                    joseki_explore_banner(ui, ctrl, state);
+                }
                 // 1. Side-by-side player cards (equal 2-column grid, stretched height).
                 ui.container(Style::grid_cols(2).gap(6).items_stretch())
                     .children(|ui| {
@@ -127,6 +138,513 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 tabbed_card(ui, ctrl, state);
             });
         });
+}
+
+fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let Some(prob) = ctrl.dojo.active_problem.clone() else {
+        return;
+    };
+    let total = ctrl.dojo.problems.len();
+    let cur_idx = ctrl
+        .dojo
+        .problems
+        .iter()
+        .position(|p| p.id == prob.id)
+        .unwrap_or(0);
+    let prev_id = if total > 1 {
+        let idx = if cur_idx == 0 { total - 1 } else { cur_idx - 1 };
+        Some(ctrl.dojo.problems[idx].id.clone())
+    } else {
+        None
+    };
+    let next_id = if total > 1 {
+        Some(ctrl.dojo.problems[(cur_idx + 1) % total].id.clone())
+    } else {
+        None
+    };
+
+    // Header row.
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        badge_pill(
+            ui,
+            &tr_ui(lang, "dojo:studio_badge"),
+            t.accent,
+            t.foreground,
+        );
+        if total > 0 {
+            ui.text(format!("{}/{}", cur_idx + 1, total))
+                .text_sm()
+                .mono()
+                .muted();
+        }
+        ui.spacer();
+        if ui
+            .button(tr_ui(lang, "dojo:problems"))
+            .icon(IconName::FileText)
+            .small()
+            .clicked()
+        {
+            state.modals.request(crate::views::modals::ModalId::Dojo);
+        }
+        if ui
+            .button(tr_ui(lang, "dojo:exit"))
+            .small()
+            .clicked()
+        {
+            state.dojo_hint_problem = None;
+            ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+        }
+    });
+
+    // Problem info card.
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(10)
+            .gap(6)
+            .bg(t.muted)
+            .border(1, t.border)
+            .rounded(t.radius),
+    )
+    .children(|ui| {
+        ui.text(prob.title.clone()).text_sm().font_semibold();
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            badge_pill(ui, prob.topic.label_zh(), t.accent, t.foreground);
+            ui.text(prob.rank_label.clone()).text_sm().mono();
+            ui.spacer();
+            ui.text(format!(
+                "{}×{} · {} {}",
+                prob.board_size.x,
+                prob.board_size.y,
+                tr_ui(lang, "dojo:first"),
+                if prob.first_player == kata_core::Color::Black {
+                    tr_ui(lang, "dojo:color_black")
+                } else {
+                    tr_ui(lang, "dojo:color_white")
+                }
+            ))
+            .text_size(11.0)
+            .mono()
+            .muted();
+        });
+        if !prob.source_note.is_empty() {
+            ui.text(prob.source_note.clone()).text_size(11.0).muted();
+        }
+        ui.text(tr_ui(lang, "dojo:board_click_hint"))
+            .text_sm()
+            .text_color(t.accent);
+    });
+
+    // Verdict / status card.
+    if ctrl.dojo.judging {
+        badge_pill(ui, &tr_ui(lang, "dojo:judging"), t.warning, t.foreground);
+    }
+    if let Some(err) = ctrl.dojo.last_error.clone() {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .p(8)
+                .bg(t.danger.alpha(0.12))
+                .border(1, t.danger.alpha(0.45))
+                .rounded(t.radius_sm),
+        )
+        .children(|ui| {
+            ui.text(err).text_sm().text_color(t.danger);
+        });
+    }
+    if let Some(verdict) = ctrl.dojo.last_verdict.clone() {
+        let (badge, col, note) = match verdict {
+            kata_ai::DojoVerdict::Solved { note_zh } => {
+                (tr_ui(lang, "dojo:verdict_solved"), t.success, note_zh)
+            }
+            kata_ai::DojoVerdict::Continue { note_zh, .. } => {
+                (tr_ui(lang, "dojo:verdict_continue"), t.accent, note_zh)
+            }
+            kata_ai::DojoVerdict::Ko { note_zh, .. } => {
+                (tr_ui(lang, "dojo:verdict_ko"), t.warning, note_zh)
+            }
+            kata_ai::DojoVerdict::Failed { note_zh, .. } => {
+                (tr_ui(lang, "dojo:verdict_failed"), t.danger, note_zh)
+            }
+        };
+        ui.container(
+            Style::column()
+                .w_fill()
+                .p(10)
+                .gap(4)
+                .bg(col.alpha(0.12))
+                .border(1, col.alpha(0.5))
+                .rounded(t.radius),
+        )
+        .children(|ui| {
+            badge_pill(ui, &badge, col, t.foreground);
+            ui.text(note).text_sm();
+        });
+    }
+
+    // Actions row: Reset / Prev / Next / Hint toggle.
+    let hint_open = state.dojo_hint_problem.as_deref() == Some(prob.id.as_str());
+    ui.flow().gap(6).children(|ui| {
+        if ui
+            .button(tr_ui(lang, "dojo:reset"))
+            .icon(IconName::RotateCcw)
+            .small()
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ResetDojoProblem);
+        }
+        if ui
+            .button(tr_ui(lang, "dojo:prev"))
+            .small()
+            .disabled(prev_id.is_none())
+            .clicked()
+            && let Some(id) = prev_id
+        {
+            state.dojo_hint_problem = None;
+            ctrl.dispatch(UserAction::OpenDojoProblem(id));
+        }
+        if ui
+            .button(tr_ui(lang, "dojo:next"))
+            .small()
+            .disabled(next_id.is_none())
+            .clicked()
+            && let Some(id) = next_id
+        {
+            state.dojo_hint_problem = None;
+            ctrl.dispatch(UserAction::OpenDojoProblem(id));
+        }
+        if ui
+            .button(tr_ui(
+                lang,
+                if hint_open {
+                    "dojo:hide_hint"
+                } else {
+                    "dojo:show_hint"
+                },
+            ))
+            .icon(IconName::Sparkle)
+            .small()
+            .clicked()
+        {
+            state.dojo_hint_problem = if hint_open {
+                None
+            } else {
+                Some(prob.id.clone())
+            };
+        }
+    });
+
+    if hint_open
+        && let Some(tree) = &ctrl.dojo.active_tree
+    {
+        let cur = ctrl.dojo.active_node;
+        let next_moves: Vec<(kata_core::Coord, String)> = tree
+            .node(cur)
+            .children
+            .iter()
+            .filter_map(|&cid| {
+                let mv = tree.node(cid).primary_move()?;
+                Some((mv.coords?, mv.to_gtp()))
+            })
+            .collect();
+        if !next_moves.is_empty() {
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .p(8)
+                    .gap(4)
+                    .bg(t.muted)
+                    .border(1, t.border)
+                    .rounded(t.radius_sm),
+            )
+            .children(|ui| {
+                ui.flow().gap(6).children(|ui| {
+                    ui.text(tr_ui(lang, "dojo:try_moves")).text_sm().muted();
+                    for (coord, gtp) in next_moves {
+                        ui.key(format!("st-dojo-mv-{gtp}"), |ui| {
+                            if ui.button(gtp).small().clicked() {
+                                ctrl.dispatch(UserAction::PlayDojoMove(coord));
+                            }
+                        });
+                    }
+                });
+            });
+        }
+    }
+
+    // SM-2 rating card.
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(10)
+            .gap(6)
+            .bg(t.muted)
+            .border(1, t.border)
+            .rounded(t.radius),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(tr_ui(lang, "dojo:srs_rate"))
+                .text_sm()
+                .font_semibold();
+            ui.spacer();
+            let due_text = tr_ui(lang, "dojo:due_badge")
+                .replace("{n}", &ctrl.dojo.due_count.to_string());
+            ui.text(format!("EF {:.2} · {due_text}", prob.srs.ease_factor))
+                .text_size(11.0)
+                .mono()
+                .muted();
+        });
+        ui.flow().gap(6).children(|ui| {
+            for rating in [
+                kata_core::ReviewRating::Again,
+                kata_core::ReviewRating::Hard,
+                kata_core::ReviewRating::Good,
+                kata_core::ReviewRating::Easy,
+            ] {
+                ui.key(format!("st-dojo-rate-{}", rating.label_zh()), |ui| {
+                    if ui.button(rating.label_zh()).small().clicked() {
+                        ctrl.dispatch(UserAction::RateDojoProblem(rating));
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn joseki_drill_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let Some((family, step_index, total_steps, mistakes, completed)) =
+        ctrl.joseki.drill.as_ref().map(|d| {
+            (
+                d.family.clone(),
+                d.step_index,
+                d.sequence.len(),
+                d.mistakes,
+                d.completed,
+            )
+        })
+    else {
+        return;
+    };
+    let feedback = ctrl.joseki.drill_feedback.clone();
+    let fb_col = if completed {
+        t.success
+    } else if feedback.contains("偏离") {
+        t.danger
+    } else {
+        t.accent
+    };
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(8)
+            .gap(6)
+            .bg(t.accent.alpha(0.10))
+            .border(1, t.accent)
+            .rounded(t.radius),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            badge_pill(
+                ui,
+                &tr_ui(lang, "joseki:drill_badge"),
+                t.accent,
+                t.foreground,
+            );
+            ui.text(family.clone()).text_sm().font_semibold().truncate();
+            ui.spacer();
+            ui.text(format!(
+                "{}: {step_index}/{total_steps} · {}: {mistakes}",
+                tr_ui(lang, "joseki:drill_progress"),
+                tr_ui(lang, "joseki:drill_mistakes")
+            ))
+            .text_size(11.0)
+            .mono()
+            .muted();
+        });
+        if step_index == 0 {
+            ui.text(tr_ui(lang, "joseki:drill_start_hint"))
+                .text_sm()
+                .text_color(t.accent);
+        }
+        if !feedback.is_empty() {
+            ui.text(feedback).text_sm().text_color(fb_col);
+        }
+        ui.flow().gap(6).children(|ui| {
+            if !completed
+                && ui
+                    .button(tr_ui(lang, "joseki:drill_hint_btn"))
+                    .icon(IconName::Sparkle)
+                    .small()
+                    .primary()
+                    .clicked()
+            {
+                ctrl.dispatch(UserAction::ShowJosekiDrillHint);
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:drill_retry"))
+                .icon(IconName::RotateCcw)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::StartJosekiDrill(Some(family)));
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:open_library"))
+                .icon(IconName::Bookmark)
+                .small()
+                .clicked()
+            {
+                state.modals.request(crate::views::modals::ModalId::Joseki);
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:drill_stop"))
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::StopJosekiDrill);
+            }
+        });
+    });
+}
+
+fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let title = ctrl.joseki.explore_title.clone();
+    let size = ctrl.game.tree.board_size;
+    let matches = ctrl.joseki.matches.clone();
+    // Collect lettered branch entries mirroring `BoardViewModel::build`.
+    let mut seen_coords: Vec<kata_core::Coord> = Vec::new();
+    let mut lettered: Vec<(String, kata_core::Coord, kata_core::Color, kata_core::JosekiCategory, String)> =
+        Vec::new();
+    for m in &matches {
+        for b in &m.branches {
+            let Some(coord) = b.board_coord else {
+                continue;
+            };
+            if !size.contains(coord)
+                || ctrl.game.board.at(coord).is_some()
+                || seen_coords.contains(&coord)
+            {
+                continue;
+            }
+            let idx = seen_coords.len();
+            if idx >= 12 {
+                break;
+            }
+            seen_coords.push(coord);
+            lettered.push((
+                ((b'A' + idx as u8) as char).to_string(),
+                coord,
+                b.color,
+                b.category,
+                b.label.clone(),
+            ));
+        }
+        if seen_coords.len() >= 12 {
+            break;
+        }
+    }
+
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(8)
+            .gap(6)
+            .bg(t.accent.alpha(0.10))
+            .border(1, t.accent)
+            .rounded(t.radius),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            badge_pill(
+                ui,
+                &tr_ui(lang, "joseki:explore_badge"),
+                t.accent,
+                t.foreground,
+            );
+            ui.text(title).text_sm().font_semibold().truncate();
+        });
+        ui.flow().gap(6).children(|ui| {
+            if ui
+                .button(tr_ui(lang, "joseki:explore_back"))
+                .icon(IconName::RotateCcw)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::Undo(1));
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:ai_health"))
+                .icon(IconName::Sparkle)
+                .small()
+                .disabled(ctrl.joseki.health_checking)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::AnalyzeJosekiBranches);
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:open_library"))
+                .icon(IconName::Bookmark)
+                .small()
+                .clicked()
+            {
+                state.modals.request(crate::views::modals::ModalId::Joseki);
+            }
+            if ui
+                .button(tr_ui(lang, "joseki:explore_exit"))
+                .small()
+                .primary()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::StopJosekiExplore);
+            }
+        });
+        if lettered.is_empty() {
+            ui.text(tr_ui(lang, "joseki:empty")).text_sm().muted();
+        } else {
+            for (bi, (letter, coord, color, category, label)) in lettered.into_iter().enumerate() {
+                let gtp = kata_core::Move::play(color, coord.x, coord.y).to_gtp();
+                let col = match category {
+                    kata_core::JosekiCategory::Standard => t.success,
+                    kata_core::JosekiCategory::AiModern => t.accent,
+                    kata_core::JosekiCategory::Variation => t.warning,
+                    kata_core::JosekiCategory::Trick => t.danger,
+                };
+                ui.key(format!("st-exp-b-{letter}-{bi}"), |ui| {
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        badge_pill(ui, &letter, col, t.foreground);
+                        if ui.button(gtp).small().clicked() {
+                            ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
+                        }
+                        badge_pill(ui, category.label_zh(), col, t.foreground);
+                        ui.text(label).text_size(11.0).truncate();
+                        if ctrl.config.joseki.show_ai_delta
+                            && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)
+                        {
+                            ui.spacer();
+                            let dcol = if delta >= -0.5 {
+                                t.success
+                            } else if delta >= -2.0 {
+                                t.warning
+                            } else {
+                                t.danger
+                            };
+                            ui.text(format!("{delta:+.1}"))
+                                .text_size(11.0)
+                                .mono()
+                                .text_color(dcol);
+                        }
+                    });
+                });
+            }
+        }
+    });
 }
 
 fn draft_comparison_bar(

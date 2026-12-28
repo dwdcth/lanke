@@ -24,6 +24,10 @@ impl AppController {
         self.force_overwrite_nodes.clear();
         self.joseki.drill = None;
         self.joseki.drill_entered_draft = false;
+        self.joseki.drill_hint_coord = None;
+        self.joseki.explore_mode = false;
+        self.joseki.explore_entered_draft = false;
+        self.joseki.explore_title.clear();
         if self.game.is_in_draft() {
             match self.game.exit_draft() {
                 Ok(()) => {

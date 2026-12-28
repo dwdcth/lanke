@@ -92,6 +92,12 @@ impl AppController {
         self.ogs.loading = false;
         self.ogs.error = None;
         self.dojo.board_mode = false;
+        self.joseki.drill = None;
+        self.joseki.drill_entered_draft = false;
+        self.joseki.drill_hint_coord = None;
+        self.joseki.explore_mode = false;
+        self.joseki.explore_entered_draft = false;
+        self.joseki.explore_title.clear();
         self.teardown_engine();
         self.cancel_coach();
         self.clear_progressive_hint();
