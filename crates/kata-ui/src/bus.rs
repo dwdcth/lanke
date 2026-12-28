@@ -1,8 +1,8 @@
-use kata_engine::download::{DownloadProgress, InstalledBundle};
 use kata_engine::EngineEvent;
+use kata_engine::download::{DownloadProgress, InstalledBundle};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum AppMsg {

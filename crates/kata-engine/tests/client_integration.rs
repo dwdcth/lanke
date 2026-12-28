@@ -594,19 +594,180 @@ fn warning_is_surfaced_and_query_stays_registered() {
     drain_events(&h);
     wait_for_lines(&h, 1);
 
-    // remote_engine.py semantics: warning logged, then results still processed.
+    // remote_engine.py semantics: warning surfaced (M5-34 RemoteWarning),
+    // then results still processed.
     h.fake.push_json(&format!(
         r#"{{"id":"QUERY:1","warning":"too many visits requested",{}"#,
         r#""isDuringSearch":false,"rootInfo":{"visits":3},"moveInfos":[]}"#
     ));
     match next_event(&h) {
-        EngineEvent::StderrLine(line) => assert!(line.contains("too many visits")),
-        other => panic!("expected StderrLine, got {other:?}"),
+        EngineEvent::RemoteWarning(msg) => assert!(msg.contains("too many visits")),
+        other => panic!("expected RemoteWarning, got {other:?}"),
     }
     match next_event(&h) {
         EngineEvent::AnalysisResult { .. } => {}
         other => panic!("expected AnalysisResult after warning, got {other:?}"),
     }
+    h.engine.shutdown();
+}
+
+#[test]
+fn illegal_move_on_refine_query_downgrades_to_stderr() {
+    // M5-57 (engine.py:361 sweep): "Illegal move" errors of refine queries
+    // (next_move) are expected during sweeps — no QueryError popup, just a
+    // stderr note. The query is still dropped from the registry.
+    let h = setup();
+    let (tree, node, _) = tree_with_two_nodes();
+    let opts = QueryOptions {
+        next_move: Some(Move::play(Color::Black, 4, 4)),
+        ..QueryOptions::standard()
+    };
+    let _ = h.engine.request_analysis(&tree, node, opts, None).unwrap();
+    drain_events(&h);
+    wait_for_lines(&h, 1);
+    h.fake
+        .push_json(r#"{"id":"QUERY:1","error":"Illegal move B E5 for query QUERY:1"}"#);
+    match next_event(&h) {
+        EngineEvent::StderrLine(line) => {
+            assert!(line.contains("Illegal move"), "got: {line}");
+            assert!(line.contains("QUERY:1"), "got: {line}");
+        }
+        other => panic!("expected StderrLine downgrade, got {other:?}"),
+    }
+    match next_event(&h) {
+        EngineEvent::QueriesRemaining(0) => {}
+        other => panic!("expected QueriesRemaining(0), got {other:?}"),
+    }
+    // a later request still works normally
+    let _ = h
+        .engine
+        .request_analysis(&tree, node, QueryOptions::standard(), None)
+        .unwrap();
+    wait_for_lines(&h, 2);
+    h.engine.shutdown();
+}
+
+#[test]
+fn illegal_move_without_next_move_still_raises_query_error() {
+    // M5-57 converse: plain queries keep the hard QueryError path.
+    let h = setup();
+    let (tree, node, _) = tree_with_two_nodes();
+    let _ = h
+        .engine
+        .request_analysis(&tree, node, QueryOptions::standard(), Some(3))
+        .unwrap();
+    drain_events(&h);
+    wait_for_lines(&h, 1);
+    h.fake
+        .push_json(r#"{"id":"QUERY:1","error":"Illegal move B C3 for query QUERY:1"}"#);
+    match next_event(&h) {
+        EngineEvent::QueryError { message, .. } => {
+            assert!(message.contains("Illegal move"));
+        }
+        other => panic!("expected QueryError, got {other:?}"),
+    }
+    h.engine.shutdown();
+}
+
+#[test]
+fn ae_clear_placement_nodes_are_silently_skipped() {
+    // M5-21 (engine.py:466-469): a node with AE (clear placement) commands in
+    // its path is never sent to the engine and never errors.
+    let h = setup();
+    let (mut tree, node, _) = tree_with_two_nodes();
+    tree.node_mut(node)
+        .clear_placements
+        .push(kata_core::Coord::new(2, 2));
+    // P2 REVIEW_FIXES: drain the asynchronous startup noise BEFORE the
+    // request — the skip emits its QueriesRemaining synchronously on the
+    // calling thread, so the next queued event is deterministic.
+    drain_events(&h);
+    let id = h
+        .engine
+        .request_analysis(&tree, node, QueryOptions::standard(), None)
+        .expect("silently accepted");
+    assert_eq!(id.0, "QUERY:1");
+    // the skip still reports the true registry size so listeners never count
+    // the dropped id as an unpaired query
+    assert_eq!(h.engine.queries_remaining(), 0);
+    match h.events.try_recv() {
+        Ok(EngineEvent::QueriesRemaining(0)) => {}
+        other => {
+            panic!("expected synchronous QueriesRemaining(0) after the AE skip, got {other:?}")
+        }
+    }
+    // nothing was enqueued to the transport
+    let deadline = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        assert!(h.fake.received_lines().is_empty(), "no line expected");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.engine.queries_remaining(), 0);
+    // and the engine keeps serving other nodes afterwards
+    let (clean_tree, clean_node) = {
+        let mut t = GameTree::new(BoardSize::square(9), 6.5, Ruleset::Japanese);
+        let n = t.play_child(t.root, Move::play(Color::Black, 3, 3));
+        (t, n)
+    };
+    let _ = h
+        .engine
+        .request_analysis(&clean_tree, clean_node, QueryOptions::standard(), None)
+        .unwrap();
+    wait_for_lines(&h, 1);
+    let lines = h.fake.received_lines();
+    let query: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(query["moves"], serde_json::json!([["B", "D4"]]));
+    h.engine.shutdown();
+}
+
+#[test]
+fn update_settings_hot_swaps_query_defaults() {
+    // M5-46: swapping the EngineConfig copy changes maxVisits (and friends)
+    // for queries built afterwards, without restarting the transport.
+    let h = setup();
+    let (tree, node, _) = tree_with_two_nodes();
+
+    let cfg = EngineConfig {
+        max_visits: 111,
+        ..EngineConfig::default()
+    };
+    h.engine.update_settings(&cfg);
+    let _ = h
+        .engine
+        .request_analysis(&tree, node, QueryOptions::standard(), None)
+        .unwrap();
+    drain_events(&h);
+    wait_for_lines(&h, 1);
+
+    let cfg2 = EngineConfig {
+        max_visits: 222,
+        wide_root_noise: 0.9,
+        max_time: 12.5,
+        ..EngineConfig::default()
+    };
+    h.engine.update_settings(&cfg2);
+    let _ = h
+        .engine
+        .request_analysis(&tree, node, QueryOptions::standard(), None)
+        .unwrap();
+    wait_for_lines(&h, 2);
+
+    let lines = h.fake.received_lines();
+    let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    let second: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+    assert_eq!(first["maxVisits"], serde_json::json!(111));
+    assert_eq!(second["maxVisits"], serde_json::json!(222));
+    assert_eq!(
+        second["overrideSettings"]["wideRootNoise"],
+        serde_json::json!(0.9)
+    );
+    assert_eq!(
+        second["overrideSettings"]["maxTime"],
+        serde_json::json!(12.5)
+    );
+    // the transport was never restarted
+    assert_eq!(h.fake.started_count(), 1);
+    assert_eq!(h.fake.stopped_count(), 0);
     h.engine.shutdown();
 }
 

@@ -25,7 +25,10 @@ fn extra_analysis_cumulatively_adds_visits() {
     ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
     let visits2 = engine.requests().last().unwrap().visits.unwrap();
     assert_eq!(visits2, max_visits * 2, "500 -> 1000");
-    assert_eq!(ctrl.game.tree.node(node).analysis_visits_requested, max_visits * 2);
+    assert_eq!(
+        ctrl.game.tree.node(node).analysis_visits_requested,
+        max_visits * 2
+    );
     ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
     let visits3 = engine.requests().last().unwrap().visits.unwrap();
     assert_eq!(visits3, max_visits * 3, "1000 -> 1500");
@@ -60,7 +63,12 @@ fn delete_branch_of_ancestor_of_current_navigates_cleanly() {
     // Board still navigable afterwards.
     ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(1, 1)));
     assert_eq!(
-        ctrl.game.tree.node(ctrl.game.current).primary_move().unwrap().coords,
+        ctrl.game
+            .tree
+            .node(ctrl.game.current)
+            .primary_move()
+            .unwrap()
+            .coords,
         Some(kata_core::Coord::new(1, 1)),
         "a fresh move lands on a live node"
     );
@@ -130,7 +138,10 @@ fn ai_query_result_never_overwrites_node_analysis() {
     assert_eq!(ctrl.game.current, NodeId(2));
     // ...but the ROOT's stored analysis kept its sentinel values.
     let root_score = ctrl.game.tree.node(NodeId(0)).analysis.score();
-    assert!((root_score.unwrap() - 7.5).abs() < 1e-9, "root analysis untouched");
+    assert!(
+        (root_score.unwrap() - 7.5).abs() < 1e-9,
+        "root analysis untouched"
+    );
     assert_eq!(ctrl.game.tree.node(NodeId(0)).analysis.root_visits(), 42);
 }
 

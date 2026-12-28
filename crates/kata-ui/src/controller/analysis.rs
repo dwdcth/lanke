@@ -11,7 +11,9 @@ use kata_core::{
 };
 use kata_engine::{EngineEvent, EngineStatus, QueryOptions};
 
-use crate::controller::{AppController, EngineRecovery, PendingAiQuery, SoundEffect};
+use crate::controller::{
+    AppController, EngineRecovery, PendingAiQuery, SetupPositionState, SoundEffect,
+};
 
 /// Outcome of one AI move attempt.
 pub(crate) enum AiStep {
@@ -28,7 +30,7 @@ impl AppController {
     // Analysis request helpers
     // ------------------------------------------------------------------
 
-    fn base_options(&self, fast: bool) -> QueryOptions {
+    pub(crate) fn base_options(&self, fast: bool) -> QueryOptions {
         let mut opts = QueryOptions::standard();
         opts.analyze_fast = fast;
         opts
@@ -43,12 +45,25 @@ impl AppController {
         }
         let engine = self.engine.clone().expect("engine ensured");
         let requested_visits = opts.visits;
+        let requested_fast = opts.analyze_fast;
         match engine.request_analysis(&self.game.tree, node, opts, None) {
             Ok(_) => {
                 self.queries_remaining = self.queries_remaining.saturating_add(1);
                 // Track the highest requested visit count so `Extra` (A)
                 // cumulatively adds visits: 500 -> 1000 -> 1500 (P0-9).
-                let requested = requested_visits.unwrap_or(self.config.engine.max_visits);
+                // M5-27: `visits=None` resolves exactly like the engine does
+                // (engine.py:476-479): fast analyses use `fast_visits` when
+                // set, everything else `max_visits`.
+                let requested = match requested_visits {
+                    Some(v) => v,
+                    None => {
+                        if requested_fast && self.config.engine.fast_visits > 0 {
+                            self.config.engine.fast_visits
+                        } else {
+                            self.config.engine.max_visits
+                        }
+                    }
+                };
                 let tree_node = self.game.tree.node_mut(node);
                 tree_node.analysis_visits_requested =
                     requested.max(tree_node.analysis_visits_requested);
@@ -212,6 +227,8 @@ impl AppController {
         self.pondering = false;
         self.selfplaying = false;
         self.clear_pending_ai();
+        // A stopped engine cannot feed the setup-position self-play driver.
+        self.setup_position = None;
         if let Some(engine) = &self.engine {
             engine.stop_pondering();
             // Bulk-cancel every outstanding query, whole-game queues too.
@@ -231,19 +248,27 @@ impl AppController {
     }
 
     /// Re-analyze the whole game (optionally only mistakes / a move range).
+    /// M7-09: priority is the literal `-1_000_000` (game.py:637) and the move
+    /// range filter uses `depth - 1` — the popup's move numbers count the
+    /// played move, so move n lives at depth n+1 (game.py:631,
+    /// `node.depth - 1 not in range(a, b + 1)`, inclusive bounds).
     pub(crate) fn reanalyze_game(
         &mut self,
         visits: u32,
         mistakes_only: bool,
         move_range: Option<(usize, usize)>,
     ) {
+        // Upstream swaps a reversed range (game.py:616-617).
+        let move_range = move_range.map(|(a, b)| if b < a { (b, a) } else { (a, b) });
         let nodes = self.game.tree.nodes_in_tree();
         let threshold = self.mistake_threshold();
         for node in nodes {
             let tree_node = self.game.tree.node(node);
             let depth = tree_node.depth;
             if let Some((start, end)) = &move_range
-                && !(depth >= *start && depth <= *end)
+                // Signed: the root (depth 0) counts as move -1 and is never
+                // inside a popup range.
+                && !((depth as isize - 1) >= *start as isize && (depth as isize - 1) <= *end as isize)
             {
                 continue;
             }
@@ -261,7 +286,7 @@ impl AppController {
             }
             let mut opts = self.base_options(false);
             opts.visits = Some(visits);
-            opts.priority = PRIORITY_GAME_ANALYSIS;
+            opts.priority = -1_000_000; // PRIORITY literal (game.py:637)
             opts.time_limit = false;
             opts.report_every = None;
             self.request_node_analysis(node, opts);
@@ -296,7 +321,15 @@ impl AppController {
     fn ai_move_once(&mut self, node: NodeId) -> AiStep {
         let next = self.game.next_player();
         let info = self.game.player_info(next).clone();
-        let strategy_key = info.strategy_key().to_string();
+        let mut strategy_key = info.strategy_key().to_string();
+        // M6-22: custom configs may refer to a removed strategy — fall back
+        // to `ai:default` and keep playing (upstream `generate_ai_move`,
+        // ai.py:1731-1735).
+        if self.ai_registry.get(&strategy_key).is_none() {
+            let unknown = strategy_key;
+            strategy_key = "ai:default".to_string();
+            self.set_status(format!("未知 AI 策略 {unknown}，回退 ai:default"));
+        }
         let settings = self.config.ai.settings_for(&strategy_key);
         // P0-6 preflight: a human-model strategy without a configured model
         // fails cleanly instead of deep inside the engine.
@@ -391,34 +424,42 @@ impl AppController {
     }
 
     /// Play a chosen AI decision on the board. Returns the new child node.
-    fn play_ai_decision(&mut self, node: NodeId, decision: AiMoveDecision) -> AiStep {
+    /// M6-22: a decision computed for a node we have since navigated away
+    /// from is DISCARDED — upstream returns `played_node = None` with
+    /// "Discarding AI move: position changed" and never grafts a branch
+    /// (ai.py:1746-1748).
+    pub(crate) fn play_ai_decision(&mut self, node: NodeId, decision: AiMoveDecision) -> AiStep {
         self.clear_pending_ai();
         if self.status_message == "AI 思考中…" {
             self.status_message.clear();
         }
+        if self.game.current != node {
+            self.set_status(format!(
+                "AI 着法已丢弃（局面已变化）: {}",
+                decision.mv.to_gtp()
+            ));
+            self.selfplaying = false;
+            return AiStep::Stopped;
+        }
         let before_prisoners = self.game.board.prisoners_black + self.game.board.prisoners_white;
         let is_pass = decision.mv.is_pass();
-        let child = if self.game.current == node {
-            match self.game.play(decision.mv, false) {
-                Ok(child) => {
-                    if !is_pass && !self.selfplaying {
-                        let after_prisoners =
-                            self.game.board.prisoners_black + self.game.board.prisoners_white;
-                        self.push_sound(if after_prisoners > before_prisoners {
-                            SoundEffect::Capture
-                        } else {
-                            SoundEffect::Stone
-                        });
-                    }
-                    Some(child)
+        let child = match self.game.play(decision.mv, false) {
+            Ok(child) => {
+                if !is_pass && !self.selfplaying {
+                    let after_prisoners =
+                        self.game.board.prisoners_black + self.game.board.prisoners_white;
+                    self.push_sound(if after_prisoners > before_prisoners {
+                        SoundEffect::Capture
+                    } else {
+                        SoundEffect::Stone
+                    });
                 }
-                Err(e) => {
-                    self.set_status(format!("AI 落子非法: {e}"));
-                    None
-                }
+                Some(child)
             }
-        } else {
-            Some(self.game.tree.play_child(node, decision.mv))
+            Err(e) => {
+                self.set_status(format!("AI 落子非法: {e}"));
+                None
+            }
         };
         let Some(child) = child else {
             self.selfplaying = false;
@@ -464,7 +505,11 @@ impl AppController {
             || self.pending_ai_node.is_some()
             || self.selfplaying
             || self.game.end_result().is_some()
-            || !self.game.tree.ordered_children(self.game.current).is_empty()
+            || !self
+                .game
+                .tree
+                .ordered_children(self.game.current)
+                .is_empty()
         {
             return;
         }
@@ -543,6 +588,11 @@ impl AppController {
             EngineEvent::QueriesRemaining(n) => {
                 self.queries_remaining = n;
             }
+            EngineEvent::RemoteWarning(message) => {
+                // Remote engines report transient trouble (rate limits etc.)
+                // without dying — surface it in the status line only.
+                self.set_status(format!("远程引擎警告: {message}"));
+            }
         }
     }
 
@@ -583,6 +633,29 @@ impl AppController {
             );
             if !partial {
                 self.update_visit_rate(node_id);
+            }
+            // M7-04: once the "find alternatives" result is merged, refine
+            // every known candidate that is still below `fast_visits` so the
+            // display does not look half-done (the refine loop of
+            // game.py:676-684 applied to the post-merge candidate set; the
+            // refine answers carry `refine_move` so they never re-trigger).
+            if find_alternatives && !partial {
+                let fast_visits = self.config.engine.fast_visits;
+                let candidates = self.game.tree.candidate_moves(node_id);
+                let next = self.game.tree.next_player(node_id);
+                for cand in &candidates {
+                    if cand.info.visits >= fast_visits as u64 {
+                        continue;
+                    }
+                    if let Ok(mv) = Move::from_gtp(&cand.info.move_gtp, next) {
+                        let mut opts = self.base_options(false);
+                        opts.next_move = Some(mv);
+                        opts.visits = Some(fast_visits);
+                        opts.priority = PRIORITY_EQUALIZE;
+                        opts.time_limit = false;
+                        self.request_node_analysis(node_id, opts);
+                    }
+                }
             }
         }
         self.refresh_engine_counters();
@@ -639,7 +712,47 @@ impl AppController {
                 self.pending_ai_node = None;
                 self.set_status(format!("教学模式: 收回 {label}（失误过大）"));
                 teaching_undid = true;
+                // M6-19/M8-19: keep the red-tint loss grid for the board —
+                // the per-point ownership change of the undone move relative
+                // to its parent, signed so "loss for the mover" is positive
+                // and clamped at 0 (badukpan.py:618-631).
+                if let Some(parent) = self.game.tree.node(node_id).parent {
+                    let child_own = self.game.tree.node(node_id).analysis.ownership.clone();
+                    let parent_own = self.game.tree.node(parent).analysis.ownership.clone();
+                    if let (Some(child_own), Some(parent_own)) = (child_own, parent_own)
+                        && child_own.len() == parent_own.len()
+                    {
+                        let sign = if mv.player == kata_core::Color::Black {
+                            -1.0f32
+                        } else {
+                            1.0
+                        };
+                        self.teaching_loss_grid = Some(
+                            child_own
+                                .iter()
+                                .zip(parent_own.iter())
+                                .map(|(&c, &p)| (sign * (c - p)).max(0.0))
+                                .collect(),
+                        );
+                    }
+                }
             }
+        }
+        // M2-19/M7-14: setup-position self-play driver — when the complete
+        // analysis of the node being advanced arrives, pick and play the next
+        // setup move (upstream `analyze_and_play`, game.py:713-780). A move
+        // the teaching verdict just UNDID must not be advanced from: the
+        // position it was computed for no longer exists.
+        if !partial
+            && !pending_ai
+            && !teaching_undid
+            && self
+                .setup_position
+                .as_ref()
+                .is_some_and(|s| s.current == node_id)
+        {
+            self.advance_setup_position(node_id);
+            return;
         }
         // Resume deferred AI turn once standard analysis completes.
         if !partial && !pending_ai && !teaching_undid {
@@ -665,6 +778,94 @@ impl AppController {
         }
     }
 
+    /// One setup-position step (upstream `analyze_and_play`, game.py:713-780).
+    fn advance_setup_position(&mut self, node: NodeId) {
+        let Some(setup) = self.setup_position.clone() else {
+            return;
+        };
+        let depth = self.game.tree.node(node).depth;
+        let candidates = self.game.tree.candidate_moves(node);
+        // Termination: target depth reached, or the leading candidate is a
+        // pass / there are no candidates at all (game.py:727-730).
+        if depth >= setup.until_move || candidates.first().is_none_or(|c| c.info.move_gtp == "pass")
+        {
+            let _ = self.game.set_current_node(node);
+            self.setup_position = None;
+            self.set_status(format!("摆局完成：共 {depth} 手"));
+            self.bump_board();
+            return;
+        }
+        let node_score = self
+            .game
+            .tree
+            .node(node)
+            .analysis
+            .score()
+            .unwrap_or(setup.anchor_score);
+        let mut rng = rand::thread_rng();
+        let pick = kata_ai::selfplay_setup_pick_move(
+            setup.anchor_depth,
+            setup.anchor_score,
+            depth,
+            node_score,
+            &candidates,
+            setup.until_move,
+            setup.target_b_advantage,
+            &mut rng,
+        );
+        let Some(pick) = pick else {
+            self.setup_position = None;
+            self.set_status("摆局失败：无候选着法");
+            return;
+        };
+        let next = self.game.tree.next_player(node);
+        let Ok(mv) = Move::from_gtp(&pick.move_gtp, next) else {
+            self.setup_position = None;
+            self.set_status(format!("摆局失败：非法着法 {}", pick.move_gtp));
+            return;
+        };
+        if mv.is_pass() {
+            let _ = self.game.set_current_node(node);
+            self.setup_position = None;
+            self.set_status("摆局完成（AI 选择虚着）");
+            self.bump_board();
+            return;
+        }
+        // The two-line upstream ai_thoughts (game.py:721,733-735,748-750).
+        let (target_score, stddev, max_loss) = setup_targets(&setup, depth);
+        let thoughts = if (node_score - target_score).abs() < 3.0 * stddev {
+            format!(
+                "Move generated by AI self-play\nSelecting moves aiming at score {:.1} +/- {:.2} with < {} points lost\n",
+                target_score, stddev, max_loss
+            )
+        } else {
+            format!(
+                "Move generated by AI self-play\nMove played to close difference between score {:.1} and target score {:.1} quickly.",
+                node_score, target_score
+            )
+        };
+        // Upstream builds the child node directly and follows it with
+        // `set_current_node` (game.py:752-760) — no standard after-move
+        // analysis, only the next setup query.
+        let child = self.game.tree.play_child(node, mv);
+        self.game.tree.node_mut(child).ai_thoughts = thoughts;
+        if self.game.set_current_node(child).is_err() {
+            self.setup_position = None;
+            self.set_status("摆局失败：无法推进局面");
+            return;
+        }
+        if let Some(s) = &mut self.setup_position {
+            s.current = child;
+        }
+        self.set_status(format!(
+            "由AI自我对弈产生对局：{}/{}手完成。",
+            depth + 1,
+            setup.until_move
+        ));
+        self.setup_position_query(child);
+        self.bump_board();
+    }
+
     fn refresh_engine_counters(&mut self) {
         if let Some(engine) = &self.engine {
             self.queries_remaining = engine.queries_remaining();
@@ -682,11 +883,26 @@ impl AppController {
             let dt = now.duration_since(last_time).as_secs_f64();
             if dt > 0.05 {
                 let rate = visits.saturating_sub(last_visits) as f64 / dt;
-                let smoothed = self.visits_per_second.map_or(rate, |prev| 0.7 * prev + 0.3 * rate);
+                let smoothed = self
+                    .visits_per_second
+                    .map_or(rate, |prev| 0.7 * prev + 0.3 * rate);
                 self.visits_per_second = Some(smoothed);
             }
         }
     }
+}
+
+/// Target score ramp / sampling spread for the setup-position thoughts text
+/// (upstream game.py:731-733: `target_score`, `max_loss = 5`,
+/// `stddev = min(3, 0.5 + (until_move - node.depth) * 0.15)`).
+fn setup_targets(setup: &SetupPositionState, node_depth: usize) -> (f64, f64, f64) {
+    let denom = setup.until_move.saturating_sub(setup.anchor_depth).max(1) as f64;
+    let target_score = setup.anchor_score
+        + (node_depth as f64 - setup.anchor_depth as f64 + 1.0)
+            * (setup.target_b_advantage - setup.anchor_score)
+            / denom;
+    let stddev = 3.0_f64.min(0.5 + setup.until_move.saturating_sub(node_depth) as f64 * 0.15);
+    (target_score, stddev, 5.0)
 }
 
 /// Build a standalone [`kata_core::AnalysisData`] straight from a response,

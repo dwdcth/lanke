@@ -88,15 +88,9 @@ fn get_n_moves(
     if spec.rank_calibrated {
         rank_n_moves(legal_count, board_squares, defaults.kyu_rank)
     } else if let Some(pick_frac) = settings.get("pick_frac").and_then(Value::as_f64) {
-        f64::max(
-            1.0,
-            (pick_frac * legal_count as f64 + pick_n).trunc(),
-        ) as usize
+        f64::max(1.0, (pick_frac * legal_count as f64 + pick_n).trunc()) as usize
     } else if let Some(default_frac) = defaults.pick_frac {
-        f64::max(
-            1.0,
-            (default_frac * legal_count as f64 + pick_n).trunc(),
-        ) as usize
+        f64::max(1.0, (default_frac * legal_count as f64 + pick_n).trunc()) as usize
     } else {
         1
     }
@@ -746,8 +740,15 @@ mod review_regressions {
     use rand::rngs::StdRng;
     use serde_json::json;
 
-    fn ctx<'a>(game: &'a Game, settings: &'a serde_json::Value) -> crate::strategy::StrategyContext<'a> {
-        crate::strategy::StrategyContext { game, node_id: game.current, settings }
+    fn ctx<'a>(
+        game: &'a Game,
+        settings: &'a serde_json::Value,
+    ) -> crate::strategy::StrategyContext<'a> {
+        crate::strategy::StrategyContext {
+            game,
+            node_id: game.current,
+            settings,
+        }
     }
 
     #[test]

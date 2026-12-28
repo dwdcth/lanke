@@ -658,7 +658,10 @@ mod tests {
         engine.stop_pondering();
         // MOCK:1 was terminated on ponder replacement (keep-results semantics),
         // MOCK:3 by the explicit stop
-        assert_eq!(engine.terminate_calls(), vec![first.0.clone(), third.0.clone()]);
+        assert_eq!(
+            engine.terminate_calls(),
+            vec![first.0.clone(), third.0.clone()]
+        );
         assert!(engine.is_idle());
     }
 

@@ -1,7 +1,8 @@
 //! Game report dialog (P0-7): correct (non-inverted) mistake bucket order,
 //! All / Opening / Midgame / Endgame depth tabs via
 //! `kata_ai::depth_filter_from_fractions`, `AI Top1 / Top5 / Complexity`
-//! stats and the active language.
+//! stats and the active language. M7-10: the player cards carry the game
+//! names (PB/PW), player type / AI strategy and a rank estimate.
 
 use cpui::Ui;
 
@@ -36,7 +37,10 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 depth_filter,
             );
             let thresholds = &report.thresholds;
-            ui.column().gap(8).w_fill().max_h(520.0).children(|ui| {
+            // M9-19: tier dots follow the trainer eval palette so the
+            // red-green colourblind theme recolors them too.
+            let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
+            ui.scroll().w_fill().max_h(500.0).gap(8).children(|ui| {
                 ui.row().gap(12).w_fill().children(|ui| {
                     report_player_card(ui, ctrl, &report.black, kata_core::Color::Black);
                     report_player_card(ui, ctrl, &report.white, kata_core::Color::White);
@@ -62,14 +66,24 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     // `< 0.5` good moves align with their real counts (P0-7).
                     for i in 0..thresholds.len() {
                         let bucket = thresholds.len() - 1 - i;
-                        let black = report.black.mistake_buckets.get(bucket).copied().unwrap_or(0);
-                        let white = report.white.mistake_buckets.get(bucket).copied().unwrap_or(0);
+                        let black = report
+                            .black
+                            .mistake_buckets
+                            .get(bucket)
+                            .copied()
+                            .unwrap_or(0);
+                        let white = report
+                            .white
+                            .mistake_buckets
+                            .get(bucket)
+                            .copied()
+                            .unwrap_or(0);
                         let label = if i == 0 {
                             format!("≥ {:.1} {}", thresholds[0], tr_ui(lang, "pts_unit"))
                         } else {
                             format!("{:.1}–{:.1}", thresholds[i], thresholds[i - 1])
                         };
-                        let dot_color = crate::theme::eval_class_color(i);
+                        let dot_color = crate::theme::eval_class_color_themed(i, colourblind);
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.canvas(10, 10).pointer_events_none().paint(move |p| {
                                 p.circle((5.0, 5.0), 3.4, 1.6, dot_color);
@@ -104,10 +118,35 @@ fn report_player_card(
     use cpui::Style;
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
-    let label = if color == kata_core::Color::Black {
+    // M7-10: card header carries the player name (PB/PW), the player
+    // type / AI strategy and a rank estimate (upstream refreshes
+    // `player_infos` from `players_info`, popups.py:1073-1085: sgf_rank
+    // for humans, calculated rank for AI).
+    let info = ctrl.game.player_info(color);
+    let fallback = if color == kata_core::Color::Black {
         tr_ui(lang, "black_player")
     } else {
         tr_ui(lang, "white_player")
+    };
+    let name = if info.name.is_empty() {
+        fallback
+    } else {
+        info.name.clone()
+    };
+    let type_label = if info.is_ai() {
+        tr_key(lang, "player:ai")
+    } else {
+        tr_key(lang, "player:human")
+    };
+    // Subtypes are translation keys ("ai:default", "game:teach", ...).
+    let strategy_label = kata_core::tr(lang, &info.subtype);
+    let rank = if info.is_human() {
+        info.sgf_rank.clone().unwrap_or_else(|| "-".into())
+    } else {
+        info.calculated_rank
+            .or(stats.estimated_rank)
+            .map(|r| kata_ai::format_rank_label(r, lang))
+            .unwrap_or_else(|| "-".into())
     };
     ui.container(
         Style::column()
@@ -118,7 +157,9 @@ fn report_player_card(
             .rounded(t.radius),
     )
     .children(|ui| {
-        ui.text(label).font_semibold();
+        ui.text(name).font_semibold();
+        ui.text(format!("{type_label} · {strategy_label} · {rank}"))
+            .text_sm();
         crate::cpui_compat::stat_card(
             ui,
             &tr_key(lang, "stat:accuracy"),
@@ -150,12 +191,18 @@ fn report_player_card(
         crate::cpui_compat::stat_card(
             ui,
             &tr_key(lang, "stat:aitopmove"),
-            &format!("{:.1}%", stats.top_move_matches as f64 * 100.0 / moves as f64),
+            &format!(
+                "{:.1}%",
+                stats.top_move_matches as f64 * 100.0 / moves as f64
+            ),
         );
         crate::cpui_compat::stat_card(
             ui,
             &tr_key(lang, "stat:aitop5"),
-            &format!("{:.1}%", stats.ai_top5_matches as f64 * 100.0 / moves as f64),
+            &format!(
+                "{:.1}%",
+                stats.ai_top5_matches as f64 * 100.0 / moves as f64
+            ),
         );
         crate::cpui_compat::stat_card(
             ui,

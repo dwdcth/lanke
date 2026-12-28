@@ -3,10 +3,13 @@
 //! (child module of `controller`, so it reaches the controller's private
 //! helpers).
 
-use kata_core::{AppMode, Game, MistakeNavigation, Move, NodeId, SgfSaveOptions, tsumego_frame_nodes};
+use kata_core::{
+    AppMode, Game, MistakeNavigation, Move, NodeId, PRIORITY_DEFAULT, Ruleset, SgfSaveOptions,
+    tsumego_frame_nodes,
+};
 
 use crate::actions::{ExtraAnalysisKind, NewGameParams, OverlayKind, UserAction};
-use crate::controller::{AppController, SoundEffect, apply_player_info};
+use crate::controller::{AppController, SetupPositionState, SoundEffect, apply_player_info};
 use kata_engine::EngineStatus;
 use std::path::Path;
 
@@ -39,9 +42,21 @@ impl AppController {
             self.deferred_actions.push(action);
             return;
         }
+        // M5-55 GUI lock: while contributing, only whitelisted messages run
+        // (upstream `_message_loop_thread`, __main__.py:335-365: only
+        // katago_contribute / redo / undo / update_state / save_game /
+        // find_mistake pass through; everything else is dropped with a
+        // "gui-locked" status).
+        if self.contribute.gui_locked() && !allowed_during_contribute(&action) {
+            self.set_status("贡献模式已锁定");
+            return;
+        }
         match action {
             UserAction::PlayIntersection(coord) => self.play_intersection(coord),
             UserAction::Pass => {
+                if self.reject_move_too_fast() {
+                    return;
+                }
                 self.clear_pending_ai();
                 let player = self.game.next_player();
                 match self.game.play(Move::pass(player), false) {
@@ -66,6 +81,8 @@ impl AppController {
             UserAction::Undo(n) => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.game.undo(n);
                 // Smart 2-ply undo in Play vs AI: land on the human's turn.
                 self.undo_extra_ai_moves();
@@ -74,12 +91,16 @@ impl AppController {
             UserAction::Redo(n) => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.game.redo(n);
                 self.bump_board();
             }
             UserAction::SwitchBranch(dir) => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.switch_branch(dir);
                 self.bump_board();
             }
@@ -96,12 +117,16 @@ impl AppController {
             UserAction::UndoToBranch => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.game.undo_to_branch();
                 self.bump_board();
             }
             UserAction::UndoToMainBranch => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.game.undo_to_main_branch();
                 self.bump_board();
             }
@@ -111,12 +136,16 @@ impl AppController {
                 } else {
                     self.clear_pending_ai();
                     self.animating_pv = None;
+                    self.teaching_loss_grid = None;
+                    self.setup_position = None;
                     self.bump_board();
                 }
             }
             UserAction::PrevMistake => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 let threshold = self.mistake_threshold();
                 self.game
                     .find_mistake(MistakeNavigation::Previous, threshold);
@@ -125,6 +154,8 @@ impl AppController {
             UserAction::NextMistake => {
                 self.clear_pending_ai();
                 self.animating_pv = None;
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 let threshold = self.mistake_threshold();
                 self.game.find_mistake(MistakeNavigation::Next, threshold);
                 self.bump_board();
@@ -134,24 +165,13 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::DeleteBranch(id) => {
-                // Deleting an ancestor of `current` would leave `current`
-                // dangling: navigate to the deleted branch's parent first
-                // (clean navigation), then drop the subtree and the stale
-                // board snapshots with it.
-                let current_in_branch = self
-                    .game
-                    .tree
-                    .nodes_from_root(self.game.current)
-                    .contains(&id);
-                if current_in_branch
-                    && let Some(parent) = self.game.tree.node(id).parent
-                    && self.game.set_current_node(parent).is_err()
-                {
-                    self.set_status("无法删除当前所在分支");
-                    return;
-                }
-                let _ = self.game.tree.delete_branch(id);
-                self.game.invalidate_board_cache();
+                // `Game::delete_branch` (kata-core) fixes `current` up when the
+                // deleted branch contains it — including shortcut subtrees —
+                // and drops the stale board snapshots with the subtree; refresh
+                // the board afterwards like the old inline path did.
+                let _ = self.game.delete_branch(id);
+                self.teaching_loss_grid = None;
+                self.setup_position = None;
                 self.bump_board();
             }
             UserAction::RequestAiMove => {
@@ -161,10 +181,21 @@ impl AppController {
             UserAction::TogglePonder => {
                 self.pondering = !self.pondering;
                 if self.pondering {
+                    // M7-12: enabling continuous analysis switches the current
+                    // mode's hints overlay on (upstream schedules
+                    // `analysis_controls.hints.activate`, __main__.py:185-194).
+                    match self.mode {
+                        AppMode::Play => self.config.ui_state.play_overlays.hints = true,
+                        AppMode::Analyze => self.config.ui_state.analyze_overlays.hints = true,
+                    }
+                    self.persist_config();
                     self.ensure_engine();
                     self.request_ponder();
-                } else if let Some(engine) = &self.engine {
-                    engine.stop_pondering();
+                } else {
+                    self.set_status("");
+                    if let Some(engine) = &self.engine {
+                        engine.stop_pondering();
+                    }
                 }
                 self.bump_board();
             }
@@ -227,17 +258,39 @@ impl AppController {
             UserAction::ApplyTsumegoFrame { ko, margin } => self.apply_tsumego_frame(ko, margin),
             UserAction::UpdateEngineConfig(config) => self.update_engine_config(config),
             UserAction::RestartEngine => {
-                if let Some(engine) = &self.engine {
-                    if let Err(e) = engine.restart() {
-                        self.set_status(format!("引擎重启失败: {e}"));
-                    } else {
-                        self.set_status("引擎已重启");
-                        self.analyze_current(true);
-                    }
-                } else {
-                    self.ensure_engine();
+                // M5-45: full rebuild — the old engine may be half-dead, so
+                // tear it down and go through `create_engine` again (possibly
+                // with a different backend), then redo any missing analyses
+                // (upstream `restart_engine`, __main__.py:224-236).
+                self.set_status("正在重启引擎…");
+                self.teardown_engine();
+                if self.ensure_engine() {
+                    self.set_status("引擎已重启");
+                    self.analyze_all_nodes(true, false);
                 }
             }
+            UserAction::ToggleTimerPause => {
+                // M8-38/M9-48: freeze / resume the play clocks.
+                self.timer_paused = !self.timer_paused;
+                self.set_status(if self.timer_paused {
+                    "计时已暂停"
+                } else {
+                    "计时已恢复"
+                });
+            }
+            UserAction::PruneBranch(id) => {
+                // M2-13: drop every branch below `id`'s path (upstream
+                // prune_branch sets current to `id` and refreshes the board).
+                if self.game.prune_branch(id) {
+                    self.teaching_loss_grid = None;
+                    self.setup_position = None;
+                    self.bump_board();
+                    self.set_status("已剪枝");
+                } else {
+                    self.set_status("剪枝失败：无法剪枝根节点");
+                }
+            }
+            UserAction::PlayPvSequence(moves) => self.play_pv_sequence(moves),
             UserAction::UpdatePlayer {
                 color,
                 player_type,
@@ -257,6 +310,30 @@ impl AppController {
                 self.config.general.stone_sound = !self.config.general.stone_sound;
                 self.persist_config();
             }
+            UserAction::LoadSgfFileWithOptions {
+                path,
+                fast_analysis,
+                rewind,
+            } => {
+                if let Err(e) = self.load_sgf_file_with_options(&path, fast_analysis, rewind) {
+                    self.set_status(format!("读取棋谱失败: {e}"));
+                }
+            }
+            UserAction::EditGameRules {
+                komi,
+                handicap,
+                ruleset,
+                black_name,
+                white_name,
+                clear_cache,
+            } => self.edit_game_rules(komi, handicap, ruleset, black_name, white_name, clear_cache),
+            UserAction::SetupPosition {
+                until_move,
+                target_b_advantage,
+            } => self.start_setup_position(until_move, target_b_advantage),
+            UserAction::StartContribute => self.start_contribute(),
+            UserAction::StopContribute => self.stop_contribute(),
+            UserAction::ToggleContributePause => self.toggle_contribute_pause(),
         }
     }
 
@@ -341,7 +418,36 @@ impl AppController {
         }
     }
 
+    /// M10-04: in Play mode a human may not play faster than
+    /// `timer/minimal_use` seconds (upstream badukpan.py:186-194 "move too
+    /// fast"; the first move of a game is never blocked and a paused timer
+    /// disables the gate, matching `not self.controls.timer.paused`).
+    fn move_too_fast(&self) -> bool {
+        let minimal_use = self.config.timer.minimal_use as f64;
+        minimal_use > 0.0
+            && !self.timer_paused
+            && self.mode == AppMode::Play
+            && self.turn_start.is_some()
+            && !self.game.player_info(self.game.next_player()).is_ai()
+            && self.move_start_elapsed < minimal_use
+    }
+
+    /// Gate + feedback: returns true (status + boing) when the move must be
+    /// rejected for coming too fast.
+    fn reject_move_too_fast(&mut self) -> bool {
+        if !self.move_too_fast() {
+            return false;
+        }
+        // upstream: "Please use at least {num} seconds for your move"
+        self.set_status(format!("请思考 {} 秒再下棋", self.config.timer.minimal_use));
+        self.push_sound(SoundEffect::Boing);
+        true
+    }
+
     fn play_intersection(&mut self, coord: kata_core::Coord) {
+        if self.reject_move_too_fast() {
+            return;
+        }
         self.clear_pending_ai();
         let player = self.game.next_player();
         let before_prisoners = self.game.board.prisoners_black + self.game.board.prisoners_white;
@@ -443,12 +549,30 @@ impl AppController {
             params.white_type,
             &params.white_subtype,
         );
+        // Player names: mirror into the root `PB`/`PW` properties and
+        // `players_info` (upstream NewGamePopup names, popups.py:293-296).
+        // `None` keeps the `Game::new` defaults.
+        for (color, name, key) in [
+            (kata_core::Color::Black, params.black_name, "PB"),
+            (kata_core::Color::White, params.white_name, "PW"),
+        ] {
+            if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                let root = game.tree.root;
+                game.tree.node_mut(root).set_property(key, name.clone());
+                game.player_info_mut(color).name = name;
+            }
+        }
         self.persist_config();
         self.start_game(game, None, AppMode::Play);
         self.maybe_trigger_ai_turn();
     }
 
-    fn start_game(&mut self, game: Game, sgf_filename: Option<std::path::PathBuf>, mode: AppMode) {
+    pub(crate) fn start_game(
+        &mut self,
+        game: Game,
+        sgf_filename: Option<std::path::PathBuf>,
+        mode: AppMode,
+    ) {
         self.pondering = false;
         self.animating_pv = None;
         self.pv_index = 0;
@@ -456,6 +580,10 @@ impl AppController {
         self.rotation = 0;
         self.hover_coord = None;
         self.clear_pending_ai();
+        self.turn_start = None;
+        self.move_start_elapsed = 0.0;
+        self.teaching_loss_grid = None;
+        self.setup_position = None;
         self.game = game;
         self.game.sgf_filename = sgf_filename;
         if let Some(engine) = &self.engine {
@@ -465,11 +593,39 @@ impl AppController {
     }
 
     pub fn load_sgf_file(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
-        let content = std::fs::read_to_string(path)?;
-        let tree = kata_core::parse_sgf(&content)?;
+        // M4-03: the plain action consumes the persisted load options.
+        let fast = self.config.general.load_fast_analysis;
+        let rewind = self.config.general.load_sgf_rewind;
+        self.load_sgf_file_with_options(path, fast, rewind)
+    }
+
+    /// M3-09/M9-26/M10-26: load a game file with explicit options. Parsing is
+    /// delegated to kata-core's extension-dispatching loader (encoding
+    /// detection for SGF, dedicated `.ngf`/`.gib` parsers) with the
+    /// configured ruleset as the default when the file carries none (upstream
+    /// `KaTrainSGF.parse_file` + `load_sgf_file`, __main__.py:585-598).
+    pub fn load_sgf_file_with_options(
+        &mut self,
+        path: &Path,
+        fast: bool,
+        rewind: bool,
+    ) -> Result<(), kata_core::CoreError> {
+        let tree = kata_core::sgf::formats::parse_game_file_with_default_ruleset(
+            path,
+            self.config.game.ruleset(),
+        )?;
         let game = Game::from_tree(tree, Some(path.to_path_buf()))?;
         self.start_game(game, Some(path.to_path_buf()), AppMode::Analyze);
-        self.after_sgf_load();
+        self.after_sgf_load_impl(fast, rewind);
+        // Remember the folder for the next load (upstream readfile callback,
+        // __main__.py:611-614).
+        if let Some(parent) = path.parent() {
+            let parent = parent.to_string_lossy().into_owned();
+            if self.config.general.sgf_load != parent && !parent.is_empty() {
+                self.config.general.sgf_load = parent;
+                self.persist_config();
+            }
+        }
         Ok(())
     }
 
@@ -482,9 +638,15 @@ impl AppController {
     }
 
     /// Shared SGF post-load: decode stored `KT` analysis payloads, restore the
-    /// root player metadata (`PB`/`PW`/`BR`/`WR`), honor `load_sgf_rewind`,
+    /// root player metadata (`PB`/`PW`/`BR`/`WR`), honor the rewind option,
     /// then queue whole-game analysis for anything still missing.
     fn after_sgf_load(&mut self) {
+        let fast = self.config.general.load_fast_analysis;
+        let rewind = self.config.general.load_sgf_rewind;
+        self.after_sgf_load_impl(fast, rewind);
+    }
+
+    fn after_sgf_load_impl(&mut self, fast: bool, rewind: bool) {
         // 1. Decode embedded analysis (KT properties) node by node.
         for node in self.game.tree.nodes_in_tree() {
             self.game.tree.load_sgf_analysis(node);
@@ -512,84 +674,359 @@ impl AppController {
                 info.sgf_rank = Some(rank);
             }
         }
-        // 3. Rewind to the start (upstream `load_sgf_rewind`, default on).
-        if self.config.general.load_sgf_rewind {
+        // 3. Rewind to the start (upstream `load_sgf_rewind`, default on);
+        // with `rewind=false` jump to the END of the main line instead
+        // (`self.game.redo(999)`, __main__.py:597-598).
+        if rewind {
             let root = self.game.tree.root;
             let _ = self.game.set_current_node(root);
+        } else {
+            self.game.redo(usize::MAX);
         }
         // 4. Analyze everything the SGF did not carry.
-        self.analyze_all_nodes(true, false);
+        self.analyze_all_nodes(fast, false);
     }
 
-    pub fn save_sgf(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
-        let opts = SgfSaveOptions {
+    /// SGF write options derived from the trainer config (shared by save,
+    /// copy-SGF and the contribute spectator saves).
+    pub(crate) fn sgf_save_options(&self) -> SgfSaveOptions {
+        SgfSaveOptions {
             save_comments_player: [true, true],
             save_comments_class: self.config.trainer.save_feedback.clone(),
             eval_thresholds: self.config.trainer.eval_thresholds.clone(),
             save_analysis: self.config.trainer.save_analysis,
             save_marks: self.config.trainer.save_marks,
-        };
+        }
+    }
+
+    pub fn save_sgf(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
+        let opts = self.sgf_save_options();
         self.game.write_sgf(path, &opts)
     }
 
     /// Current game serialized as SGF text (for "copy SGF").
     pub fn sgf_string(&self) -> String {
-        let opts = SgfSaveOptions {
-            save_comments_player: [true, true],
-            save_comments_class: self.config.trainer.save_feedback.clone(),
-            eval_thresholds: self.config.trainer.eval_thresholds.clone(),
-            save_analysis: self.config.trainer.save_analysis,
-            save_marks: self.config.trainer.save_marks,
-        };
+        let opts = self.sgf_save_options();
         kata_core::serialize_sgf(&self.game.tree, &opts)
     }
 
+    /// M1-23/M7-11: attach the tsumego frame as a SETUP CHILD of the current
+    /// node in the SAME tree (upstream `GameNode(parent=current_node,
+    /// properties={AB, AW})` "this inserts", tsumego_frame.py:19-21 +
+    /// `_do_tsumego_frame`, __main__.py:556-578) — the original record stays
+    /// navigable below the new branch.
     fn apply_tsumego_frame(&mut self, ko: bool, margin: i32) {
-        match tsumego_frame_nodes(&self.game, ko, margin) {
-            Ok(result) => {
-                let analysis_region = result.analysis_region;
-                let mut tree = kata_core::GameTree::new(
-                    self.game.tree.board_size,
-                    result.komi,
-                    self.game.tree.ruleset.clone(),
-                );
-                {
-                    let root = tree.root;
-                    let root_node = tree.node_mut(root);
-                    root_node.placements = result.placements.clone();
-                    root_node.set_property("PL", result.next_player.as_str());
-                }
-                match Game::from_tree(tree, None) {
-                    Ok(game) => {
-                        // Keep the tree in analysis scope: enter Analyze mode
-                        // with the ROI set from the framed region, then start
-                        // a fresh analysis over it.
-                        self.start_game(game, None, AppMode::Analyze);
-                        self.game.region_of_interest = analysis_region;
-                        self.analyze_current(false);
-                        self.set_status("死活题框架已生成，进入分析模式（ROI 已限定）");
-                    }
-                    Err(e) => self.set_status(format!("死活题框架失败: {e}")),
-                }
-            }
-            Err(e) => self.set_status(format!("死活题框架失败: {e}")),
+        // Upstream refuses structural tree changes while insert mode is
+        // mid-flight (`set_current_node` blocks navigation with "finish
+        // inserting before navigating", game.py:470-474) — the frame would be
+        // grafted into the half-inserted line.
+        if self.game.insert_mode {
+            self.set_status("请先完成插入模式再生成死活题框架");
+            return;
         }
+        let result = match tsumego_frame_nodes(&self.game, ko, margin) {
+            Ok(result) => result,
+            Err(e) => {
+                self.set_status(format!("死活题框架失败: {e}"));
+                return;
+            }
+        };
+        let parent = self.game.current;
+        let size = self.game.tree.board_size;
+        // Build the setup-only child (no move): placements + AB/AW + PL.
+        let child_id = kata_core::NodeId(self.game.tree.nodes.len());
+        let depth = self.game.tree.node(parent).depth + 1;
+        let mut child = kata_core::GameNode::new(child_id, Some(parent), depth);
+        child.placements = result.placements.clone();
+        for mv in &result.placements {
+            let key = if mv.player == kata_core::Color::Black {
+                "AB"
+            } else {
+                "AW"
+            };
+            // SGF AB/AW are multi-valued: APPEND per stone instead of
+            // overwriting, so two placements of the same color both survive
+            // serialization (upstream passes a list per property).
+            child
+                .properties
+                .entry(key.to_string())
+                .or_default()
+                .push(mv.to_sgf(size));
+        }
+        child.set_property("PL", result.next_player.as_str());
+        self.game.tree.nodes.push(child);
+        self.game.tree.nodes[parent.0].children.push(child_id);
+        // The structural mutation invalidates cached board snapshots; then
+        // navigate onto the frame (full board rebuild applies the placements).
+        self.game.invalidate_board_cache();
+        if let Err(e) = self.game.set_current_node(child_id) {
+            self.set_status(format!("死活题框架失败: {e}"));
+            return;
+        }
+        self.game.region_of_interest = result.analysis_region;
+        if self.mode != AppMode::Analyze {
+            self.mode = AppMode::Analyze;
+        }
+        self.analyze_current(false);
+        self.set_status("死活题框架已附加（原棋谱保留，ROI 已限定）");
+        self.bump_board();
     }
 
+    /// M5-46: settings that only change query parameters are applied live via
+    /// `update_settings` — no engine restart (upstream popups.py:885-902:
+    /// changes outside `{max_visits, fast_visits, max_time, enable_ownership,
+    /// wide_root_noise}` trigger `restart_engine`).
     fn update_engine_config(&mut self, config: kata_core::EngineConfig) {
+        let hot_update = engine_config_hot_update(&self.config.engine, &config);
         self.config.engine = config;
         self.persist_config();
-        if let Some(engine) = &self.engine {
-            engine.shutdown();
+        if hot_update {
+            if let Some(engine) = &self.engine {
+                engine.update_settings(&self.config.engine);
+            }
+            self.set_status("引擎设置已更新");
+            return;
         }
-        self.engine = None;
-        self.pondering = false;
-        self.clear_pending_ai();
-        self.engine_status = EngineStatus::Stopped;
+        self.teardown_engine();
         if self.ensure_engine() {
             self.set_status("引擎配置已更新并重启");
             self.analyze_current(true);
         }
     }
 
+    /// M8-30: play a PV onto the board move by move (middle-click on an
+    /// animated PV; upstream badukpan.py:124-132). `ignore_ko` because a PV
+    /// may legitimately borrow a ko; stop at the first illegal move.
+    fn play_pv_sequence(&mut self, moves: Vec<Move>) {
+        self.clear_pending_ai();
+        self.animating_pv = None;
+        self.teaching_loss_grid = None;
+        for mv in moves {
+            match self.game.play(mv, true) {
+                Ok(child) => {
+                    self.turn_start = Some(std::time::Instant::now());
+                    self.move_start_elapsed = 0.0;
+                    self.analyze_node(child, true, PRIORITY_DEFAULT);
+                }
+                Err(_) => break,
+            }
+        }
+        self.bump_board();
+    }
+
+    /// M9-12: edit the rules of the running game in place (upstream editgame
+    /// mode of the new-game popup, popups.py:378-392). Only `RU`/`KM` changes
+    /// trigger re-analysis of the entire game; handicap is written as the
+    /// `HA` property but stones are NOT re-placed (upstream editgame never
+    /// re-places them).
+    fn edit_game_rules(
+        &mut self,
+        komi: f64,
+        handicap: u8,
+        ruleset: Ruleset,
+        black_name: String,
+        white_name: String,
+        clear_cache: bool,
+    ) {
+        let root = self.game.tree.root;
+        let mut changed = false;
+        // KM — the root property AND the tree's effective komi must move
+        // together: engine queries and scoring read `tree.komi`.
+        let old_komi = self
+            .game
+            .tree
+            .node(root)
+            .get_property("KM")
+            .and_then(|v| v.trim().parse::<f64>().ok());
+        if old_komi != Some(komi) {
+            changed = true;
+            self.game
+                .tree
+                .node_mut(root)
+                .set_property("KM", komi.to_string());
+            self.game.tree.komi = komi;
+        }
+        // RU
+        let new_ru = ruleset.as_canonical_str();
+        let old_ru = self
+            .game
+            .tree
+            .node(root)
+            .get_property("RU")
+            .map(Ruleset::parse)
+            .map(|r| r.as_canonical_str());
+        if old_ru.as_deref() != Some(new_ru.as_str()) {
+            changed = true;
+            self.game
+                .tree
+                .node_mut(root)
+                .set_property("RU", new_ru.clone());
+            self.game.tree.ruleset = ruleset;
+        }
+        // HA (property only; upstream editgame does not re-place stones).
+        // Resetting to 0 is allowed: it clears the property entirely. A
+        // missing HA property counts as handicap 0, so re-editing 0 onto a
+        // property-less root is a no-op.
+        let old_ha = self
+            .game
+            .tree
+            .node(root)
+            .get_property("HA")
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .unwrap_or(0);
+        if old_ha != handicap {
+            changed = true;
+            if handicap > 0 {
+                self.game
+                    .tree
+                    .node_mut(root)
+                    .set_property("HA", handicap.to_string());
+            } else {
+                self.game.tree.node_mut(root).properties.remove("HA");
+            }
+        }
+        // Player names: mirror into the root `PB`/`PW` properties — an empty
+        // name CLEARS them (upstream `set_property` / `clear_property`,
+        // popups.py:293-296). Name-only edits never trigger re-analysis.
+        for (color, name, key) in [
+            (kata_core::Color::Black, black_name, "PB"),
+            (kata_core::Color::White, white_name, "PW"),
+        ] {
+            let trimmed = name.trim().to_string();
+            self.game.player_info_mut(color).name = trimmed.clone();
+            let root_node = self.game.tree.node_mut(root);
+            if trimmed.is_empty() {
+                root_node.properties.remove(key);
+            } else {
+                root_node.set_property(key, trimmed);
+            }
+        }
+        // The clear-cache preference persists (it drives future engine
+        // rebuilds, not just this one).
+        if self.config.game.clear_cache != clear_cache {
+            self.config.game.clear_cache = clear_cache;
+            self.persist_config();
+        }
+        self.bump_board();
+        if !changed && !clear_cache {
+            return;
+        }
+        if clear_cache {
+            // Full engine rebuild, same as RestartEngine (clears KataGo's
+            // cached trees for the old rules).
+            self.teardown_engine();
+            if self.ensure_engine() {
+                self.set_status("规则已修改，引擎已重建");
+                self.analyze_all_nodes(false, true);
+            }
+        } else {
+            // Rules changed: every stored analysis is stale under the new
+            // rules, so re-queue ALL nodes (upstream `engine.on_new_game()`
+            // bumps the generation to discard in-flight old-rules results,
+            // then `analyze_all_nodes` with even-if-present, popups.py:389-392).
+            if let Some(engine) = &self.engine {
+                engine.on_new_game();
+            }
+            self.set_status("规则已修改，重新分析整局");
+            self.analyze_all_nodes(false, true);
+        }
+    }
+
+    /// M2-19/M7-14: start generating a position by AI self-play
+    /// (upstream `selfplay-setup` → `Game.selfplay`, game.py:690-780).
+    fn start_setup_position(&mut self, until_move: usize, target_b_advantage: f64) {
+        // Any pending AI move from the previous interaction is superseded.
+        self.clear_pending_ai();
+        let node = self.game.current;
+        // Upstream reads `cn.score` straight off the node: an absent analysis
+        // contributes 0.0 (game.py:732 `cn.score` → None arithmetic aside, the
+        // frozen kata-ai helper takes f64).
+        let anchor_score = self.game.tree.node(node).analysis.score().unwrap_or(0.0);
+        let anchor_depth = self.game.tree.node(node).depth;
+        self.setup_position = Some(SetupPositionState {
+            anchor: node,
+            anchor_depth,
+            anchor_score,
+            until_move,
+            target_b_advantage,
+            current: node,
+        });
+        self.set_status(format!(
+            "由AI自我对弈产生对局：{anchor_depth}/{until_move}手完成。"
+        ));
+        // No engine available: the run cannot start — do not leave a stale
+        // setup state driving later analysis events.
+        if !self.setup_position_query(node) {
+            self.setup_position = None;
+        }
+    }
+
+    /// One setup-position analysis request (upstream
+    /// `request_analysis_for_node`, game.py:703-712): fast analysis with a
+    /// visit floor of `max(25, fast_visits)` and `wideRootNoise=0.03`.
+    pub(crate) fn setup_position_query(&mut self, node: NodeId) -> bool {
+        let mut opts = self.base_options(true);
+        opts.visits = Some(std::cmp::max(25, self.config.engine.fast_visits));
+        opts.priority = PRIORITY_DEFAULT;
+        opts.extra_settings
+            .insert("wideRootNoise".to_string(), serde_json::json!(0.03));
+        self.request_node_analysis(node, opts)
+    }
+
+    /// Tear the analysis engine down completely (shared by RestartEngine,
+    /// settings rebuilds, edit-game-rules cache clears and the contribute
+    /// takeover): stop pondering, drop the engine object and every pending
+    /// AI query, ZERO the in-flight query counter (no `QueriesRemaining`
+    /// event will ever arrive from a dead engine — the status bar would show
+    /// a stale count), cancel a running setup-position self-play, and mark
+    /// the engine stopped.
+    pub(crate) fn teardown_engine(&mut self) {
+        if let Some(engine) = &self.engine {
+            engine.shutdown();
+        }
+        self.engine = None;
+        self.pondering = false;
+        self.clear_pending_ai();
+        self.queries_remaining = 0;
+        self.setup_position = None;
+        self.engine_status = EngineStatus::Stopped;
+    }
+}
+
+/// M5-46: true when only query-parameter settings differ between `old` and
+/// `new` — the engine object can be reconfigured in place (upstream
+/// `ignore = {max_visits, fast_visits, max_time, enable_ownership,
+/// wide_root_noise}`, popups.py:888-902).
+fn engine_config_hot_update(old: &kata_core::EngineConfig, new: &kata_core::EngineConfig) -> bool {
+    old.backend == new.backend
+        && old.katago == new.katago
+        && old.altcommand == new.altcommand
+        && old.remote_url == new.remote_url
+        && old.model == new.model
+        && old.humanlike_model == new.humanlike_model
+        && old.config == new.config
+        && old.allow_recovery == new.allow_recovery
+        && old.extra == new.extra
+}
+
+/// M5-55: actions allowed while the contribute GUI lock is engaged
+/// (upstream message whitelist `katago_contribute / redo / undo /
+/// update_state / save_game / find_mistake` plus view-only toggles).
+fn allowed_during_contribute(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::StopContribute
+            | UserAction::ToggleContributePause
+            | UserAction::Undo(_)
+            | UserAction::Redo(_)
+            | UserAction::JumpToNode(_)
+            | UserAction::PrevMistake
+            | UserAction::NextMistake
+            | UserAction::RotateBoard
+            | UserAction::ToggleOverlay(_)
+            | UserAction::ToggleDarkMode
+            | UserAction::ToggleStoneSound
+            | UserAction::SetNote(_)
+            | UserAction::SaveSgf(_)
+    )
 }

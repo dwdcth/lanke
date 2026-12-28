@@ -113,6 +113,9 @@ impl GameTree {
         let mut root = GameNode::new(NodeId(0), None, 0);
         root.set_property("GM", "1");
         root.set_property("FF", "4");
+        // upstream stamps DT with the full game_id ("%Y-%m-%d %H %M %S",
+        // game.py:60,87); the SGF-spec date form is written here instead
+        root.set_property("DT", chrono::Local::now().format("%Y-%m-%d").to_string());
         root.set_property("SZ", board_size.to_sgf());
         root.set_property("KM", format!("{komi}"));
         root.set_property("RU", ruleset.as_canonical_str());
@@ -484,31 +487,139 @@ impl GameTree {
         }
     }
 
-    /// Delete the node and its subtree; returns the parent node id.
-    pub fn delete_branch(&mut self, id: NodeId) -> Option<NodeId> {
-        if id == self.root {
+    /// The subtree [`GameTree::delete_branch`] would remove for `id`, as
+    /// `(subtree, detach, parent)`: `detach` is the node actually unlinked
+    /// (the shortcut `via` node when `id` is a shortcut target), `parent` is
+    /// where the current node should move to. Read-only, shared with
+    /// `Game::delete_branch` so both judge "is current inside the deleted
+    /// subtree" identically.
+    pub fn delete_branch_plan(&self, id: NodeId) -> Option<(Vec<NodeId>, NodeId, NodeId)> {
+        if id == self.root || id.0 >= self.nodes.len() {
             return None;
         }
-        let parent = self.node(id).parent?;
-        let mut subtree = vec![id];
+        // upstream: `parent = selected_node.shortcut_from`, `via` looked up
+        // in `parent.shortcuts_to`, shortcut removed, then via unlinked
+        let (detach, parent) = if let Some(from) = self.node(id).shortcut_from {
+            let via = self
+                .node(from)
+                .shortcuts_to
+                .iter()
+                .find(|&&(m, _)| m == id)
+                .map(|&(_, v)| v);
+            match via {
+                // the via node's subtree contains the target, so removing it
+                // removes the entire collapsed branch
+                Some(via) => (via, from),
+                // inconsistent shortcut (unreachable via add_shortcut):
+                // fall back to plain parent removal
+                None => (id, self.node(id).parent?),
+            }
+        } else {
+            (id, self.node(id).parent?)
+        };
+        let mut subtree = vec![detach];
         let mut i = 0;
         while i < subtree.len() {
             let n = subtree[i];
             i += 1;
             subtree.extend(self.node(n).children.iter().copied());
         }
-        self.node_mut(parent).children.retain(|&c| c != id);
-        // clean up shortcuts that point into the deleted subtree
+        Some((subtree, detach, parent))
+    }
+
+    /// Delete the node and its subtree; returns the parent node id.
+    ///
+    /// Shortcut targets are special-cased exactly like upstream
+    /// `MoveTree.delete_selected_node` (movetree.py:73-86): the whole
+    /// collapsed path disappears by unlinking the shortcut's `via` node from
+    /// the shortcut source instead of cutting at the target's real parent.
+    pub fn delete_branch(&mut self, id: NodeId) -> Option<NodeId> {
+        let (subtree, detach, parent) = self.delete_branch_plan(id)?;
+        // shortcut targets: drop the shortcut before unlinking the via node
+        // (no-op for plain nodes; `remove_shortcut` re-reads shortcut_from)
+        if self.node(id).shortcut_from.is_some() {
+            self.remove_shortcut(id);
+        }
+        self.node_mut(parent).children.retain(|&c| c != detach);
+        // clean up shortcuts touched by the delete: nodes inside the removed
+        // subtree lose their back-reference, and every surviving shortcut
+        // whose target (`m`) or via node fell inside it is dropped so it can
+        // never resurrect a dead branch
         for ix in 0..self.nodes.len() {
             let nid = NodeId(ix);
             if subtree.contains(&nid) {
-                continue;
+                self.node_mut(nid).shortcut_from = None;
+            } else {
+                self.node_mut(nid)
+                    .shortcuts_to
+                    .retain(|&(m, v)| !subtree.contains(&m) && !subtree.contains(&v));
             }
-            self.node_mut(nid)
-                .shortcuts_to
-                .retain(|&(m, _)| !subtree.contains(&m));
         }
         Some(parent)
+    }
+
+    /// Keep only the branch running from the root to `id` (port of
+    /// `MoveTree.prune_branch`, movetree.py:88-96: every ancestor's children
+    /// collapse to just the path child). Returns false for the root or nodes
+    /// that do not exist.
+    pub fn prune_branch(&mut self, node_id: NodeId) -> bool {
+        if node_id == self.root || node_id.0 >= self.nodes.len() {
+            return false;
+        }
+        if self.node(node_id).parent.is_none() {
+            return false;
+        }
+        let path = self.nodes_from_root(node_id);
+        // the path must be really reachable through children edges: a node
+        // with a stale parent pointer (dangling after earlier surgery) must
+        // not trick the collapse into emptying some ancestor's children
+        if !path
+            .windows(2)
+            .all(|w| self.node(w[0]).children.contains(&w[1]))
+        {
+            return false;
+        }
+        // collect every detached child first, then collapse each ancestor's
+        // children list to the path child
+        let mut pruned: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+        for window in path.windows(2) {
+            let (ancestor, child) = (window[0], window[1]);
+            let node = self.node_mut(ancestor);
+            for &c in node.children.iter() {
+                if c != child {
+                    pruned.insert(c);
+                }
+            }
+            node.children.retain(|&c| c == child);
+        }
+        // detached subtree roots lose their parent pointer so they cannot be
+        // walked back into the tree through `nodes_from_root`
+        for &detached in &pruned {
+            self.node_mut(detached).parent = None;
+        }
+        // expand to the full detached subtrees
+        let mut stack: Vec<NodeId> = pruned.iter().copied().collect();
+        while let Some(n) = stack.pop() {
+            for &c in self.node(n).children.iter() {
+                if pruned.insert(c) {
+                    stack.push(c);
+                }
+            }
+        }
+        // shortcuts must not resurrect pruned branches on redo: drop every
+        // shortcut whose target or via node was pruned and clear the
+        // back-references on the pruned side
+        for ix in 0..self.nodes.len() {
+            let nid = NodeId(ix);
+            if pruned.contains(&nid) {
+                self.node_mut(nid).shortcut_from = None;
+            } else {
+                self.node_mut(nid)
+                    .shortcuts_to
+                    .retain(|&(m, v)| !pruned.contains(&m) && !pruned.contains(&v));
+            }
+        }
+        true
     }
 
     /// Lazily decode `KT` analysis stored in the SGF (port of
@@ -542,9 +653,23 @@ fn root_info_move(r: &RootInfo, move_gtp: String, pv: Vec<String>) -> MoveInfo {
     // Strip keys colliding with MoveInfo's named (camelCase) fields so the
     // serialized KT payload never carries duplicate JSON keys.
     const MOVE_INFO_KEYS: &[&str] = &[
-        "move", "visits", "edgeVisits", "winrate", "scoreLead", "scoreMean",
-        "scoreSelfplay", "scoreStdev", "prior", "humanPrior", "utility",
-        "utilityLcb", "lcb", "order", "pv", "ownership", "isSymmetryOf",
+        "move",
+        "visits",
+        "edgeVisits",
+        "winrate",
+        "scoreLead",
+        "scoreMean",
+        "scoreSelfplay",
+        "scoreStdev",
+        "prior",
+        "humanPrior",
+        "utility",
+        "utilityLcb",
+        "lcb",
+        "order",
+        "pv",
+        "ownership",
+        "isSymmetryOf",
     ];
     let extra = r
         .extra

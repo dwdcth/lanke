@@ -229,8 +229,13 @@ impl EngineTransport for LocalProcessTransport {
             let _ = child.kill();
             let _ = child.wait(); // reap to avoid a zombie katago
         }
+        // P1 self-join guard: stop() can be reached from a reader thread via a
+        // reentrant event sink; joining the current thread would panic.
+        let current = std::thread::current().id();
         for t in session.threads {
-            let _ = t.join();
+            if t.thread().id() != current {
+                let _ = t.join();
+            }
         }
     }
 
@@ -562,7 +567,12 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
         ]
     } else if cfg!(target_os = "macos") {
         // upstream engine.py:88 also probes the bundled macos app name
-        &["katago", "KataGo/katago", "katrain/KataGo/katago", "katago-osx"]
+        &[
+            "katago",
+            "KataGo/katago",
+            "katrain/KataGo/katago",
+            "katago-osx",
+        ]
     } else {
         &["katago", "KataGo/katago", "katrain/KataGo/katago"]
     };
@@ -654,6 +664,172 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// One locally discovered KataGo asset (M5-41; upstream
+/// `BaseConfigPopup.check_models` / `check_katas`, `popups.py:590-712`):
+/// `source` is the scanned directory it was found in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredAsset {
+    pub path: std::path::PathBuf,
+    pub source: String,
+}
+
+/// Scan every root (non-recursive) for files accepted by `matcher`
+/// (M5-41 core, pure over the filesystem):
+/// * a root that is a FILE scans its parent directory (upstream
+///   `os.path.split` on configured paths, `popups.py:627-628`); a root that
+///   is MISSING contributes nothing — scanning the parent of a nonexistent
+///   path would list unrelated files (P2 REVIEW_FIXES);
+/// * scanned directories and results are deduplicated by canonical path when
+///   `canonicalize` succeeds (falling back to the literal path), so symlinked
+///   roots (e.g. `/tmp` → `/private/tmp`) never yield duplicate entries;
+/// * `.tmp.`-marked names (partial downloads) are ignored (upstream filter);
+/// * results are sorted by path.
+fn discover_in_roots<F: Fn(&Path) -> bool>(roots: &[PathBuf], matcher: F) -> Vec<DiscoveredAsset> {
+    // canonical identity of an already-scanned directory
+    let mut scanned: Vec<PathBuf> = Vec::new();
+    let mut assets: Vec<DiscoveredAsset> = Vec::new();
+    for root in roots {
+        let dir = if root.is_dir() {
+            Some(root.clone())
+        } else if root.is_file() {
+            root.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+        } else {
+            // P2: missing root — do not fall through to its parent
+            continue;
+        };
+        let Some(dir) = dir else { continue };
+        let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if !dir.is_dir() || scanned.contains(&canonical_dir) {
+            continue;
+        }
+        scanned.push(canonical_dir);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(".tmp."))
+            {
+                continue;
+            }
+            if matcher(&path) {
+                assets.push(DiscoveredAsset {
+                    path,
+                    source: dir.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+    assets.sort_by(|a, b| a.path.cmp(&b.path));
+    // dedupe by canonical identity (symlinked roots may list the same file
+    // through two literal paths); `retain` keeps the first, sorted literal
+    let mut seen: Vec<PathBuf> = Vec::new();
+    assets.retain(|asset| {
+        let key = asset
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| asset.path.clone());
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    assets
+}
+
+/// `katago*` executable file, archives excluded (upstream `check_katas`
+/// glob `katago*` + `not f.endswith(".zip")`, `popups.py:693-698`).
+/// P2 REVIEW_FIXES: on Windows only `.exe` / `.bat` / `.cmd` extensions are
+/// launchable — a bare `katago` file would be listed but never run.
+fn is_katago_binary(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let base_ok = lower.starts_with("katago") && !lower.ends_with(".zip") && is_executable(path);
+    #[cfg(windows)]
+    {
+        base_ok
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "bat" | "cmd"))
+    }
+    #[cfg(not(windows))]
+    {
+        base_ok
+    }
+}
+
+/// Model network file: `.bin.gz` / `.txt.gz` / `.bin`
+/// (upstream `check_models` glob `*.bin.gz` / `*.txt.gz`, `popups.py:633-638`;
+/// P2 REVIEW_FIXES: `.txt.gz` added, and the old `.bin.txt` acceptance
+/// dropped — it is not in the upstream glob and mislists plain text files
+/// like `notes.bin.txt`; the uncompressed `.bin` form is kept since KataGo
+/// loads it directly).
+fn is_model_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".bin.gz") || lower.ends_with(".txt.gz") || lower.ends_with(".bin")
+}
+
+/// Locate katago binaries on this machine (M5-41): the `KATAGO_PATH` /
+/// `KATAGO_BIN` / `KATAGO` environment variables (same list as
+/// [`KATAGO_ENV_VARS`] used by [`find_katago`]), then the shared search
+/// directories from [`known_search_dirs`] (PATH entries, Homebrew/MacPorts,
+/// `~/.local/bin`, `~/.katrain`).
+pub fn discover_local_binaries() -> Vec<DiscoveredAsset> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in KATAGO_ENV_VARS {
+        if let Some(val) = std::env::var_os(var) {
+            let expanded = expand_home(&val.to_string_lossy());
+            if !expanded.trim().is_empty() {
+                roots.push(PathBuf::from(expanded.trim()));
+            }
+        }
+    }
+    roots.extend(known_search_dirs());
+    discover_in_roots(&roots, is_katago_binary)
+}
+
+/// Locate model network files on this machine (M5-41): the `KATAGO_MODEL` /
+/// `KATAGO_HUMAN_MODEL` variables, the KaTrain data folder with its
+/// distributed-training model subdirectories (`~/.katrain/katago_contribute/kata1/models`,
+/// `~/.katrain/kata1/models`, `~/.katrain/models` — upstream `popups.py:621`),
+/// then the shared search directories.
+pub fn discover_local_models() -> Vec<DiscoveredAsset> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["KATAGO_MODEL", "KATAGO_HUMAN_MODEL"] {
+        if let Some(val) = std::env::var_os(var) {
+            let expanded = expand_home(&val.to_string_lossy());
+            if !expanded.trim().is_empty() {
+                roots.push(PathBuf::from(expanded.trim()));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let data = home.join(".katrain");
+        roots.push(data.join("katago_contribute").join("kata1").join("models"));
+        roots.push(data.join("kata1").join("models"));
+        roots.push(data.join("models"));
+        roots.push(data);
+    }
+    roots.extend(known_search_dirs());
+    discover_in_roots(&roots, is_model_file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,17 +882,13 @@ mod tests {
         make_executable(&exe);
 
         // Full path in env var wins over empty entries.
-        let found = find_katago_from_env_values(
-            &[String::new(), exe.to_string_lossy().into_owned()],
-            &[],
-        );
+        let found =
+            find_katago_from_env_values(&[String::new(), exe.to_string_lossy().into_owned()], &[]);
         assert_eq!(found, Some(exe.clone()));
 
         // Bare command name in env var resolves through search_dirs.
-        let found_bare = find_katago_from_env_values(
-            &["my-katago".to_string()],
-            std::slice::from_ref(&dir),
-        );
+        let found_bare =
+            find_katago_from_env_values(&["my-katago".to_string()], std::slice::from_ref(&dir));
         assert_eq!(found_bare, Some(exe));
 
         // Non-existent env value is skipped cleanly.
@@ -812,4 +984,128 @@ mod tests {
         ));
         assert!(!is_katago_exception("{\"id\":\"QUERY:1\"}"));
     }
+
+    #[test]
+    fn discover_in_roots_finds_binaries_and_dedupes() {
+        let dir = temp_dir("discover-bin");
+        let katago = dir.join("katago");
+        std::fs::write(&katago, b"bin").expect("write");
+        let custom = dir.join("katago-custom-bs50");
+        std::fs::write(&custom, b"bin").expect("write");
+        std::fs::write(dir.join("katago.zip"), b"zip").expect("write archive");
+        std::fs::write(dir.join("other-engine"), b"bin").expect("write");
+        #[cfg(unix)]
+        {
+            make_executable(&katago);
+            make_executable(&custom);
+        }
+        // non-executable katago-named file is skipped on unix
+        std::fs::write(dir.join("katago-notexec"), b"bin").expect("write");
+
+        // file root → scans the parent; overlapping roots deduplicated
+        let roots = vec![
+            katago.clone(),
+            dir.clone(),
+            dir.join("missing"),
+            dir.clone(),
+        ];
+        let found = discover_in_roots(&roots, is_katago_binary);
+        let paths: Vec<&PathBuf> = found.iter().map(|a| &a.path).collect();
+        if cfg!(unix) {
+            assert_eq!(paths, vec![&katago, &custom], "found: {found:?}");
+        } else {
+            // windows: every matching name counts as executable
+            let names: Vec<String> = found
+                .iter()
+                .map(|a| a.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            assert!(names.contains(&"katago".to_string()), "found: {found:?}");
+            assert!(
+                names.contains(&"katago-custom-bs50".to_string()),
+                "found: {found:?}"
+            );
+            assert!(!names.iter().any(|n| n.ends_with(".zip")));
+        }
+        // source label is the scanned directory, output sorted by path
+        assert!(found.iter().all(|a| a.source == dir.to_string_lossy()));
+        let mut sorted = found.clone();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(found, sorted);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn discover_in_roots_finds_models_with_tmp_filter() {
+        let dir = temp_dir("discover-model");
+        let m1 = dir.join("kata1-b18c384nbt.bin.gz");
+        std::fs::write(&m1, b"model").expect("write");
+        // P2: `.txt.gz` is part of the upstream glob (`*.txt.gz`)
+        let m2 = dir.join("kata1-b40c384-s1.txt.gz");
+        std::fs::write(&m2, b"model").expect("write");
+        let m3 = dir.join("g170-b15.bin");
+        std::fs::write(&m3, b"model").expect("write");
+        // skipped: wrong extension and partial-download temp files
+        std::fs::write(dir.join("notes.txt"), b"x").expect("write");
+        // P2: `*.bin.txt` is NOT in the upstream glob — a text note must not
+        // be mislisted as a model network
+        std::fs::write(dir.join("b10c384.bin.txt"), b"x").expect("write");
+        std::fs::write(dir.join("partial.bin.gz.abc.tmp.123"), b"x").expect("write");
+        std::fs::write(dir.join("model.tmp.download"), b"x").expect("write");
+
+        let found = discover_in_roots(std::slice::from_ref(&dir), is_model_file);
+        let paths: Vec<&PathBuf> = found.iter().map(|a| &a.path).collect();
+        // already sorted by path: g… < kata1-b18… < kata1-b40…
+        assert_eq!(paths, vec![&m3, &m1, &m2], "found: {found:?}");
+        // duplicate root appears once
+        let twice = discover_in_roots(&[dir.clone(), dir.clone()], is_model_file);
+        assert_eq!(twice.len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn discover_in_roots_ignores_missing_roots_parent() {
+        // P2: a configured-but-nonexistent path must not fall through to its
+        // parent — that would list unrelated files the user never pointed at.
+        let dir = temp_dir("discover-missing");
+        let model = dir.join("kata1-b18c384nbt.bin.gz");
+        std::fs::write(&model, b"model").expect("write");
+        let found = discover_in_roots(
+            &[dir.join("definitely").join("not").join("here")],
+            is_model_file,
+        );
+        assert!(found.is_empty(), "found: {found:?}");
+        // …while an existing FILE root still scans its parent (upstream parity)
+        let via_file = discover_in_roots(std::slice::from_ref(&model), is_model_file);
+        assert_eq!(via_file.len(), 1);
+        assert_eq!(via_file[0].path, model);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_in_roots_dedupes_symlinked_roots_and_results() {
+        // P2: the same directory reachable through a symlinked root must be
+        // scanned once and its files listed once.
+        let dir = temp_dir("discover-symlink");
+        let real = dir.join("real");
+        let link = dir.join("link");
+        std::fs::create_dir_all(&real).expect("mkdir");
+        std::fs::write(real.join("kata1-b18c384nbt.bin.gz"), b"model").expect("write");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+        let found = discover_in_roots(&[real.clone(), link.clone()], is_model_file);
+        assert_eq!(found.len(), 1, "symlink duplicate: {found:?}");
+
+        // a root pointing AT a file through a symlink also collapses with the
+        // literal parent scan
+        let via_link =
+            discover_in_roots(&[real, link.join("kata1-b18c384nbt.bin.gz")], is_model_file);
+        assert_eq!(via_link.len(), 1, "symlink duplicate: {via_link:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // NOTE: `discover_local_binaries()` / `discover_local_models()` are thin
+    // wrappers over `discover_in_roots` + env/known dirs and are intentionally
+    // NOT smoke-tested here: scrubbing `KATAGO_*` env vars is `unsafe` in
+    // edition 2024 and reading the real home directory is off-limits for tests.
 }

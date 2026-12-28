@@ -51,6 +51,19 @@ pub struct EngineDraft {
     pub model_autofilled: bool,
     pub human_autofilled: bool,
     pub config_autofilled: bool,
+    /// M5-41: local katago binaries found by `discover_local_binaries`
+    /// (refreshed on dialog open, offered in a dropdown).
+    pub katago_candidates: Vec<String>,
+    /// M5-41: local model networks found by `discover_local_models`.
+    pub model_candidates: Vec<String>,
+    /// M9-24: General-tab settings mirrored from `config.general` +
+    /// `ui_state.restoresize`.
+    pub anim_pv_time: f64,
+    pub anim_pv_moves: usize,
+    pub restoresize: bool,
+    pub load_fast_analysis: bool,
+    pub load_sgf_rewind: bool,
+    pub debug_level: i32,
 }
 
 /// AI settings draft: selected strategy + param values keyed `"{strategy}/{param}"`.
@@ -74,6 +87,14 @@ pub struct TeacherDraft {
     pub save_marks: bool,
     pub top_moves_show: usize,
     pub top_moves_show_secondary: usize,
+    /// M9-19: evaluation colour theme — 0 = `theme:normal`, 1 =
+    /// `theme:red-green-colourblind` (the only two upstream themes,
+    /// `gui/theme.py:85-101`; anything else is reset by `Config::migrate`).
+    pub theme_index: usize,
+    pub low_visits: u32,
+    pub extra_precision: bool,
+    pub show_move_numbers: bool,
+    pub lock_ai: bool,
 }
 
 impl Default for TeacherDraft {
@@ -96,6 +117,11 @@ impl TeacherDraft {
             save_marks: trainer.save_marks,
             top_moves_show: 1,
             top_moves_show_secondary: 4,
+            theme_index: usize::from(trainer.theme == "theme:red-green-colourblind"),
+            low_visits: trainer.low_visits,
+            extra_precision: trainer.extra_precision,
+            show_move_numbers: trainer.show_move_numbers,
+            lock_ai: trainer.lock_ai,
         }
     }
 }
@@ -113,6 +139,14 @@ pub struct DownloadUiState {
     pub progress: Option<DownloadProgress>,
     pub last_error: Option<String>,
     pub last_summary: Option<String>,
+    /// M5-38: one-shot trigger + state of the "fetch official list"
+    /// background `fetch_katagotraining_models("newest")` call.
+    pub fetch_requested: bool,
+    pub fetch_running: bool,
+    /// Newest training-network names fetched from katagotraining.org,
+    /// displayed for reference (the downloader itself only installs the
+    /// built-in verified catalog).
+    pub remote_models: Vec<String>,
 }
 
 impl Default for DownloadUiState {
@@ -127,6 +161,9 @@ impl Default for DownloadUiState {
             progress: None,
             last_error: None,
             last_summary: None,
+            fetch_requested: false,
+            fetch_running: false,
+            remote_models: Vec::new(),
         }
     }
 }
@@ -163,7 +200,10 @@ fn pick_matching_filename(
         {
             continue;
         }
-        if suffixes.iter().any(|s| lower.ends_with(&s.to_ascii_lowercase())) {
+        if suffixes
+            .iter()
+            .any(|s| lower.ends_with(&s.to_ascii_lowercase()))
+        {
             return Some(name.clone());
         }
     }
@@ -279,6 +319,23 @@ impl SettingsDrafts {
         draft.fast_visits = engine.fast_visits;
         draft.max_time = engine.max_time;
         draft.wide_root_noise = engine.wide_root_noise;
+        // M9-24: General tab mirrors config.general + ui_state.restoresize.
+        let general = &ctrl.config.general;
+        draft.anim_pv_time = general.anim_pv_time;
+        draft.anim_pv_moves = general.anim_pv_moves;
+        draft.restoresize = ctrl.config.ui_state.restoresize;
+        draft.load_fast_analysis = general.load_fast_analysis;
+        draft.load_sgf_rewind = general.load_sgf_rewind;
+        draft.debug_level = general.debug_level;
+        // M5-41: refresh the local-asset dropdown candidates on every open.
+        draft.katago_candidates = kata_engine::local::discover_local_binaries()
+            .into_iter()
+            .map(|a| a.path.display().to_string())
+            .collect();
+        draft.model_candidates = kata_engine::local::discover_local_models()
+            .into_iter()
+            .map(|a| a.path.display().to_string())
+            .collect();
     }
 
     pub fn sync_ai(&mut self, ctrl: &AppController) {
@@ -440,21 +497,25 @@ fn format_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn format_download_status(p: &DownloadProgress) -> String {
+fn format_download_status(p: &DownloadProgress, lang: Lang) -> String {
     match p.phase {
-        DownloadPhase::DetectingRegion => "正在检测网络区域以选择最佳下载源…".to_string(),
+        DownloadPhase::DetectingRegion => tr_ui(lang, "dl:detecting-region"),
         DownloadPhase::Downloading => {
             let size = match p.total {
                 Some(total) if total > 0 => {
                     let pct = (p.downloaded as f64 * 100.0 / total as f64).min(100.0);
-                    format!("{} / {} ({pct:.0}%)", format_mb(p.downloaded), format_mb(total))
+                    format!(
+                        "{} / {} ({pct:.0}%)",
+                        format_mb(p.downloaded),
+                        format_mb(total)
+                    )
                 }
                 _ => format_mb(p.downloaded),
             };
             let region = match p.is_cn_ip {
-                Some(true) => "国内",
-                Some(false) => "海外",
-                None => "",
+                Some(true) => tr_ui(lang, "dl:region-cn"),
+                Some(false) => tr_ui(lang, "dl:region-intl"),
+                None => String::new(),
             };
             let src = if p.mirror_label.is_empty() {
                 String::new()
@@ -463,7 +524,10 @@ fn format_download_status(p: &DownloadProgress) -> String {
             } else {
                 format!(" · {region}/{}", p.mirror_label)
             };
-            format!("[{}/{}] {} · {size}{src}", p.step_index, p.step_total, p.item)
+            format!(
+                "[{}/{}] {} · {size}{src}",
+                p.step_index, p.step_total, p.item
+            )
         }
         DownloadPhase::Extracting => {
             format!("[{}/{}] {}…", p.step_index, p.step_total, p.item)
@@ -471,7 +535,7 @@ fn format_download_status(p: &DownloadProgress) -> String {
         DownloadPhase::WritingConfig => {
             format!("[{}/{}] {}…", p.step_index, p.step_total, p.item)
         }
-        DownloadPhase::Completed => "安装完成".to_string(),
+        DownloadPhase::Completed => tr_ui(lang, "dl:completed"),
     }
 }
 
@@ -481,307 +545,467 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
     ui.dialog(DLG_ENGINE)
         .title(tr_key(lang, "menu:settings"))
         .children(|ui| {
-        let t = ui.theme();
-        let draft = &mut state.modals.settings.engine;
-        let dl = &mut state.modals.settings.download;
-        // Cancelled drafts reload from config on re-open.
-        let mut cancelled = false;
-        let mut redetect = false;
-        ui.column().gap(8).w_fill().children(|ui| {
-            let mut backend = draft.backend;
-            let changed = ui.segmented(&mut backend).children(|group| {
-                group.item(0, tr_key(lang, "engine:tab:local"));
-                group.item(1, tr_key(lang, "engine:tab:remote"));
-                group.item(2, tr_key(lang, "engine:tab:custom"));
-            });
-            if changed {
-                draft.backend = backend;
-            }
-            match draft.backend {
-                1 => {
-                    let mut url = draft.remote_url.clone();
-                    ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "remote_url")).text_sm().w(lw);
-                        ui.text_input(&mut url)
-                            .w_fill()
-                            .mono()
-                            .placeholder("ws://…");
-                    });
-                    draft.remote_url = url;
+            let t = ui.theme();
+            let draft = &mut state.modals.settings.engine;
+            let dl = &mut state.modals.settings.download;
+            // Cancelled drafts reload from config on re-open.
+            let mut cancelled = false;
+            let mut redetect = false;
+            ui.column().gap(8).w_fill().children(|ui| {
+                let mut backend = draft.backend;
+                let changed = ui.segmented(&mut backend).children(|group| {
+                    group.item(0, tr_key(lang, "engine:tab:local"));
+                    group.item(1, tr_key(lang, "engine:tab:remote"));
+                    group.item(2, tr_key(lang, "engine:tab:custom"));
+                    group.item(3, tr_ui(lang, "engine:tab-general"));
+                });
+                if changed {
+                    draft.backend = backend;
                 }
-                2 => {
-                    let mut cmd = draft.altcommand.clone();
-                    ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "custom_cmd")).text_sm().w(lw);
-                        ui.text_input(&mut cmd).w_fill().mono();
-                    });
-                    draft.altcommand = cmd;
-                }
-                _ => {
-                    let kg_status = katago_path_status(&draft.katago, lang);
-                    path_row(
-                        ui,
-                        &tr_ui(lang, "katago_bin"),
-                        &mut draft.katago,
-                        FD_KATAGO,
-                        &tr(lang, "留空自动识别", "Auto-detect"),
-                        &kg_status,
-                        lang,
-                    );
-                    let model_status = file_path_status(&draft.model, &["KATAGO_MODEL"], lang);
-                    path_row(
-                        ui,
-                        &tr_ui(lang, "model"),
-                        &mut draft.model,
-                        FD_MODEL,
-                        &tr(lang, "权重 .bin.gz", "Weights .bin.gz"),
-                        &model_status,
-                        lang,
-                    );
-                    let human_status =
-                        file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"], lang);
-                    path_row(
-                        ui,
-                        &tr_ui(lang, "human_model"),
-                        &mut draft.human_model,
-                        FD_HUMAN_MODEL,
-                        &tr(lang, "可选 .bin.gz", "Optional .bin.gz"),
-                        &human_status,
-                        lang,
-                    );
-                    let cfg_status = file_path_status(&draft.config_path, &["KATAGO_CONFIG"], lang);
-                    path_row(
-                        ui,
-                        &tr_ui(lang, "config_file"),
-                        &mut draft.config_path,
-                        FD_CONFIG,
-                        &tr(lang, "配置文件 (.cfg)", "analysis.cfg"),
-                        &cfg_status,
-                        lang,
-                    );
-                    let selected_asset =
-                        model_asset_by_id(&dl.selected_model_id).unwrap_or(&MODEL_CATALOG[0]);
-                    let selected_model_exists = kata_engine::local::katrain_data_dir()
-                        .join(selected_asset.filename)
-                        .is_file();
-                    let model_options: Vec<(String, String)> = MODEL_CATALOG
-                        .iter()
-                        .map(|m| (m.id.to_string(), m.label.to_string()))
-                        .collect();
-                    let need_install = !kg_status.1 || !model_status.1;
-                    let cta_label = if need_install {
-                        tr(lang, "一键下载并应用", "Download & apply")
-                    } else if !selected_model_exists {
-                        tr(lang, "下载所选模型", "Download model")
-                    } else {
-                        tr(lang, "检查/补全下载", "Verify / download")
-                    };
-                    // Subtle spacing between path fields and the download card.
-                    ui.container(cpui::Style::row().w_fill().h(2.0))
-                        .children(|_| {});
-                    ui.container(
-                        cpui::Style::column()
-                            .w_fill()
-                            .p(12)
-                            .gap(8)
-                            .bg(t.background)
-                            .border(1, t.border)
-                            .rounded(t.radius_lg),
-                    )
-                    .children(|ui| {
+                match draft.backend {
+                    1 => {
+                        let mut url = draft.remote_url.clone();
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "engine_download"))
-                                .text_sm()
-                                .font_semibold();
-                            ui.spacer();
-                            ui.text(tr(lang, "国内自动加速 · ~/.katrain", "Auto mirror · ~/.katrain"))
-                                .text_size(11.0)
-                                .muted()
-                                .tooltip(
-                                    "自动检测国内 IP 并优先走 GitHub 镜像 (gh-proxy.com / ghproxy.net)；可通过 KATAGO_GITHUB_MIRROR 覆盖",
-                                );
-                        });
-                        // Label width `lw - 12` + 12px card padding = `lw`, aligning
-                        // the dropdown cleanly with the form inputs above and below.
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "main_model")).text_sm().w(lw - 12.0);
-                            let mut selected = dl.selected_model_id.clone();
-                            ui.select(&mut selected, &model_options)
+                            ui.text(tr_ui(lang, "remote_url")).text_sm().w(lw);
+                            ui.text_input(&mut url)
                                 .w_fill()
-                                .disabled(dl.running);
-                            dl.selected_model_id = selected;
+                                .mono()
+                                .placeholder("ws://…");
+                        });
+                        draft.remote_url = url;
+                    }
+                    2 => {
+                        let mut cmd = draft.altcommand.clone();
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "custom_cmd")).text_sm().w(lw);
+                            ui.text_input(&mut cmd).w_fill().mono();
+                        });
+                        draft.altcommand = cmd;
+                    }
+                    // M9-24: General settings (upstream popups.kv:320-361).
+                    3 => {
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "anim_pv_time")).text_sm().w(lw);
+                            let mut time = draft.anim_pv_time as f32;
+                            ui.number_input(&mut time, 0.05..=10.0).decimals(2).w_fill();
+                            draft.anim_pv_time = time.max(0.02) as f64;
                         });
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.container(cpui::Style::row().w(lw - 12.0))
-                                .children(|_| {});
-                            let mut include_human = dl.include_human_model;
-                            ui.checkbox(
-                                &mut include_human,
-                                tr_ui(lang, "include_human_model"),
-                            )
-                            .disabled(dl.running);
-                            dl.include_human_model = include_human;
-                            ui.spacer();
-                            if dl.running {
-                                if ui.button(tr_ui(lang, "cancel_download")).small().clicked() {
-                                    dl.cancel_requested = true;
-                                }
-                            } else if need_install || !selected_model_exists {
-                                if ui.button(&cta_label).primary().small().clicked() {
-                                    dl.start_requested = true;
-                                }
-                            } else if ui.button(&cta_label).small().clicked() {
-                                dl.start_requested = true;
+                            ui.text(tr_ui(lang, "anim_pv_moves")).text_sm().w(lw);
+                            let mut moves = draft.anim_pv_moves as i64;
+                            ui.number_input(&mut moves, 1..=500).w_fill();
+                            draft.anim_pv_moves = moves.clamp(1, 500) as usize;
+                        });
+                        let mut restoresize = draft.restoresize;
+                        ui.switch(&mut restoresize, tr_ui(lang, "restore_size"));
+                        draft.restoresize = restoresize;
+                        let mut fast = draft.load_fast_analysis;
+                        ui.switch(&mut fast, tr_ui(lang, "load_fast_analysis"));
+                        draft.load_fast_analysis = fast;
+                        let mut rewind = draft.load_sgf_rewind;
+                        ui.switch(&mut rewind, tr_ui(lang, "load_sgf_rewind"));
+                        draft.load_sgf_rewind = rewind;
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "debug_level")).text_sm().w(lw);
+                            let mut level = draft.debug_level;
+                            ui.slider(&mut level, 0..=3).w_fill();
+                            ui.text(format!("{level}")).text_sm().mono().w(16.0);
+                            draft.debug_level = level;
+                        });
+                        // Territory overlay style (`ui_state.extra
+                        // ["ownership_style"]`, view M8-16): applied live and
+                        // persisted immediately, like the board-theme cycle.
+                        let styles = [
+                            (0usize, tr_ui(lang, "ui:ownership-blended")),
+                            (1, tr_ui(lang, "ui:ownership-shaded")),
+                            (2, tr_ui(lang, "ui:ownership-blocks")),
+                            (3, tr_ui(lang, "ui:ownership-marks")),
+                        ];
+                        let current_style = match ctrl
+                            .config
+                            .ui_state
+                            .extra
+                            .get("ownership_style")
+                            .and_then(|v| v.as_str())
+                        {
+                            Some("shaded") => 1,
+                            Some("blocks") => 2,
+                            Some("marks") => 3,
+                            _ => 0,
+                        };
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "ui:ownership-style")).text_sm().w(lw);
+                            let mut style = current_style;
+                            ui.select(&mut style, &styles).w_fill();
+                            if style != current_style {
+                                let key = ["blended", "shaded", "blocks", "marks"][style];
+                                ctrl.config.ui_state.extra.insert(
+                                    "ownership_style".to_string(),
+                                    serde_json::Value::String(key.to_string()),
+                                );
+                                ctrl.persist_config();
+                                ctrl.bump_board();
                             }
                         });
-                        if let Some(p) = &dl.progress {
-                            ui.text(format_download_status(p))
-                                .text_size(11.0)
-                                .muted()
-                                .truncate();
-                            let frac = match p.phase {
-                                DownloadPhase::Downloading => p
-                                    .total
-                                    .filter(|&tot| tot > 0)
-                                    .map(|tot| p.downloaded as f64 / tot as f64),
-                                DownloadPhase::Completed => Some(1.0),
-                                _ => None,
+                    }
+                    _ => {
+                        // The local tab packs 4 path rows, 2 candidate dropdowns
+                        // and the download card: scroll the tab body so nothing
+                        // clips on short windows.
+                        ui.scroll().w_fill().max_h(430.0).gap(8).children(|ui| {
+                            let kg_status = katago_path_status(&draft.katago, lang);
+                            path_row(
+                                ui,
+                                &tr_ui(lang, "katago_bin"),
+                                &mut draft.katago,
+                                FD_KATAGO,
+                                &tr(lang, "留空自动识别", "Auto-detect"),
+                                &kg_status,
+                                lang,
+                            );
+                            let model_status =
+                                file_path_status(&draft.model, &["KATAGO_MODEL"], lang);
+                            path_row(
+                                ui,
+                                &tr_ui(lang, "model"),
+                                &mut draft.model,
+                                FD_MODEL,
+                                &tr(lang, "权重 .bin.gz", "Weights .bin.gz"),
+                                &model_status,
+                                lang,
+                            );
+                            let human_status =
+                                file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"], lang);
+                            path_row(
+                                ui,
+                                &tr_ui(lang, "human_model"),
+                                &mut draft.human_model,
+                                FD_HUMAN_MODEL,
+                                &tr(lang, "可选 .bin.gz", "Optional .bin.gz"),
+                                &human_status,
+                                lang,
+                            );
+                            let cfg_status =
+                                file_path_status(&draft.config_path, &["KATAGO_CONFIG"], lang);
+                            path_row(
+                                ui,
+                                &tr_ui(lang, "config_file"),
+                                &mut draft.config_path,
+                                FD_CONFIG,
+                                &tr(lang, "配置文件 (.cfg)", "analysis.cfg"),
+                                &cfg_status,
+                                lang,
+                            );
+                            // M5-41: dropdowns of locally discovered assets — picking
+                            // one fills the matching input above (manual entry and
+                            // the browse buttons stay available).
+                            let katago_options: Vec<(String, String)> = draft
+                                .katago_candidates
+                                .iter()
+                                .map(|p| (p.clone(), p.clone()))
+                                .collect();
+                            if !katago_options.is_empty() {
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.text(tr_ui(lang, "engine:local-binaries"))
+                                        .text_sm()
+                                        .w(lw);
+                                    let mut picked = draft.katago.clone();
+                                    ui.select(&mut picked, &katago_options).w_fill();
+                                    if picked != draft.katago && !picked.is_empty() {
+                                        draft.katago = picked;
+                                        draft.katago_autofilled = false;
+                                    }
+                                });
+                            }
+                            let model_options: Vec<(String, String)> = draft
+                                .model_candidates
+                                .iter()
+                                .map(|p| (p.clone(), p.clone()))
+                                .collect();
+                            if !model_options.is_empty() {
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.text(tr_ui(lang, "engine:local-models")).text_sm().w(lw);
+                                    let mut picked = draft.model.clone();
+                                    ui.select(&mut picked, &model_options).w_fill();
+                                    if picked != draft.model && !picked.is_empty() {
+                                        // Human SL models route into the human-model
+                                        // field, playing networks into the main one.
+                                        if picked.to_ascii_lowercase().contains("human") {
+                                            draft.human_model = picked;
+                                            draft.human_autofilled = false;
+                                        } else {
+                                            draft.model = picked;
+                                            draft.model_autofilled = false;
+                                        }
+                                    }
+                                });
+                            }
+                            let selected_asset = model_asset_by_id(&dl.selected_model_id)
+                                .unwrap_or(&MODEL_CATALOG[0]);
+                            let selected_model_exists = kata_engine::local::katrain_data_dir()
+                                .join(selected_asset.filename)
+                                .is_file();
+                            let model_options: Vec<(String, String)> = MODEL_CATALOG
+                                .iter()
+                                .map(|m| (m.id.to_string(), m.label.to_string()))
+                                .collect();
+                            let need_install = !kg_status.1 || !model_status.1;
+                            let cta_label = if need_install {
+                                tr(lang, "一键下载并应用", "Download & apply")
+                            } else if !selected_model_exists {
+                                tr(lang, "下载所选模型", "Download model")
+                            } else {
+                                tr(lang, "检查/补全下载", "Verify / download")
                             };
-                            ui.progress(frac);
-                        } else if let Some(err) = &dl.last_error {
-                            ui.text(err.clone())
-                                .text_size(11.0)
-                                .text_color(t.danger)
-                                .truncate();
-                        } else if let Some(summary) = &dl.last_summary {
-                            ui.text(summary.clone())
-                                .text_size(11.0)
-                                .text_color(t.success)
-                                .truncate();
-                        }
-                    });
+                            // Subtle spacing between path fields and the download card.
+                            ui.container(cpui::Style::row().w_fill().h(2.0))
+                                .children(|_| {});
+                            ui.container(
+                                cpui::Style::column()
+                                    .w_fill()
+                                    .p(12)
+                                    .gap(8)
+                                    .bg(t.background)
+                                    .border(1, t.border)
+                                    .rounded(t.radius_lg),
+                            )
+                            .children(|ui| {
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.text(tr_ui(lang, "engine_download"))
+                                        .text_sm()
+                                        .font_semibold();
+                                    ui.spacer();
+                                    // M5-38: refresh the newest training-network list
+                                    // from katagotraining.org in the background.
+                                    if dl.fetch_running {
+                                        ui.text(tr_ui(lang, "engine:fetching"))
+                                            .text_size(11.0)
+                                            .muted();
+                                    } else if ui
+                                        .button(tr_ui(lang, "engine:fetch-list"))
+                                        .small()
+                                        .clicked()
+                                    {
+                                        dl.fetch_requested = true;
+                                    }
+                                    ui.text(tr_ui(lang, "dl:mirror-note"))
+                                        .text_size(11.0)
+                                        .muted()
+                                        .tooltip(tr_ui(lang, "dl:mirror-tip"));
+                                });
+                                // M5-38: fetched network names, shown for reference
+                                // (install stays on the verified built-in catalog).
+                                if !dl.remote_models.is_empty() {
+                                    let names = dl.remote_models.join(", ");
+                                    ui.text(format!(
+                                        "{}: {}",
+                                        tr_ui(lang, "engine:remote-newest"),
+                                        names
+                                    ))
+                                    .text_size(11.0)
+                                    .muted()
+                                    .truncate()
+                                    .tooltip(&names);
+                                }
+                                // Label width `lw - 12` + 12px card padding = `lw`, aligning
+                                // the dropdown cleanly with the form inputs above and below.
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.text(tr_ui(lang, "main_model")).text_sm().w(lw - 12.0);
+                                    let mut selected = dl.selected_model_id.clone();
+                                    ui.select(&mut selected, &model_options)
+                                        .w_fill()
+                                        .disabled(dl.running);
+                                    dl.selected_model_id = selected;
+                                });
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.container(cpui::Style::row().w(lw - 12.0))
+                                        .children(|_| {});
+                                    let mut include_human = dl.include_human_model;
+                                    ui.checkbox(
+                                        &mut include_human,
+                                        tr_ui(lang, "include_human_model"),
+                                    )
+                                    .disabled(dl.running);
+                                    dl.include_human_model = include_human;
+                                    ui.spacer();
+                                    if dl.running {
+                                        if ui
+                                            .button(tr_ui(lang, "cancel_download"))
+                                            .small()
+                                            .clicked()
+                                        {
+                                            dl.cancel_requested = true;
+                                        }
+                                    } else if need_install || !selected_model_exists {
+                                        if ui.button(&cta_label).primary().small().clicked() {
+                                            dl.start_requested = true;
+                                        }
+                                    } else if ui.button(&cta_label).small().clicked() {
+                                        dl.start_requested = true;
+                                    }
+                                });
+                                if let Some(p) = &dl.progress {
+                                    ui.text(format_download_status(p, lang))
+                                        .text_size(11.0)
+                                        .muted()
+                                        .truncate();
+                                    let frac = match p.phase {
+                                        DownloadPhase::Downloading => p
+                                            .total
+                                            .filter(|&tot| tot > 0)
+                                            .map(|tot| p.downloaded as f64 / tot as f64),
+                                        DownloadPhase::Completed => Some(1.0),
+                                        _ => None,
+                                    };
+                                    ui.progress(frac);
+                                } else if let Some(err) = &dl.last_error {
+                                    ui.text(err.clone())
+                                        .text_size(11.0)
+                                        .text_color(t.danger)
+                                        .truncate();
+                                } else if let Some(summary) = &dl.last_summary {
+                                    ui.text(summary.clone())
+                                        .text_size(11.0)
+                                        .text_color(t.success)
+                                        .truncate();
+                                }
+                            });
+                        });
+                    }
+                }
+                ui.separator();
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "max_visits")).text_sm().w(lw);
+                    let mut visits = draft.visits as i64;
+                    ui.number_input(&mut visits, 1..=1_000_000).w_fill();
+                    draft.visits = visits.clamp(1, 1_000_000) as u32;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "fast_visits")).text_sm().w(lw);
+                    let mut fast = draft.fast_visits as i64;
+                    ui.number_input(&mut fast, 1..=100_000).w_fill();
+                    draft.fast_visits = fast.clamp(1, 100_000) as u32;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "max_time_s")).text_sm().w(lw);
+                    let mut max_time = draft.max_time as f32;
+                    ui.number_input(&mut max_time, 1.0..=600.0)
+                        .decimals(1)
+                        .w_fill();
+                    draft.max_time = max_time as f64;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "wide_root_noise")).text_sm().w(lw);
+                    let mut noise = draft.wide_root_noise as f32;
+                    ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
+                    draft.wide_root_noise = noise as f64;
+                });
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "auto_detect"))
+                        .tooltip(tr_ui(lang, "engine:autodetect-tip"))
+                        .clicked()
+                    {
+                        redetect = true;
+                    }
+                    ui.spacer();
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        cancelled = true;
+                        ui.close_dialog(DLG_ENGINE);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "save_and_restart"))
+                        .primary()
+                        .clicked()
+                    {
+                        let draft = draft.clone();
+                        let mut config = kata_core::EngineConfig {
+                            max_visits: draft.visits,
+                            fast_visits: draft.fast_visits,
+                            max_time: draft.max_time,
+                            wide_root_noise: draft.wide_root_noise,
+                            ..ctrl.config.engine.clone()
+                        };
+                        config.katago = draft.katago.clone();
+                        config.model = draft.model.clone();
+                        config.humanlike_model = draft.human_model.clone();
+                        config.config = draft.config_path.clone();
+                        config.remote_url = draft.remote_url.clone();
+                        config.altcommand = draft.altcommand.clone();
+                        config.backend = match draft.backend {
+                            1 => "remote".to_string(),
+                            2 => "custom".to_string(),
+                            // General tab: keep whatever backend is configured.
+                            3 => config.backend.clone(),
+                            _ => "local".to_string(),
+                        };
+                        ctrl.dispatch(UserAction::UpdateEngineConfig(config));
+                        // M9-24: General-tab fields persist into config.general /
+                        // ui_state, and debug_level toggles the engine query log.
+                        let general = &mut ctrl.config.general;
+                        general.anim_pv_time = draft.anim_pv_time.max(0.02);
+                        general.anim_pv_moves = draft.anim_pv_moves.clamp(1, 500);
+                        general.load_fast_analysis = draft.load_fast_analysis;
+                        general.load_sgf_rewind = draft.load_sgf_rewind;
+                        general.debug_level = draft.debug_level.clamp(0, 3);
+                        ctrl.config.ui_state.restoresize = draft.restoresize;
+                        kata_engine::debug_log::set_engine_log_enabled(general.debug_level > 0);
+                        ctrl.persist_config();
+                        ui.close_dialog(DLG_ENGINE);
+                    }
+                });
+            });
+            // Reset a cancelled draft so re-opening reloads from config +
+            // auto-detection instead of showing the abandoned edits (P1-11).
+            if cancelled {
+                state.modals.settings.engine = EngineDraft::default();
+            } else if redetect {
+                let d = &mut state.modals.settings.engine;
+                if d.katago.trim().is_empty() {
+                    d.katago_autofilled = false;
+                }
+                if d.model.trim().is_empty() {
+                    d.model_autofilled = false;
+                }
+                if d.human_model.trim().is_empty() {
+                    d.human_autofilled = false;
+                }
+                if d.config_path.trim().is_empty() {
+                    d.config_autofilled = false;
+                }
+                if let Some(found) = detect_katago()
+                    && d.katago.trim().is_empty()
+                {
+                    d.katago = found;
+                    d.katago_autofilled = true;
+                }
+                if let Some(found) =
+                    detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
+                    && d.model.trim().is_empty()
+                {
+                    d.model = found;
+                    d.model_autofilled = true;
+                }
+                if let Some(found) = detect_katrain_file(
+                    &["KATAGO_HUMAN_MODEL"],
+                    &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
+                    &[],
+                ) && d.human_model.trim().is_empty()
+                {
+                    d.human_model = found;
+                    d.human_autofilled = true;
+                }
+                if let Some(found) = detect_katrain_file(
+                    &["KATAGO_CONFIG"],
+                    &["analysis.cfg", "analysis_config.cfg"],
+                    &[],
+                ) && d.config_path.trim().is_empty()
+                {
+                    d.config_path = found;
+                    d.config_autofilled = true;
                 }
             }
-            ui.separator();
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(tr_ui(lang, "max_visits")).text_sm().w(lw);
-                let mut visits = draft.visits as i64;
-                ui.number_input(&mut visits, 1..=1_000_000).w_fill();
-                draft.visits = visits.clamp(1, 1_000_000) as u32;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(tr_ui(lang, "fast_visits")).text_sm().w(lw);
-                let mut fast = draft.fast_visits as i64;
-                ui.number_input(&mut fast, 1..=100_000).w_fill();
-                draft.fast_visits = fast.clamp(1, 100_000) as u32;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(tr_ui(lang, "max_time_s")).text_sm().w(lw);
-                let mut max_time = draft.max_time as f32;
-                ui.number_input(&mut max_time, 1.0..=600.0)
-                    .decimals(1)
-                    .w_fill();
-                draft.max_time = max_time as f64;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(tr_ui(lang, "wide_root_noise")).text_sm().w(lw);
-                let mut noise = draft.wide_root_noise as f32;
-                ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
-                draft.wide_root_noise = noise as f64;
-            });
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                if ui
-                    .button(tr_ui(lang, "auto_detect"))
-                    .tooltip("扫描 PATH、Homebrew、~/.katrain 及环境变量 KATAGO_PATH / KATAGO_MODEL / KATAGO_HUMAN_MODEL / KATAGO_CONFIG")
-                    .clicked()
-                {
-                    redetect = true;
-                }
-                ui.spacer();
-                if ui.button(tr_ui(lang, "cancel")).clicked() {
-                    cancelled = true;
-                    ui.close_dialog(DLG_ENGINE);
-                }
-                if ui
-                    .button(tr_ui(lang, "save_and_restart"))
-                    .primary()
-                    .clicked()
-                {
-                    let draft = draft.clone();
-                    let mut config = kata_core::EngineConfig {
-                        max_visits: draft.visits,
-                        fast_visits: draft.fast_visits,
-                        max_time: draft.max_time,
-                        wide_root_noise: draft.wide_root_noise,
-                        ..ctrl.config.engine.clone()
-                    };
-                    config.katago = draft.katago.clone();
-                    config.model = draft.model.clone();
-                    config.humanlike_model = draft.human_model.clone();
-                    config.config = draft.config_path.clone();
-                    config.remote_url = draft.remote_url.clone();
-                    config.altcommand = draft.altcommand.clone();
-                    config.backend = match draft.backend {
-                        1 => "remote".to_string(),
-                        2 => "custom".to_string(),
-                        _ => "local".to_string(),
-                    };
-                    ctrl.dispatch(UserAction::UpdateEngineConfig(config));
-                    ui.close_dialog(DLG_ENGINE);
-                }
-            });
         });
-        // Reset a cancelled draft so re-opening reloads from config +
-        // auto-detection instead of showing the abandoned edits (P1-11).
-        if cancelled {
-            state.modals.settings.engine = EngineDraft::default();
-        } else if redetect {
-            let d = &mut state.modals.settings.engine;
-            if d.katago.trim().is_empty() {
-                d.katago_autofilled = false;
-            }
-            if d.model.trim().is_empty() {
-                d.model_autofilled = false;
-            }
-            if d.human_model.trim().is_empty() {
-                d.human_autofilled = false;
-            }
-            if d.config_path.trim().is_empty() {
-                d.config_autofilled = false;
-            }
-            if let Some(found) = detect_katago()
-                && d.katago.trim().is_empty()
-            {
-                d.katago = found;
-                d.katago_autofilled = true;
-            }
-            if let Some(found) =
-                detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
-                && d.model.trim().is_empty()
-            {
-                d.model = found;
-                d.model_autofilled = true;
-            }
-            if let Some(found) = detect_katrain_file(
-                &["KATAGO_HUMAN_MODEL"],
-                &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
-                &[],
-            ) && d.human_model.trim().is_empty()
-            {
-                d.human_model = found;
-                d.human_autofilled = true;
-            }
-            if let Some(found) = detect_katrain_file(
-                &["KATAGO_CONFIG"],
-                &["analysis.cfg", "analysis_config.cfg"],
-                &[],
-            ) && d.config_path.trim().is_empty()
-            {
-                d.config_path = found;
-                d.config_autofilled = true;
-            }
-        }
-    });
 }
 
 fn localize_choice_label(lang: Lang, raw: &str) -> String {
@@ -819,9 +1043,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 || kata_engine::local::env_file_override(&["KATAGO_HUMAN_MODEL"]).is_some();
             let draft = &mut state.modals.settings.ai;
             if metadata.is_empty() {
-                ui.text(tr_ui(lang, "no_tunable_params"))
-                    .text_sm()
-                    .muted();
+                ui.text(tr_ui(lang, "no_tunable_params")).text_sm().muted();
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {
                         ui.close_dialog(DLG_AI);
@@ -852,9 +1074,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     .map(|r| kata_ai::format_rank_label(r, lang))
                     .unwrap_or_else(|| "-".to_string());
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "estimated strength"))
-                        .text_sm()
-                        .w(lw);
+                    ui.text(tr_key(lang, "estimated strength")).text_sm().w(lw);
                     crate::cpui_compat::badge_pill(ui, &rank, t.accent, t.foreground);
                     if selected_meta.is_some_and(|m| m.uses_human_model) && !has_human_model {
                         crate::cpui_compat::badge_pill(
@@ -935,10 +1155,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 }
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
                     if !active_ai_colors.is_empty() {
-                        ui.checkbox(
-                            &mut draft.apply_to_ai_players,
-                            tr_ui(lang, "apply_to_ai"),
-                        );
+                        ui.checkbox(&mut draft.apply_to_ai_players, tr_ui(lang, "apply_to_ai"));
                     }
                     ui.spacer();
                     if ui.button(tr_ui(lang, "cancel")).clicked() {
@@ -1001,13 +1218,7 @@ fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     }
 }
 
-fn param_row(
-    ui: &mut Ui<'_>,
-    draft: &mut AiDraft,
-    strategy: &str,
-    param: &ParamSpec,
-    lang: Lang,
-) {
+fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &ParamSpec, lang: Lang) {
     let key = format!("{strategy}/{}", param.key);
     let label = kata_core::tr(lang, param.label_key);
     match &param.kind {
@@ -1079,9 +1290,7 @@ fn param_row(
                 let mut selection = index;
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
                     ui.text(label).text_sm().w(116.0);
-                    ui.slider(&mut slider_val, 0.0..=max_idx)
-                        .step(1.0)
-                        .w_fill();
+                    ui.slider(&mut slider_val, 0.0..=max_idx).step(1.0).w_fill();
                     selection = (slider_val.round() as usize).min(options.len() - 1);
                     let readout = localize_choice_label(lang, &options[selection].1);
                     ui.row().w(64.0).justify_end().children(|ui| {
@@ -1114,111 +1323,155 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
     ui.dialog(DLG_TEACHER)
         .title(tr_key(lang, "menu:teachsettings"))
         .children(|ui| {
-        let draft = &mut state.modals.settings.teacher;
-        ui.column().gap(10).w_fill().children(|ui| {
-            ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
-                ui.text(tr_ui(lang, "eval_thresholds_hdr"))
-                    .text_sm()
-                    .font_semibold();
-                // Compact single-row per tier keyed by index so all 6 tiers +
-                // extra controls fit cleanly without clipping the footer.
-                let len = draft.thresholds.len();
-                for i in 0..len {
-                    ui.key(i, |ui| {
-                        ui.row().gap(6).w_fill().items_center().children(|ui| {
-                            ui.text(format!("{}{}", tr_ui(lang, "tier"), i + 1))
-                                .text_sm()
-                                .w(34.0);
-                            let mut value = draft.thresholds[i] as f32;
-                            ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
-                            draft.thresholds[i] = value as f64;
-                            ui.text(format!("{value:>4.1}")).text_sm().mono().w(34.0);
-                            let mut prompts =
-                                draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
-                            ui.number_input(&mut prompts, 0.0..=3.0)
-                                .decimals(1)
-                                .w(68);
-                            if i < draft.undo_prompts.len() {
-                                draft.undo_prompts[i] = prompts as f64;
-                            }
-                            let mut dots = draft.show_dots.get(i).copied().unwrap_or(true);
-                            ui.checkbox(&mut dots, tr_ui(lang, "dot_short"));
-                            if i < draft.show_dots.len() {
-                                draft.show_dots[i] = dots;
-                            }
-                            let mut feedback =
-                                draft.save_feedback.get(i).copied().unwrap_or(true);
-                            ui.checkbox(&mut feedback, tr_ui(lang, "feedback_short"));
-                            if i < draft.save_feedback.len() {
-                                draft.save_feedback[i] = feedback;
-                            }
+            let draft = &mut state.modals.settings.teacher;
+            ui.column().gap(10).w_fill().children(|ui| {
+                ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
+                    ui.text(tr_ui(lang, "eval_thresholds_hdr"))
+                        .text_sm()
+                        .font_semibold();
+                    // Compact single-row per tier keyed by index so all 6 tiers +
+                    // extra controls fit cleanly without clipping the footer.
+                    let len = draft.thresholds.len();
+                    for i in 0..len {
+                        ui.key(i, |ui| {
+                            ui.row().gap(6).w_fill().items_center().children(|ui| {
+                                ui.text(format!("{}{}", tr_ui(lang, "tier"), i + 1))
+                                    .text_sm()
+                                    .w(34.0);
+                                let mut value = draft.thresholds[i] as f32;
+                                ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
+                                draft.thresholds[i] = value as f64;
+                                ui.text(format!("{value:>4.1}")).text_sm().mono().w(34.0);
+                                let mut prompts =
+                                    draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
+                                ui.number_input(&mut prompts, 0.0..=3.0).decimals(1).w(68);
+                                if i < draft.undo_prompts.len() {
+                                    draft.undo_prompts[i] = prompts as f64;
+                                }
+                                let mut dots = draft.show_dots.get(i).copied().unwrap_or(true);
+                                ui.checkbox(&mut dots, tr_ui(lang, "dot_short"));
+                                if i < draft.show_dots.len() {
+                                    draft.show_dots[i] = dots;
+                                }
+                                let mut feedback =
+                                    draft.save_feedback.get(i).copied().unwrap_or(true);
+                                ui.checkbox(&mut feedback, tr_ui(lang, "feedback_short"));
+                                if i < draft.save_feedback.len() {
+                                    draft.save_feedback[i] = feedback;
+                                }
+                            });
                         });
+                    }
+                    ui.separator();
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "show_last_n")).text_sm().w(148.0);
+                        let mut last = draft.eval_show_last as i64;
+                        ui.number_input(&mut last, 1..=100).w_fill();
+                        draft.eval_show_last = last.clamp(1, 100) as usize;
                     });
-                }
-                ui.separator();
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "show_last_n")).text_sm().w(148.0);
-                    let mut last = draft.eval_show_last as i64;
-                    ui.number_input(&mut last, 1..=100).w_fill();
-                    draft.eval_show_last = last.clamp(1, 100) as usize;
+                    let mut show_ai = draft.eval_show_ai;
+                    ui.switch(&mut show_ai, tr_ui(lang, "eval_show_ai"));
+                    draft.eval_show_ai = show_ai;
+                    let displays = [
+                        (0usize, tr_key(lang, "top_move_score")),
+                        (1, tr_key(lang, "top_move_delta_score")),
+                        (2, tr_key(lang, "top_move_winrate")),
+                        (3, tr_key(lang, "top_move_delta_winrate")),
+                        (4, tr_key(lang, "top_move_visits")),
+                        (5, tr_key(lang, "top_move_nothing")),
+                    ];
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "top_move_primary")).text_sm().w(120.0);
+                        let mut primary = draft.top_moves_show;
+                        ui.select(&mut primary, &displays).w_fill();
+                        draft.top_moves_show = primary;
+                    });
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "top_move_secondary"))
+                            .text_sm()
+                            .w(120.0);
+                        let mut secondary = draft.top_moves_show_secondary;
+                        ui.select(&mut secondary, &displays).w_fill();
+                        draft.top_moves_show_secondary = secondary;
+                    });
+                    ui.row().gap(12).w_fill().items_center().children(|ui| {
+                        let mut save_analysis = draft.save_analysis;
+                        ui.checkbox(&mut save_analysis, tr_ui(lang, "save_analysis"));
+                        draft.save_analysis = save_analysis;
+                        let mut save_marks = draft.save_marks;
+                        ui.checkbox(&mut save_marks, tr_ui(lang, "save_marks"));
+                        draft.save_marks = save_marks;
+                    });
+                    // M9-19: evaluation colour theme + remaining trainer
+                    // toggles (upstream popups.kv teacher settings).
+                    ui.separator();
+                    let themes = [
+                        (0usize, tr_ui(lang, "teacher:theme-default")),
+                        (1, tr_ui(lang, "teacher:theme-colourblind")),
+                    ];
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "teacher:theme")).text_sm().w(120.0);
+                        let mut theme = draft.theme_index;
+                        ui.select(&mut theme, &themes).w_fill();
+                        draft.theme_index = theme;
+                    });
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "teacher:low_visits"))
+                            .text_sm()
+                            .w(120.0);
+                        let mut low = draft.low_visits as i64;
+                        ui.number_input(&mut low, 0..=10_000).w_fill();
+                        draft.low_visits = low.clamp(0, 10_000) as u32;
+                    });
+                    let mut extra_precision = draft.extra_precision;
+                    ui.switch(&mut extra_precision, tr_ui(lang, "teacher:extra_precision"));
+                    draft.extra_precision = extra_precision;
+                    let mut show_move_numbers = draft.show_move_numbers;
+                    ui.switch(
+                        &mut show_move_numbers,
+                        tr_ui(lang, "teacher:show_move_numbers"),
+                    );
+                    draft.show_move_numbers = show_move_numbers;
+                    let mut lock_ai = draft.lock_ai;
+                    ui.switch(&mut lock_ai, tr_ui(lang, "teacher:lock_ai"));
+                    draft.lock_ai = lock_ai;
                 });
-                let mut show_ai = draft.eval_show_ai;
-                ui.switch(&mut show_ai, tr_ui(lang, "eval_show_ai"));
-                draft.eval_show_ai = show_ai;
-                let displays = [
-                    (0usize, tr_key(lang, "top_move_score")),
-                    (1, tr_key(lang, "top_move_delta_score")),
-                    (2, tr_key(lang, "top_move_winrate")),
-                    (3, tr_key(lang, "top_move_delta_winrate")),
-                    (4, tr_key(lang, "top_move_visits")),
-                    (5, tr_key(lang, "top_move_nothing")),
-                ];
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "top_move_primary")).text_sm().w(120.0);
-                    let mut primary = draft.top_moves_show;
-                    ui.select(&mut primary, &displays).w_fill();
-                    draft.top_moves_show = primary;
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        ui.close_dialog(DLG_TEACHER);
+                    }
+                    if ui.button(tr_ui(lang, "save")).primary().clicked() {
+                        let draft = draft.clone();
+                        let trainer = &mut ctrl.config.trainer;
+                        trainer.eval_thresholds = draft.thresholds.clone();
+                        trainer.num_undo_prompts = draft.undo_prompts.clone();
+                        trainer.show_dots = draft.show_dots.clone();
+                        trainer.save_feedback = draft.save_feedback.clone();
+                        trainer.eval_on_show_last = draft.eval_show_last;
+                        trainer.eval_show_ai = draft.eval_show_ai;
+                        trainer.save_analysis = draft.save_analysis;
+                        trainer.save_marks = draft.save_marks;
+                        trainer.top_moves_show = index_top_move(draft.top_moves_show);
+                        trainer.top_moves_show_secondary =
+                            index_top_move(draft.top_moves_show_secondary);
+                        // M9-19: only the two upstream theme strings are legal
+                        // (`Config::migrate` resets anything else).
+                        trainer.theme = if draft.theme_index == 1 {
+                            "theme:red-green-colourblind".to_string()
+                        } else {
+                            "theme:normal".to_string()
+                        };
+                        trainer.low_visits = draft.low_visits;
+                        trainer.extra_precision = draft.extra_precision;
+                        trainer.show_move_numbers = draft.show_move_numbers;
+                        trainer.lock_ai = draft.lock_ai;
+                        ctrl.persist_config();
+                        ctrl.bump_board();
+                        ui.close_dialog(DLG_TEACHER);
+                    }
                 });
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "top_move_secondary")).text_sm().w(120.0);
-                    let mut secondary = draft.top_moves_show_secondary;
-                    ui.select(&mut secondary, &displays).w_fill();
-                    draft.top_moves_show_secondary = secondary;
-                });
-                ui.row().gap(12).w_fill().items_center().children(|ui| {
-                    let mut save_analysis = draft.save_analysis;
-                    ui.checkbox(&mut save_analysis, tr_ui(lang, "save_analysis"));
-                    draft.save_analysis = save_analysis;
-                    let mut save_marks = draft.save_marks;
-                    ui.checkbox(&mut save_marks, tr_ui(lang, "save_marks"));
-                    draft.save_marks = save_marks;
-                });
-            });
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button(tr_ui(lang, "cancel")).clicked() {
-                    ui.close_dialog(DLG_TEACHER);
-                }
-                if ui.button(tr_ui(lang, "save")).primary().clicked() {
-                    let draft = draft.clone();
-                    let trainer = &mut ctrl.config.trainer;
-                    trainer.eval_thresholds = draft.thresholds.clone();
-                    trainer.num_undo_prompts = draft.undo_prompts.clone();
-                    trainer.show_dots = draft.show_dots.clone();
-                    trainer.save_feedback = draft.save_feedback.clone();
-                    trainer.eval_on_show_last = draft.eval_show_last;
-                    trainer.eval_show_ai = draft.eval_show_ai;
-                    trainer.save_analysis = draft.save_analysis;
-                    trainer.save_marks = draft.save_marks;
-                    trainer.top_moves_show = index_top_move(draft.top_moves_show);
-                    trainer.top_moves_show_secondary =
-                        index_top_move(draft.top_moves_show_secondary);
-                    ctrl.persist_config();
-                    ctrl.bump_board();
-                    ui.close_dialog(DLG_TEACHER);
-                }
             });
         });
-    });
 }
 
 #[cfg(test)]

@@ -9,7 +9,28 @@ use cpui::{Key, Shortcut, Ui};
 use crate::actions::{ExtraAnalysisKind, OverlayKind, UserAction};
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::views::modals::ModalId;
+use crate::views::modals::settings::EngineDraft;
+use crate::views::modals::{DLG_AI, DLG_CONTRIBUTE, DLG_ENGINE, DLG_TEACHER, DLG_TIMER, ModalId};
+
+/// M9-33: the five settings-class dialogs with their F-key (F5-F9).
+const FKEY_DIALOGS: [(Key, ModalId); 5] = [
+    (Key::F5, ModalId::Timer),
+    (Key::F6, ModalId::Teacher),
+    (Key::F7, ModalId::Ai),
+    (Key::F8, ModalId::Engine),
+    (Key::F9, ModalId::Contribute),
+];
+
+fn fkey_dialog_id(id: ModalId) -> &'static str {
+    match id {
+        ModalId::Timer => DLG_TIMER,
+        ModalId::Teacher => DLG_TEACHER,
+        ModalId::Ai => DLG_AI,
+        ModalId::Engine => DLG_ENGINE,
+        ModalId::Contribute => DLG_CONTRIBUTE,
+        _ => DLG_TIMER,
+    }
+}
 
 /// Handle all global shortcuts. `modal_was_open` must be captured BEFORE the
 /// modals are declared this frame (so Escape closes the modal, not the board).
@@ -19,14 +40,62 @@ pub fn handle(
     state: &mut AppUiState,
     modal_was_open: bool,
 ) {
+    // M9-33 pre-gate (upstream `__main__.py:747-768`): while one of the five
+    // settings dialogs is open, another F5-F9 closes it and opens its target;
+    // the same key just closes it (upstream only dismisses — RS additionally
+    // requests the target). Must run BEFORE the modal guard so the closing
+    // `close_dialog` also skips this frame's declaration of that dialog.
+    let pressed_fkey = FKEY_DIALOGS
+        .iter()
+        .find(|(key, _)| ui.key_pressed(*key))
+        .map(|(_, id)| *id);
+    if let Some(target) = pressed_fkey
+        && let Some(current) = FKEY_DIALOGS
+            .iter()
+            .find(|(_, id)| ui.is_dialog_open(fkey_dialog_id(*id)))
+            .map(|(_, id)| *id)
+    {
+        ui.close_dialog(fkey_dialog_id(current));
+        if current == ModalId::Engine {
+            // Leaving the engine dialog without Save/Cancel (F-key switch)
+            // must drop the abandoned edits too: the dialog's own cancel
+            // reset path never runs, so re-opening would show stale values.
+            state.modals.settings.engine = EngineDraft::default();
+        }
+        if current != target {
+            state.modals.request(target);
+        }
+        return;
+    }
+
     if modal_was_open {
         return;
     }
     let shift = ui.input().shift;
     let command = ui.input().command;
 
+    // --- M9-47 Zen mode -------------------------------------------------------
+    // Upstream KEY_ZEN = ["`", "~", "f12"] (theme.py:230): cycle 0 -> 1 -> 2.
+    // cpui's shortcut matching is mods-exact: the shifted backtick arrives as
+    // `{shift, '`'}` (the char is the unmodified key), so both the bare and
+    // the explicit Shift variants must be probed — plus a literal '~' key for
+    // layouts that have one.
+    if ui.key_pressed(Key::F12)
+        || ui.shortcut_pressed(Shortcut::new('`'))
+        || ui.shortcut_pressed(Shortcut::new('`').shift())
+        || ui.shortcut_pressed(Shortcut::new('~'))
+        || ui.shortcut_pressed(Shortcut::new('~').shift())
+    {
+        state.zen_mode = (state.zen_mode + 1) % 3;
+        ctrl.bump_board();
+    }
+
     // --- Navigation & branches --------------------------------------------
     // Left/Right/Z/X: ±1, Shift ±10, Ctrl start/end (upstream KEY_NAV_*).
+    // Named keys (Left/Right) surface through `key_pressed` regardless of the
+    // held Shift, but character shortcuts are mods-exact, so Shift+Z / X / B
+    // / N need their explicit `.shift()` variants (the `ui.input().shift`
+    // flag alone never makes `Shortcut::new('z')` match a Shift+Z press).
     if ui.key_pressed(Key::Left) {
         if command {
             ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
@@ -34,7 +103,9 @@ pub fn handle(
             ctrl.dispatch(UserAction::Undo(1 + usize::from(shift) * 9));
         }
     } else if ui.shortcut_pressed(Shortcut::new('z')) {
-        ctrl.dispatch(UserAction::Undo(1 + usize::from(shift) * 9));
+        ctrl.dispatch(UserAction::Undo(1));
+    } else if ui.shortcut_pressed(Shortcut::new('z').shift()) {
+        ctrl.dispatch(UserAction::Undo(10));
     }
     if ui.key_pressed(Key::Right) {
         if command {
@@ -47,7 +118,9 @@ pub fn handle(
             ctrl.dispatch(UserAction::Redo(1 + usize::from(shift) * 9));
         }
     } else if ui.shortcut_pressed(Shortcut::new('x')) {
-        ctrl.dispatch(UserAction::Redo(1 + usize::from(shift) * 9));
+        ctrl.dispatch(UserAction::Redo(1));
+    } else if ui.shortcut_pressed(Shortcut::new('x').shift()) {
+        ctrl.dispatch(UserAction::Redo(10));
     }
     if ui.key_pressed(Key::Home) {
         ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
@@ -68,19 +141,17 @@ pub fn handle(
     }
     // B: undo to branch; Shift+B: undo to main branch.
     if ui.shortcut_pressed(Shortcut::new('b')) {
-        if shift {
-            ctrl.dispatch(UserAction::UndoToMainBranch);
-        } else {
-            ctrl.dispatch(UserAction::UndoToBranch);
-        }
+        ctrl.dispatch(UserAction::UndoToBranch);
+    }
+    if ui.shortcut_pressed(Shortcut::new('b').shift()) {
+        ctrl.dispatch(UserAction::UndoToMainBranch);
     }
     // N / Shift+N: next / previous mistake.
     if ui.shortcut_pressed(Shortcut::new('n')) {
-        if shift {
-            ctrl.dispatch(UserAction::PrevMistake);
-        } else {
-            ctrl.dispatch(UserAction::NextMistake);
-        }
+        ctrl.dispatch(UserAction::NextMistake);
+    }
+    if ui.shortcut_pressed(Shortcut::new('n').shift()) {
+        ctrl.dispatch(UserAction::PrevMistake);
     }
     // PageUp: make the current node mainline.
     if ui.key_pressed(Key::PageUp) {
@@ -107,7 +178,20 @@ pub fn handle(
         ctrl.dispatch(UserAction::RequestAiMove);
     }
     if ui.shortcut_pressed(Shortcut::new('p')) {
-        ctrl.dispatch(UserAction::Pass);
+        // M9-20: while contributing the GUI is locked and Pass can never
+        // fire, so bare P pauses/resumes the contribute engine instead
+        // (upstream KEY_PAUSE_CONTRIBUTE shares the pause keys).
+        if ctrl.contribute_status().is_some() {
+            ctrl.dispatch(UserAction::ToggleContributePause);
+        } else {
+            ctrl.dispatch(UserAction::Pass);
+        }
+    }
+    // M9-48: pause the play clocks. Upstream binds Pause/Break/F15
+    // (theme.py:228); cpui 0.4.3's `Key` enum has no Pause variant, so only
+    // Ctrl+P is bound here.
+    if ui.shortcut_pressed(Shortcut::command('p')) {
+        ctrl.dispatch(UserAction::ToggleTimerPause);
     }
     if ui.shortcut_pressed(Shortcut::new('a')) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
@@ -219,6 +303,10 @@ pub fn handle(
     }
     if ui.key_pressed(Key::F8) {
         state.modals.request(ModalId::Engine);
+    }
+    // M5-54: contribute dialog on F9 (upstream KEY_CONTRIBUTE_POPUP).
+    if ui.key_pressed(Key::F9) {
+        state.modals.request(ModalId::Contribute);
     }
     if ui.key_pressed(Key::F10) {
         state.modals.request(ModalId::Tsumego);

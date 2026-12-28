@@ -1,8 +1,8 @@
 //! Upstream-Source: katrain/core/game.py (Game state machine)
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
-use std::collections::HashSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::analysis::format_score;
@@ -12,12 +12,11 @@ use crate::error::CoreError;
 use crate::i18n::{Lang, tr};
 use crate::sgf::SgfSaveOptions;
 use crate::tree::{GameTree, NodeId};
-use crate::types::{BoardSize, Color, Move, PlayerInfo, RegionOfInterest, Ruleset};
+use crate::types::{BoardSize, Color, Coord, Move, PlayerInfo, RegionOfInterest, Ruleset};
 
 mod comment;
 
 pub(crate) use comment::node_comment;
-
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GameCommentOptions {
@@ -279,7 +278,7 @@ impl Game {
         let mut cn = self.current;
         for _ in 0..n_times {
             if self.tree.node(cn).children.is_empty() {
-                continue;
+                break; // at a leaf: nothing left to redo (upstream `redo` stops)
             }
             let mut child = self.tree.ordered_children(cn)[0];
             if let Some(&(target, _)) = self
@@ -337,6 +336,73 @@ impl Game {
             }
         }
         self.set_current_node_inner(last_branching);
+    }
+
+    /// Prune every branch except the one ending at `node_id`, then move
+    /// there (port of `MoveTree.prune_branch`, movetree.py:88-96).
+    /// Blocked while inserting moves.
+    pub fn prune_branch(&mut self, node_id: NodeId) -> bool {
+        if self.insert_mode {
+            return false;
+        }
+        if !self.tree.prune_branch(node_id) {
+            return false;
+        }
+        self.current = node_id;
+        let _ = self.board.rebuild_from_path(&self.tree, node_id);
+        self.invalidate_board_cache();
+        true
+    }
+
+    /// Delete the branch at `id` and its whole subtree (port of
+    /// `MoveTree.delete_selected_node`, movetree.py:73-86). Returns the
+    /// parent the caller should treat as the new anchor; the current node
+    /// moves there when it was inside the deleted subtree — shortcut targets
+    /// included, since deleting them removes the entire collapsed `via`
+    /// path (see [`GameTree::delete_branch_plan`]).
+    pub fn delete_branch(&mut self, id: NodeId) -> Option<NodeId> {
+        let (subtree, _, parent) = self.tree.delete_branch_plan(id)?;
+        let current_was_deleted = subtree.contains(&self.current);
+        self.tree.delete_branch(id)?;
+        if current_was_deleted {
+            self.current = parent;
+            let _ = self.board.rebuild_from_path(&self.tree, parent);
+        }
+        self.invalidate_board_cache();
+        Some(parent)
+    }
+
+    /// Play a list of moves from the ROOT, reusing existing children when the
+    /// move matches (`game.py:225-230`). Called at high frequency by
+    /// contribute games, so the board is rebuilt once at the end instead of
+    /// being updated move by move.
+    ///
+    /// The whole line is validated on a scratch board first (upstream
+    /// replays through `_calculate_groups`, which raises on illegal moves):
+    /// on the first illegal move an error is returned and neither the tree
+    /// nor the game state is touched. Blocked while inserting moves.
+    pub fn sync_branch(&mut self, moves: &[Move]) -> Result<NodeId, CoreError> {
+        if self.insert_mode {
+            return Err(CoreError::IllegalMove(tr(
+                Lang::default(),
+                "finish inserting before navigating",
+            )));
+        }
+        // validate first, mutate after: replay the full line (root setup
+        // stones included) so a failure never leaves a half-synced tree
+        let mut probe = BoardState::new(self.tree.board_size);
+        probe.rebuild_from_path(&self.tree, self.tree.root)?;
+        for &mv in moves {
+            probe.play_move(mv, &self.tree.ruleset, true)?;
+        }
+        let mut node = self.tree.root;
+        for &mv in moves {
+            node = self.tree.play_child(node, mv);
+        }
+        self.current = node;
+        self.board = probe;
+        self.invalidate_board_cache();
+        Ok(node)
     }
 
     /// Navigate to the previous/next mistake (>= `threshold` points lost),
@@ -446,33 +512,108 @@ impl Game {
                 let mut num_copied = 0usize;
                 loop {
                     let node = self.tree.node(copy_from);
-                    // keep AB/AW setup stones separate from played moves
-                    // (upstream copies move_with_placements but stores AB/AW
-                    // back as properties, not as moves)
+                    // upstream deepcopies ALL properties (game.py:528-531),
+                    // so AB/AW setup survives the copy as both properties and
+                    // placements (already parsed in the same expanded form)
                     let moves: Vec<Move> = node.moves.clone();
-                    let mut properties = node.properties.clone();
-                    properties.remove("AB");
-                    properties.remove("AW");
+                    let properties = node.properties.clone();
+                    let placements: Vec<Move> = node.placements.clone();
+                    let clear_placements: Vec<Coord> = node.clear_placements.clone();
+                    let has_setup = !placements.is_empty() || !clear_placements.is_empty();
                     let mut stop = false;
-                    for m in moves {
-                        if already_inserted.contains(&m) {
-                            continue;
-                        }
-                        // this inserts (illegal move = stop, like upstream)
-                        if self.board.play_move(m, &self.tree.ruleset, true).is_err() {
+                    // setup stones apply to the incremental board before the
+                    // node's moves (upstream validates move_with_placements);
+                    // an illegal placement stops the copy like an illegal
+                    // move. AE clears are replayed on the live board so later
+                    // moves validate against the edited position.
+                    for pm in &placements {
+                        if self.board.play_move(*pm, &self.tree.ruleset, true).is_err() {
                             stop = true;
                             break;
                         }
-                        let id = NodeId(self.tree.nodes.len());
-                        let depth = self.tree.node(copy_to).depth + 1;
-                        let mut child = crate::tree::GameNode::new(id, Some(copy_to), depth);
-                        child.properties = properties.clone();
-                        child.moves.push(m);
-                        child.set_property(m.player.as_str(), m.to_sgf(self.tree.board_size));
-                        self.tree.nodes.push(child);
-                        self.tree.node_mut(copy_to).children.push(id);
-                        copy_to = id;
-                        num_copied += 1;
+                    }
+                    if !stop
+                        && !clear_placements.is_empty()
+                        && self
+                            .board
+                            .clear_coords(&clear_placements, &self.tree.ruleset)
+                            .is_err()
+                    {
+                        stop = true;
+                    }
+                    if !stop {
+                        // moves already inserted earlier in this session are
+                        // on the board; the node's setup semantics still
+                        // apply around them
+                        let to_copy: Vec<Move> = moves
+                            .iter()
+                            .copied()
+                            .filter(|m| !already_inserted.contains(m))
+                            .collect();
+                        if to_copy.is_empty() {
+                            // pure setup node (or every move was already
+                            // inserted): the placement/clear semantics must
+                            // still be written into the tree
+                            if has_setup {
+                                let id = NodeId(self.tree.nodes.len());
+                                let depth = self.tree.node(copy_to).depth + 1;
+                                let mut child =
+                                    crate::tree::GameNode::new(id, Some(copy_to), depth);
+                                // stale move properties of skipped moves do
+                                // not belong on a setup-only node
+                                let mut props = properties.clone();
+                                for key in ["B", "W"] {
+                                    props.remove(key);
+                                }
+                                child.properties = props;
+                                child.placements = placements.clone();
+                                child.clear_placements = clear_placements.clone();
+                                self.tree.nodes.push(child);
+                                self.tree.node_mut(copy_to).children.push(id);
+                                copy_to = id;
+                                num_copied += 1;
+                            }
+                        } else {
+                            // multi-move nodes: only the first copied child
+                            // carries the setup; the others are stripped of
+                            // AB/AW/AE and the source's stale move properties
+                            let mut first = true;
+                            for m in to_copy {
+                                // this inserts (illegal move = stop, like
+                                // upstream)
+                                if self.board.play_move(m, &self.tree.ruleset, true).is_err() {
+                                    stop = true;
+                                    break;
+                                }
+                                let id = NodeId(self.tree.nodes.len());
+                                let depth = self.tree.node(copy_to).depth + 1;
+                                let mut child =
+                                    crate::tree::GameNode::new(id, Some(copy_to), depth);
+                                child.properties = if first {
+                                    properties.clone()
+                                } else {
+                                    let mut stripped = properties.clone();
+                                    for key in ["AB", "AW", "AE", "B", "W"] {
+                                        stripped.remove(key);
+                                    }
+                                    stripped
+                                };
+                                if first {
+                                    child.placements = placements.clone();
+                                    child.clear_placements = clear_placements.clone();
+                                }
+                                child.moves.push(m);
+                                child.set_property(
+                                    m.player.as_str(),
+                                    m.to_sgf(self.tree.board_size),
+                                );
+                                self.tree.nodes.push(child);
+                                self.tree.node_mut(copy_to).children.push(id);
+                                copy_to = id;
+                                num_copied += 1;
+                                first = false;
+                            }
+                        }
                     }
                     if stop {
                         break;
@@ -667,6 +808,52 @@ impl Game {
         node_comment(&self.tree, node_id, opts, lang)
     }
 
+    /// Suggested save filename (port of `update_root_properties` +
+    /// `generate_filename`, game.py:383-408): PB/PW derived from the player
+    /// info, stripped of filesystem-hostile characters (plus the hangul
+    /// filler / zero-width space of the internal marker and any control
+    /// characters), capped at 64 UTF-8 bytes per player name with empty
+    /// names falling back to "Black"/"White", then
+    /// `KaTrain_{B} vs {W} {game_id}.sgf` (the game id is control-scrubbed
+    /// through the same path).
+    ///
+    /// Differences vs upstream, deliberate: the generated type names are not
+    /// passed through i18n (raw keys like `player:ai` are used) and do not
+    /// carry `SGF_INTERNAL_COMMENTS_MARKER`, and the root properties are not
+    /// mutated (this port refreshes them in `write_sgf` instead).
+    pub fn generate_filename(&self) -> String {
+        let clean = |info: &crate::types::PlayerInfo, fallback: &str| -> String {
+            let cleaned: String = player_display_name(info)
+                .chars()
+                .filter(|c| {
+                    !matches!(
+                        c,
+                        '\u{200b}'
+                            | '\u{3164}'
+                            | '\''
+                            | '<'
+                            | '>'
+                            | ':'
+                            | '"'
+                            | '/'
+                            | '\\'
+                            | '|'
+                            | '?'
+                            | '*'
+                    ) && !c.is_control()
+                })
+                .collect();
+            if cleaned.is_empty() {
+                return fallback.to_string();
+            }
+            truncate_utf8(&cleaned, 64)
+        };
+        let black = clean(self.player_info(crate::types::Color::Black), "Black");
+        let white = clean(self.player_info(crate::types::Color::White), "White");
+        let game_id: String = self.game_id.chars().filter(|c| !c.is_control()).collect();
+        format!("KaTrain_{black} vs {white} {game_id}.sgf")
+    }
+
     pub fn write_sgf(
         &mut self,
         path: &std::path::Path,
@@ -676,34 +863,29 @@ impl Game {
         // external games so their original player names survive)
         if !self.external_game {
             let root = self.tree.root;
-            let (b_name, w_name, b_rank, w_rank) = {
-                let b = self.player_info(crate::types::Color::Black);
-                let w = self.player_info(crate::types::Color::White);
-                (
-                    b.name.clone(),
-                    w.name.clone(),
-                    b.sgf_rank.clone(),
-                    w.sgf_rank.clone(),
-                )
-            };
-            if !b_name.is_empty() {
-                self.tree.node_mut(root).set_property("PB", b_name);
+            for color in crate::types::Color::ALL {
+                let info = self.player_info(color).clone();
+                // AI players get the generated marker name too
+                // (`player_name`, game.py:383-388)
+                self.tree
+                    .node_mut(root)
+                    .set_property(format!("P{}", color.as_str()), player_display_name(&info));
+                if let Some(rank) = info.sgf_rank {
+                    self.tree
+                        .node_mut(root)
+                        .set_property(format!("{}R", color.as_str()), rank);
+                }
             }
-            if !w_name.is_empty() {
-                self.tree.node_mut(root).set_property("PW", w_name);
-            }
-            if let Some(rank) = b_rank {
-                self.tree.node_mut(root).set_property("BR", rank);
-            }
-            if let Some(rank) = w_rank {
-                self.tree.node_mut(root).set_property("WR", rank);
-            }
-            if let Some(end) = self
+            // upstream only writes RE when the result actually looks like a
+            // score ("+" in the string, game.py:397)
+            let end = self
                 .tree
                 .node(self.current)
                 .end_state
                 .clone()
-                .or_else(|| self.end_result_with_lang(crate::i18n::Lang::default()))
+                .or_else(|| self.end_result_with_lang(crate::i18n::Lang::default()));
+            if let Some(end) = end
+                && end.contains('+')
             {
                 self.tree.node_mut(root).set_property("RE", end);
             }
@@ -717,6 +899,22 @@ impl Game {
         std::fs::write(path, sgf)?;
         self.sgf_filename = Some(path.to_path_buf());
         Ok(())
+    }
+}
+
+/// PB/PW value for saves and filenames (port of upstream `player_name`,
+/// game.py:383-388). Differences, deliberate: the type/subtype keys are not
+/// translated (upstream runs them through i18n) and the generated name does
+/// not carry `SGF_INTERNAL_COMMENTS_MARKER`.
+fn player_display_name(info: &crate::types::PlayerInfo) -> String {
+    if !info.name.is_empty() && info.is_human() {
+        info.name.clone()
+    } else {
+        let player_type = match info.player_type {
+            crate::types::PlayerType::Human => "player:human",
+            crate::types::PlayerType::Ai => "player:ai",
+        };
+        format!("{player_type} ({})", info.subtype)
     }
 }
 
@@ -734,6 +932,18 @@ fn round_half_even(v: f64) -> f64 {
     } else {
         v.round()
     }
+}
+
+/// Cap a string at `max_bytes` bytes without splitting a UTF-8 character.
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
 }
 #[cfg(test)]
 mod tests;

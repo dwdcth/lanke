@@ -563,7 +563,10 @@ mod tests {
         assert!(no_ko.placements.len() > 10);
         assert_eq!(no_ko.placements.len(), with_ko.placements.len());
         let black = |r: &super::TsumegoFrameResult| {
-            r.placements.iter().filter(|m| m.player == Color::Black).count()
+            r.placements
+                .iter()
+                .filter(|m| m.player == Color::Black)
+                .count()
         };
         assert_ne!(black(&no_ko), black(&with_ko));
     }

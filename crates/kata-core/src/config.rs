@@ -192,6 +192,80 @@ impl GeneralConfig {
     }
 }
 
+/// Contribute section. `Debug` is hand-written so the account password never
+/// reaches logs or panic messages (printed as `"***"`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ContributeConfig {
+    #[serde(default)]
+    pub katago: String,
+    #[serde(default = "default_contribute_config")]
+    pub config: String,
+    #[serde(default)]
+    pub ownership: bool,
+    #[serde(default = "default_contribute_maxgames")]
+    pub maxgames: u32,
+    #[serde(default = "default_contribute_movespeed")]
+    pub movespeed: f64,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_contribute_savepath")]
+    pub savepath: String,
+    #[serde(default)]
+    pub savesgf: bool,
+    /// Forward-compatible preservation of unknown upstream `contribute` keys.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for ContributeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContributeConfig")
+            .field("katago", &self.katago)
+            .field("config", &self.config)
+            .field("ownership", &self.ownership)
+            .field("maxgames", &self.maxgames)
+            .field("movespeed", &self.movespeed)
+            .field("username", &self.username)
+            .field("password", &"***")
+            .field("savepath", &self.savepath)
+            .field("savesgf", &self.savesgf)
+            .field("extra", &self.extra)
+            .finish()
+    }
+}
+
+fn default_contribute_config() -> String {
+    "katrain/KataGo/contribute_config.cfg".into()
+}
+const fn default_contribute_maxgames() -> u32 {
+    6
+}
+const fn default_contribute_movespeed() -> f64 {
+    2.0
+}
+fn default_contribute_savepath() -> String {
+    "./dist_sgf/".into()
+}
+
+impl Default for ContributeConfig {
+    fn default() -> Self {
+        Self {
+            katago: String::new(),
+            config: default_contribute_config(),
+            ownership: false,
+            maxgames: default_contribute_maxgames(),
+            movespeed: default_contribute_movespeed(),
+            username: String::new(),
+            password: String::new(),
+            savepath: default_contribute_savepath(),
+            savesgf: false,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimerConfig {
     #[serde(default = "default_byo_length")]
@@ -252,10 +326,10 @@ fn default_size_str() -> String {
     "19".into()
 }
 const fn default_komi() -> f64 {
-    6.5
+    7.5
 }
 fn default_rules() -> String {
-    "japanese".into()
+    "chinese".into()
 }
 const fn default_setup_move() -> usize {
     100
@@ -413,6 +487,11 @@ pub struct UiStateConfig {
     pub play_overlays: ModeOverlays,
     #[serde(default = "default_analyze_overlays")]
     pub analyze_overlays: ModeOverlays,
+    /// Board visual theme ("theme:dark", "theme:slate", ...). Lives here, not
+    /// in `trainer.theme` (which upstream reserves for the UI colourblind
+    /// theme); migrated out of `trainer.theme` by [`Config::migrate`].
+    #[serde(default)]
+    pub board_theme: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -452,6 +531,7 @@ impl Default for UiStateConfig {
             ai_strategy: default_ai_strategy(),
             play_overlays: default_play_overlays(),
             analyze_overlays: default_analyze_overlays(),
+            board_theme: String::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -461,6 +541,8 @@ impl Default for UiStateConfig {
 pub struct Config {
     #[serde(default)]
     pub engine: EngineConfig,
+    #[serde(default)]
+    pub contribute: ContributeConfig,
     #[serde(default)]
     pub general: GeneralConfig,
     #[serde(default)]
@@ -473,7 +555,7 @@ pub struct Config {
     pub ai: AiConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
-    /// Preserve unknown top-level sections from upstream KaTrain config.json (e.g. `contribute`).
+    /// Preserve unknown top-level sections from upstream KaTrain config.json.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -482,8 +564,22 @@ impl Config {
     /// Migrate legacy upstream KaTrain config fields:
     /// - `ui_state.play.analysis_controls` / `ui_state.analyze.analysis_controls`
     ///   (kept in `extra` by serde) populate `play_overlays`/`analyze_overlays`;
+    /// - board visual themes squatting in `trainer.theme` (only the two UI
+    ///   themes `theme:normal` / `theme:red-green-colourblind` are legal
+    ///   there upstream) move to `ui_state.board_theme`;
     /// - default settings are filled in for all AI strategies.
     pub fn migrate(&mut self) {
+        const UPSTREAM_UI_THEMES: &[&str] = &["theme:normal", "theme:red-green-colourblind"];
+        // only move a squatting board theme when the target is still empty and
+        // the source actually carries one — never clobber an existing
+        // board_theme (e.g. with an empty trainer.theme)
+        if self.ui_state.board_theme.is_empty()
+            && !self.trainer.theme.is_empty()
+            && !UPSTREAM_UI_THEMES.contains(&self.trainer.theme.as_str())
+        {
+            self.ui_state.board_theme = self.trainer.theme.clone();
+            self.trainer.theme = "theme:normal".to_string();
+        }
         migrate_mode_overlays(
             &mut self.ui_state.extra,
             "play",
@@ -585,7 +681,10 @@ fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
                 "tenuki_penalty": 0.5
             }),
         ),
-        ("ai:settle", serde_json::json!({"pick_override": 0.95, "stddev": 1.5, "pick_n": 5, "pick_frac": 0.3, "attach_penalty": 1.0, "tenuki_penalty": 0.5, "settled_weight": 1.0, "opponent_fac": 0.5, "max_points_lost": 1.75, "min_visits": 3})),
+        (
+            "ai:settle",
+            serde_json::json!({"pick_override": 0.95, "stddev": 1.5, "pick_n": 5, "pick_frac": 0.3, "attach_penalty": 1.0, "tenuki_penalty": 0.5, "settled_weight": 1.0, "opponent_fac": 0.5, "max_points_lost": 1.75, "min_visits": 3}),
+        ),
         (
             "ai:p:weighted",
             serde_json::json!({"weaken_fac": 1.25, "pick_override": 1.0, "lower_bound": 0.001}),
@@ -619,6 +718,51 @@ fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// Truncate long arrays in a JSON dump for logging (port of
+/// `json_truncate_arrays`, utils.py:79-89): object lists are recursed into
+/// element-wise, any other list longer than `max_len` collapses to a
+/// one-element `"{len} x {type}"` summary. Upstream adds no ellipsis marker,
+/// so neither does this port.
+pub fn json_truncate_arrays(val: &serde_json::Value, max_len: usize) -> serde_json::Value {
+    match val {
+        serde_json::Value::Array(items) => {
+            if items.first().is_some_and(serde_json::Value::is_object) {
+                serde_json::Value::Array(
+                    items
+                        .iter()
+                        .map(|item| json_truncate_arrays(item, max_len))
+                        .collect(),
+                )
+            } else if items.len() > max_len {
+                let summary = format!("{} x {}", items.len(), python_type_name(&items[0]));
+                serde_json::Value::Array(vec![serde_json::Value::String(summary)])
+            } else {
+                val.clone()
+            }
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), json_truncate_arrays(v, max_len)))
+                .collect(),
+        ),
+        _ => val.clone(),
+    }
+}
+
+/// Python `type(x).__name__` for the JSON value kinds, as used by the
+/// truncation summary above.
+fn python_type_name(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Null => "NoneType",
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(n) if n.is_i64() || n.is_u64() => "int",
+        serde_json::Value::Number(_) => "float",
+        serde_json::Value::String(_) => "str",
+        serde_json::Value::Array(_) => "list",
+        serde_json::Value::Object(_) => "dict",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +790,7 @@ mod tests {
             "_enable_ownership": true
         },
         "contribute": {"katago": "", "maxgames": 6, "username": "someone"},
+        "version-marker-never": {"x": 1},
         "general": {"sgf_load": "~/Downloads", "sgf_save": "./sgfout", "lang": "en"},
         "timer": {"byo_length": 30, "byo_periods": 5},
         "game": {"size": "19", "komi": 6.5, "handicap": 0, "rules": "japanese"},
@@ -669,8 +814,16 @@ mod tests {
     fn migrate_upstream_config() {
         let mut config: Config = serde_json::from_str(UPSTREAM_CONFIG).unwrap();
         // unknown top-level sections survive
-        assert!(config.extra.contains_key("contribute"));
+        assert!(config.extra.contains_key("version-marker-never"));
         assert_eq!(config.engine.max_visits, 500);
+        // typed contribute section parses with upstream defaults filled in
+        assert_eq!(config.contribute.maxgames, 6);
+        assert_eq!(config.contribute.username, "someone");
+        assert_eq!(config.contribute.movespeed, 2.0);
+        assert_eq!(
+            config.contribute.config,
+            "katrain/KataGo/contribute_config.cfg"
+        );
         assert_eq!(config.general.parsed_lang(), Lang::En);
         assert_eq!(config.game.board_size(), BoardSize::square(19));
         // before migrate: upstream ui_state overlays live in extra
@@ -742,6 +895,128 @@ mod tests {
         reloaded.migrate();
         assert_eq!(reloaded.ai.strategies.len(), config.ai.strategies.len());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migrate_board_theme_out_of_trainer_theme() {
+        // a Rust-saved board theme squatting in trainer.theme moves out
+        let mut config: Config = serde_json::from_str(
+            r#"{"trainer": {"theme": "theme:dark"}, "game": {"rules": "chinese"}}"#,
+        )
+        .unwrap();
+        config.migrate();
+        assert_eq!(config.ui_state.board_theme, "theme:dark");
+        assert_eq!(config.trainer.theme, "theme:normal");
+        // idempotent: a second migrate changes nothing
+        let snapshot = serde_json::to_string(&config).unwrap();
+        config.migrate();
+        assert_eq!(snapshot, serde_json::to_string(&config).unwrap());
+        // upstream-legal UI themes stay in trainer.theme
+        let mut config: Config =
+            serde_json::from_str(r#"{"trainer": {"theme": "theme:red-green-colourblind"}}"#)
+                .unwrap();
+        config.migrate();
+        assert_eq!(config.trainer.theme, "theme:red-green-colourblind");
+        assert_eq!(config.ui_state.board_theme, "");
+        // empty/garbage values migrate to board_theme and reset the trainer
+        let mut config: Config =
+            serde_json::from_str(r#"{"trainer": {"theme": "nonsense"}}"#).unwrap();
+        config.migrate();
+        assert_eq!(config.ui_state.board_theme, "nonsense");
+        assert_eq!(config.trainer.theme, "theme:normal");
+        // an existing board_theme is never clobbered, and an empty
+        // trainer.theme migrates nothing at all
+        let mut config: Config = serde_json::from_str(
+            r#"{"trainer": {"theme": "nonsense"}, "ui_state": {"board_theme": "theme:wood"}}"#,
+        )
+        .unwrap();
+        config.migrate();
+        assert_eq!(config.ui_state.board_theme, "theme:wood");
+        assert_eq!(config.trainer.theme, "nonsense");
+        let mut config: Config = serde_json::from_str(
+            r#"{"trainer": {"theme": ""}, "ui_state": {"board_theme": "theme:wood"}}"#,
+        )
+        .unwrap();
+        config.migrate();
+        assert_eq!(config.ui_state.board_theme, "theme:wood");
+        assert_eq!(config.trainer.theme, "");
+    }
+
+    #[test]
+    fn default_config_is_chinese_rules_with_75_komi() {
+        // product default: chinese rules first in the dropdown, 7.5 komi
+        let config = Config::default();
+        assert_eq!(config.game.rules, "chinese");
+        assert_eq!(config.game.komi, 7.5);
+        assert!(matches!(config.game.ruleset(), Ruleset::Chinese));
+        // serde defaults agree (fields absent in a saved config.json)
+        let parsed: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.game.rules, "chinese");
+        assert_eq!(parsed.game.komi, 7.5);
+    }
+
+    #[test]
+    fn contribute_debug_output_masks_password() {
+        let mut config = Config::default();
+        config.contribute.username = "someone".into();
+        config.contribute.password = "hunter2".into();
+        let debug = format!("{:?}", config.contribute);
+        assert!(debug.contains("password"), "field listed: {debug}");
+        assert!(debug.contains("***"), "masked: {debug}");
+        assert!(!debug.contains("hunter2"), "leaked: {debug}");
+        // the whole Config debug output stays clean too
+        let whole = format!("{:?}", config);
+        assert!(!whole.contains("hunter2"), "leaked via Config: {whole}");
+        // round-trip still carries the real value
+        let json = serde_json::to_string(&config.contribute).unwrap();
+        assert!(json.contains("hunter2"));
+    }
+
+    #[test]
+    fn json_truncate_arrays_matches_upstream_shape() {
+        let val = serde_json::json!({
+            "scalar": 1.5,
+            "text": "unchanged",
+            "flag": true,
+            "nothing": null,
+            "short": [1, 2, 3],
+            "long_ints": (0..25).collect::<Vec<i32>>(),
+            "long_strs": vec!["a"; 30],
+            "objects": (0..30)
+                .map(|i| serde_json::json!({"nest": (0..40).map(|_| i).collect::<Vec<i32>>()}))
+                .collect::<Vec<_>>(),
+        });
+        let out = json_truncate_arrays(&val, 20);
+        assert_eq!(out["scalar"], serde_json::json!(1.5));
+        assert_eq!(out["text"], serde_json::json!("unchanged"));
+        assert_eq!(out["flag"], serde_json::json!(true));
+        assert_eq!(out["nothing"], serde_json::json!(null));
+        assert_eq!(out["short"], serde_json::json!([1, 2, 3]));
+        // non-object lists collapse to a "N x type" summary
+        assert_eq!(out["long_ints"], serde_json::json!(["25 x int"]));
+        assert_eq!(out["long_strs"], serde_json::json!(["30 x str"]));
+        // object lists are recursed element-wise and NOT collapsed, but their
+        // inner arrays are truncated
+        let objects = out["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 30);
+        assert_eq!(objects[0]["nest"], serde_json::json!(["40 x int"]));
+        // exact boundary: len == max_len is kept
+        let boundary: serde_json::Value = serde_json::json!([
+            1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+            1.0, 1.0, 1.0
+        ]);
+        assert_eq!(json_truncate_arrays(&boundary, 20), boundary);
+        // empty lists pass through untouched
+        assert_eq!(
+            json_truncate_arrays(&serde_json::json!([]), 0),
+            serde_json::json!([])
+        );
+        // max_len 0 truncates any non-empty non-object list
+        let one = serde_json::json!({"a": [7]});
+        assert_eq!(
+            json_truncate_arrays(&one, 0),
+            serde_json::json!({"a": ["1 x int"]})
+        );
     }
 
     #[test]

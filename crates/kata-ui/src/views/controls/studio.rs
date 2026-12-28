@@ -2,9 +2,14 @@
 //! horizontal move tree strip, the dual-curve graph, the stats strip and the
 //! Info | Candidates | Notes tab card. Compact enough that everything shows
 //! at 1360x860 without scrolling away.
+//!
+//! M9-46/M10-21: the graph / stats / info sections are collapsible panels
+//! (upstream `CollapsablePanel`, panels.py:210-347) whose open/closed state
+//! and per-panel options persist to `ui_state.extra["panels"]` in the
+//! upstream `["open", {option: bool}]` shape (controlspanel.py:31-38).
 
-use cpui::{Color, Style, Ui};
-use kata_core::Lang;
+use cpui::{IconName, Style, Ui};
+use kata_core::{AppMode, GameCommentOptions, Lang};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -13,28 +18,104 @@ use crate::cpui_compat::{badge_pill, format_clock, panel_card_style, stat_card};
 use crate::i18n::{tr_key, tr_ui};
 use crate::view_model::InfoViewModel;
 
+/// Upstream panel ids (gui.kv `CollapsablePanel` ids) used as the
+/// `ui_state.extra["panels"]` keys.
+pub(crate) const PANEL_GRAPH: &str = "graph_panel";
+pub(crate) const PANEL_STATS: &str = "stats_panel";
+pub(crate) const PANEL_NOTES: &str = "notes_panel";
+
+/// Read a panel's open/closed state (M9-46). Missing or malformed entries
+/// default to open, matching upstream `state = OptionProperty("open")`.
+pub(crate) fn panel_open(ctrl: &AppController, id: &str) -> bool {
+    ctrl.config
+        .ui_state
+        .extra
+        .get("panels")
+        .and_then(|panels| panels.get(id))
+        .and_then(|entry| entry.as_array())
+        .and_then(|entry| entry.first())
+        .and_then(|state| state.as_str())
+        .is_none_or(|state| state != "closed")
+}
+
+/// Read one per-panel boolean option (upstream `option_state` dict).
+pub(crate) fn panel_option(ctrl: &AppController, id: &str, key: &str) -> Option<bool> {
+    ctrl.config
+        .ui_state
+        .extra
+        .get("panels")
+        .and_then(|panels| panels.get(id))
+        .and_then(|entry| entry.as_array())
+        .and_then(|entry| entry.get(1))
+        .and_then(|options| options.get(key))
+        .and_then(|value| value.as_bool())
+}
+
+/// Persist a panel's state as `["open"|"closed", {option: bool}]` and write
+/// the config file (upstream `save_ui_state`, controlspanel.py:32-40).
+pub(crate) fn save_panel_state(
+    ctrl: &mut AppController,
+    id: &str,
+    open: bool,
+    options: &[(&str, bool)],
+) {
+    let opts = options
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), serde_json::Value::Bool(*v)))
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let entry = serde_json::Value::Array(vec![
+        serde_json::Value::String(if open { "open" } else { "closed" }.to_string()),
+        serde_json::Value::Object(opts),
+    ]);
+    let panels = ctrl
+        .config
+        .ui_state
+        .extra
+        .entry("panels".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let Some(obj) = panels.as_object_mut() {
+        obj.insert(id.to_string(), entry);
+        ctrl.persist_config();
+    }
+}
+
+/// Compact collapse/expand chevron for the collapsible panels (M10-21).
+pub(crate) fn collapse_chevron(ui: &mut Ui<'_>, open: bool, tip: &str) -> bool {
+    ui.button("")
+        .icon(if open {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        })
+        .small()
+        .ghost()
+        .tooltip(tip)
+        .clicked()
+}
+
 /// The right studio panel (resizable 340..480px from the app shell).
 pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
-    ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6)).children(|ui| {
-        ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
-            // 1. Side-by-side player cards.
-            ui.row().w_fill().gap(6).children(|ui| {
-                player_card(ui, ctrl, kata_core::Color::Black);
-                player_card(ui, ctrl, kata_core::Color::White);
+    ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6))
+        .children(|ui| {
+            ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
+                // 1. Side-by-side player cards.
+                ui.row().w_fill().gap(6).children(|ui| {
+                    player_card(ui, ctrl, kata_core::Color::Black);
+                    player_card(ui, ctrl, kata_core::Color::White);
+                });
+                // 2. Horizontal interactive move tree.
+                let tree_vm = crate::view_model::MoveTreeViewModel::build(ctrl);
+                crate::views::movetree::declare(ui, ctrl, tree_vm, &mut state.tree);
+                // 3. Dual-curve graph (collapsible, M10-21).
+                let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
+                crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
+                // 4. Stats strip (collapsible, M10-21).
+                stats_panel(ui, ctrl);
+                // 5. Info / Candidates / Notes tabs (collapsible, M10-21).
+                tabbed_card(ui, ctrl, state);
             });
-            // 2. Horizontal interactive move tree.
-            let tree_vm = crate::view_model::MoveTreeViewModel::build(ctrl);
-            crate::views::movetree::declare(ui, ctrl, tree_vm, &mut state.tree);
-            // 3. Dual-curve graph.
-            let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
-            crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
-            // 4. Stats strip.
-            stats_strip(ui, ctrl);
-            // 5. Info / Candidates / Notes tabs.
-            tabbed_card(ui, ctrl, state);
         });
-    });
 }
 
 fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Color) {
@@ -55,8 +136,8 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
     ui.container(card).children(|ui| {
         ui.row().gap(4).children(|ui| {
             let stone = match color {
-                kata_core::Color::Black => Color::hex(0x1A1A1E),
-                kata_core::Color::White => Color::hex(0xF4F2EC),
+                kata_core::Color::Black => cpui::Color::hex(0x1A1A1E),
+                kata_core::Color::White => cpui::Color::hex(0xF4F2EC),
             };
             let ring = if active { t.accent } else { t.border_strong };
             ui.canvas(16, 16).pointer_events_none().paint(move |p| {
@@ -80,6 +161,11 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
             };
             badge_pill(ui, &kind_label, t.muted_foreground, t.foreground);
         });
+        // M9-34: player name from PB/PW (gui.kv:312-354 shows rank + name).
+        let info = ctrl.game.player_info(color).clone();
+        if !info.name.is_empty() {
+            ui.text(info.name.clone()).text_sm().truncate();
+        }
         ui.row().gap(4).children(|ui| {
             ui.text(ctrl.player_rank_label(color)).text_sm().muted();
             ui.spacer();
@@ -146,8 +232,14 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
                 }
             }
         }
+        // Clock + pause control (M9-43/M9-48: pause button by the timer,
+        // upstream theme.py:228 / __main__.py:784-785).
         let clock = &ctrl.clocks[color.index()];
-        let clock_text = if ctrl.mode != kata_core::AppMode::Play {
+        let in_play = ctrl.mode == AppMode::Play;
+        // "--:--" without a configured clock is not a timeout: only flag
+        // urgency red when some timing (main time or byo-yomi) exists.
+        let timer_configured = ctrl.config.timer.main_time > 0 || ctrl.config.timer.byo_periods > 0;
+        let clock_text = if !in_play {
             // No clock readout while analyzing.
             "-".to_string()
         } else if clock.main_left > 0.0 {
@@ -162,10 +254,53 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
         } else {
             "--:--".to_string()
         };
-        ui.text(clock_text)
-            .text_sm()
-            .font_medium()
-            .tabular_nums(true);
+        // Read秒 low time / timeout highlight (M9-43).
+        let urgent =
+            in_play && timer_configured && (clock.main_left < 20.0 || clock.main_left <= 0.0);
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            // Read秒 low time / timeout highlight (M9-43).
+            let clock_color = if urgent {
+                t.danger
+            } else if ctrl.timer_paused {
+                t.warning
+            } else {
+                t.foreground
+            };
+            ui.text(clock_text)
+                .text_sm()
+                .font_medium()
+                .tabular_nums(true)
+                .text_color(clock_color);
+            ui.spacer();
+            // Global pause toggle rendered on the card of the player to move.
+            if in_play && active {
+                let paused = ctrl.timer_paused;
+                let tip = if paused {
+                    tr_ui(lang, "timer:resume")
+                } else {
+                    tr_ui(lang, "timer:pause")
+                };
+                let clicked = if paused {
+                    ui.button("")
+                        .icon(IconName::Play)
+                        .small()
+                        .ghost()
+                        .variant(cpui::ButtonVariant::Secondary)
+                        .tooltip(tip)
+                        .clicked()
+                } else {
+                    ui.button("")
+                        .icon(IconName::Pause)
+                        .small()
+                        .ghost()
+                        .tooltip(tip)
+                        .clicked()
+                };
+                if clicked {
+                    ctrl.dispatch(UserAction::ToggleTimerPause);
+                }
+            }
+        });
     });
 }
 
@@ -188,89 +323,211 @@ fn kind_of(ctrl: &AppController, color: kata_core::Color) -> usize {
     }
 }
 
-/// Stats strip: 胜率 / 目差 / 损目得目.
-fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
-    let t = ui.theme();
-    let info = InfoViewModel::build(ctrl);
-    let lang = ctrl.config.general.parsed_lang();
-    ui.container(panel_card_style(&t).p(8).gap(4)).children(|ui| {
-        ui.row().w_fill().gap(6).children(|ui| {
-            stat_card(
-                ui,
-                &tr_key(lang, "stats:winrate"),
-                &info
-                    .winrate
-                    .map(|w| {
-                        let side = if w >= 0.5 {
-                            tr_key(lang, "short color B")
-                        } else {
-                            tr_key(lang, "short color W")
-                        };
-                        format!(
-                            "{side} {:.1}%",
-                            (if w >= 0.5 { w } else { 1.0 - w }) * 100.0
-                        )
-                    })
-                    .unwrap_or_else(|| "-".into()),
-            );
-            stat_card(
-                ui,
-                &tr_key(lang, "tab:score"),
-                &info
-                    .score_lead
-                    .map(|s| {
-                        if s >= 0.0 {
-                            format!("{}+{s:.1}", tr_key(lang, "short color B"))
-                        } else {
-                            format!("{}+{:.1}", tr_key(lang, "short color W"), -s)
-                        }
-                    })
-                    .unwrap_or_else(|| "-".into()),
-            );
-        });
-        ui.row().w_fill().gap(6).children(|ui| {
-            stat_card(
-                ui,
-                &tr_ui(lang, "visits"),
-                &kata_core::format_visits(info.visits),
-            );
-            stat_card(
-                ui,
-                &tr_ui(lang, "queue"),
-                &if info.queries_remaining > 0 {
-                    info.queries_remaining.to_string()
-                } else {
-                    "0".into()
-                },
-            );
-        });
-    });
+/// Cumulative points lost / gained per player over the moves on the current
+/// path (M9-39; upstream widgets.py StatsBox uses the single current move,
+/// this port aggregates per the feature spec). Returns
+/// `((black lost, white lost), (black gained, white gained))`.
+fn points_lost_summary(ctrl: &AppController) -> ((f64, f64), (f64, f64)) {
+    let path = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+    let (mut lost_b, mut lost_w, mut gain_b, mut gain_w) = (0.0, 0.0, 0.0, 0.0);
+    for &nid in &path {
+        let node = ctrl.game.tree.node(nid);
+        let Some(mv) = node.primary_move() else {
+            continue;
+        };
+        let Some(pl) = ctrl.game.tree.points_lost(nid) else {
+            continue;
+        };
+        let black = mv.player == kata_core::Color::Black;
+        if pl >= 0.0 {
+            if black {
+                lost_b += pl;
+            } else {
+                lost_w += pl;
+            }
+        } else {
+            let gained = -pl;
+            if black {
+                gain_b += gained;
+            } else {
+                gain_w += gained;
+            }
+        }
+    }
+    ((lost_b, lost_w), (gain_b, gain_w))
 }
 
-/// Info | Candidates | Notes tab card.
+fn format_per_player(lang: Lang, black: f64, white: f64) -> String {
+    format!(
+        "{} {:.1} · {} {:.1}",
+        tr_key(lang, "short color B"),
+        black,
+        tr_key(lang, "short color W"),
+        white
+    )
+}
+
+/// Stats strip: 胜率 / 目差 / 损目得目 (M9-39) wrapped in a collapsible panel
+/// (M10-21, upstream `closedlabel:movestats`).
+fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let open = panel_open(ctrl, PANEL_STATS);
+    let title = tr_key(lang, "closedlabel:movestats");
+    ui.container(panel_card_style(&t).p(8).gap(4))
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    if open {
+                        ui.text(title.clone()).text_sm().font_semibold();
+                    } else {
+                        ui.text(title.clone()).text_sm().muted();
+                    }
+                    if collapse_chevron(ui, open, &title) {
+                        save_panel_state(ctrl, PANEL_STATS, !open, &[]);
+                    }
+                });
+            if open {
+                let info = InfoViewModel::build(ctrl);
+                let ((lost_b, lost_w), (gain_b, gain_w)) = points_lost_summary(ctrl);
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        stat_card(
+                            ui,
+                            &tr_key(lang, "stats:winrate"),
+                            &info
+                                .winrate
+                                .map(|w| {
+                                    let side = if w >= 0.5 {
+                                        tr_key(lang, "short color B")
+                                    } else {
+                                        tr_key(lang, "short color W")
+                                    };
+                                    format!(
+                                        "{side} {:.1}%",
+                                        (if w >= 0.5 { w } else { 1.0 - w }) * 100.0
+                                    )
+                                })
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        stat_card(
+                            ui,
+                            &tr_key(lang, "tab:score"),
+                            &info
+                                .score_lead
+                                .map(|s| {
+                                    if s >= 0.0 {
+                                        format!("{}+{s:.1}", tr_key(lang, "short color B"))
+                                    } else {
+                                        format!("{}+{:.1}", tr_key(lang, "short color W"), -s)
+                                    }
+                                })
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                    });
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        stat_card(
+                            ui,
+                            &tr_ui(lang, "visits"),
+                            &kata_core::format_visits(info.visits),
+                        );
+                        stat_card(
+                            ui,
+                            &tr_ui(lang, "queue"),
+                            &if info.queries_remaining > 0 {
+                                info.queries_remaining.to_string()
+                            } else {
+                                "0".into()
+                            },
+                        );
+                    });
+                    // M9-39: 损目/得目 cumulative rows.
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        stat_card(
+                            ui,
+                            &tr_key(lang, "stats:pointslost"),
+                            &format_per_player(lang, lost_b, lost_w),
+                        );
+                        stat_card(
+                            ui,
+                            &tr_key(lang, "stats:pointsgained"),
+                            &format_per_player(lang, gain_b, gain_w),
+                        );
+                    });
+                });
+            }
+        });
+}
+
+/// Info | Candidates | Notes tab card, collapsible with a Details toggle
+/// (M9-40, upstream `notes_panel` options `info/info-details/notes`).
 fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
-    ui.container(panel_card_style(&t).p(8).gap(6)).children(|ui| {
-        let mut tab = state.info_tab_index();
-        let changed = ui.segmented(&mut tab).small().w_fill().children(|group| {
-            group.item(0, tr_key(lang, "tab:info"));
-            group.item(1, tr_ui(lang, "candidates"));
-            group.item(2, tr_key(lang, "tab:notes"));
+    let open = panel_open(ctrl, PANEL_NOTES);
+    let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
+    ui.container(panel_card_style(&t).p(8).gap(6))
+        .children(|ui| {
+            let mut new_details = details;
+            let mut tab = state.info_tab_index();
+            let mut toggle_panel = false;
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                if open {
+                    let changed = ui.segmented(&mut tab).small().children(|group| {
+                        group.item(0, tr_key(lang, "tab:info"));
+                        group.item(1, tr_ui(lang, "candidates"));
+                        group.item(2, tr_key(lang, "tab:notes"));
+                    });
+                    if changed {
+                        state.set_info_tab_index(tab);
+                    }
+                    ui.checkbox(&mut new_details, tr_key(lang, "tab:info-details"));
+                } else {
+                    ui.text(tr_key(lang, "closedlabel:info&notes"))
+                        .text_sm()
+                        .muted();
+                    ui.spacer();
+                }
+                if collapse_chevron(ui, open, &tr_key(lang, "closedlabel:info&notes")) {
+                    toggle_panel = true;
+                }
+            });
+            if new_details != details {
+                save_panel_state(ctrl, PANEL_NOTES, open, &[("info-details", new_details)]);
+            } else if toggle_panel {
+                save_panel_state(ctrl, PANEL_NOTES, !open, &[("info-details", details)]);
+            }
+            if open {
+                match tab {
+                    1 => candidates_tab(ui, ctrl, state),
+                    2 => note_tab(ui, ctrl, state),
+                    _ => info_tab(ui, ctrl, state, new_details),
+                }
+            }
         });
-        if changed {
-            state.set_info_tab_index(tab);
-        }
-        match tab {
-            1 => candidates_tab(ui, ctrl, state),
-            2 => note_tab(ui, ctrl, state),
-            _ => info_tab(ui, ctrl, lang),
-        }
-    });
 }
 
-fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
+fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, details: bool) {
+    let lang = ctrl.config.general.parsed_lang();
     let info = InfoViewModel::build(ctrl);
+    // M9-40: the Details toggle gates the verbose engine thoughts; without
+    // it the short comment (no `details` block) is shown instead.
+    let detail_comment = if details {
+        info.detail_comment.clone()
+    } else {
+        ctrl.game.format_comment_lang(
+            ctrl.game.current,
+            GameCommentOptions {
+                sgf: true,
+                teach: true,
+                details: false,
+            },
+            lang,
+        )
+    };
     ui.column().gap(4).children(|ui| {
         ui.row().w_fill().justify_between().children(|ui| {
             ui.text(format!(
@@ -287,13 +544,21 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
             .font_semibold();
             if info.engine_busy || info.queries_remaining > 0 {
                 let t = ui.theme();
-                badge_pill(ui, &tr_ui(lang, "engine_analyzing"), t.warning, t.foreground);
+                badge_pill(
+                    ui,
+                    &tr_ui(lang, "engine_analyzing"),
+                    t.warning,
+                    t.foreground,
+                );
             }
         });
-        if !info.detail_comment.is_empty() {
-            ui.text(info.detail_comment.clone())
-                .text_sm()
-                .muted();
+        // M8-37: single click on an occupied stone surfaces that stone's
+        // info here (upstream badukpan.py:196-219 fills the info panel).
+        if let Some(coord) = state.board.stone_click {
+            stone_info_block(ui, ctrl, lang, coord);
+        }
+        if !detail_comment.is_empty() {
+            ui.text(detail_comment).text_sm().muted();
         } else {
             stat_card(
                 ui,
@@ -314,7 +579,7 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
         }
         // `format_comment_lang` already embeds `ai_thoughts` when
         // `detail_comment` is populated; only render it separately as fallback.
-        if info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
+        if !details && info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
             crate::cpui_compat::section_title(ui, &tr_ui(lang, "ai_thoughts"));
             ui.text(info.ai_thoughts.clone()).text_sm().muted();
         }
@@ -338,13 +603,74 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
     });
 }
 
+/// M8-37: info about a clicked stone — color, move number, point loss of the
+/// move that placed it and its note, derived from the current game path.
+fn stone_info_block(ui: &mut Ui<'_>, ctrl: &AppController, lang: Lang, coord: kata_core::Coord) {
+    let tree = &ctrl.game.tree;
+    let hit = tree
+        .nodes_from_root(ctrl.game.current)
+        .iter()
+        .rev()
+        .find_map(|&nid| {
+            let node = tree.node(nid);
+            let mv = node.primary_move()?;
+            (mv.coords == Some(coord)).then_some(nid)
+        });
+    let Some(nid) = hit else {
+        return;
+    };
+    let node = tree.node(nid);
+    let Some(mv) = node.primary_move() else {
+        return;
+    };
+    let t = ui.theme();
+    let color_label = if mv.player == kata_core::Color::Black {
+        tr_key(lang, "short color B")
+    } else {
+        tr_key(lang, "short color W")
+    };
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(6)
+            .gap(2)
+            .bg(t.muted)
+            .border(1, t.border)
+            .rounded(t.radius_sm),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).children(|ui| {
+            ui.text(format!(
+                "{} {}",
+                crate::board_geometry::gtp_label(coord),
+                color_label
+            ))
+            .text_sm()
+            .font_semibold();
+            ui.spacer();
+            ui.text(format!("{} {}", tr_ui(lang, "move_prefix"), node.depth))
+                .text_sm()
+                .muted();
+        });
+        if let Some(pl) = tree.points_lost(nid) {
+            let (label, value) = if pl > 0.0 {
+                (tr_key(lang, "stats:pointslost"), format!("{pl:.1}"))
+            } else {
+                (tr_key(lang, "stats:pointsgained"), format!("{:.1}", -pl))
+            };
+            ui.text(format!("{label} {value}")).text_sm().muted();
+        }
+        if !node.note.is_empty() {
+            ui.text(node.note.clone()).text_sm().muted().truncate();
+        }
+    });
+}
+
 fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
     let info = InfoViewModel::build(ctrl);
     if info.candidates.is_empty() {
-        ui.text(tr_ui(lang, "no_analysis_yet"))
-            .text_sm()
-            .muted();
+        ui.text(tr_ui(lang, "no_analysis_yet")).text_sm().muted();
         return;
     }
     let col_move = tr_ui(lang, "move_col");
@@ -401,8 +727,9 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
             .h(96.0)
             .placeholder(tr_key(lang, "SGF Notes Hint"));
     });
-    // Auto-save on change (P1-10 ⑤).
-    if state.note_draft != ctrl.current_note() && !state.note_draft.is_empty() {
+    // Auto-save on change (P1-10 ⑤). Clearing the note is a change too —
+    // without the emptiness guard an emptied draft could never save.
+    if state.note_draft != ctrl.current_note() {
         ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
     }
 }

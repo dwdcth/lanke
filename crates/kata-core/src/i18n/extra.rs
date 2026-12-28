@@ -36,10 +36,62 @@ impl ExtraEntry {
 }
 
 /// Curated overrides layered on top of upstream `.po` values.
+///
+/// The zh entries enforce traditional Chinese Go terminology (布局/官子/变化图/
+/// 拟人棋风…) on top of the upstream translations; `gui-locked` also rewrites
+/// the English hint to match the RS behaviour (contributing can be stopped
+/// from the UI instead of requiring a restart).
 pub(super) fn lookup_override(lang: Lang, key: &str) -> Option<&'static str> {
     match (lang, key) {
         (Lang::ZhCn | Lang::ZhTw, "ai:antimirror") => Some("破模仿棋"),
         (Lang::ZhCn, "engine:wide_root_noise:hint") => Some("使用 0.02-0.1"),
+        // -- traditional Go terminology (zh) --
+        (Lang::ZhCn, "Opening") => Some("布局"),
+        (Lang::ZhTw, "Opening") => Some("佈局"),
+        (Lang::ZhCn | Lang::ZhTw, "Endgame") => Some("官子"),
+        (Lang::ZhCn, "Info:PV") => Some("变化图: {pv}"),
+        (Lang::ZhTw, "Info:PV") => Some("變化圖: {pv}"),
+        (Lang::ZhCn, "Info:undo predicted PV") => Some("推荐变化图: {pv}"),
+        (Lang::ZhTw, "Info:undo predicted PV") => Some("推薦變化圖: {pv}"),
+        (Lang::ZhCn, "ai:human") => Some("拟人棋风"),
+        (Lang::ZhTw, "ai:human") => Some("擬人棋風"),
+        (Lang::ZhCn, "engine:humanlike_model") => Some("拟人棋风模型路径"),
+        (Lang::ZhTw, "engine:humanlike_model") => Some("擬人棋風模型路徑"),
+        (Lang::ZhCn, "human model required") => {
+            Some("拟人棋风和职业棋手模式需要拟人棋风模型。请设置模型或选择其他 AI。")
+        }
+        (Lang::ZhTw, "human model required") => {
+            Some("擬人棋風和職業棋手模式需要擬人棋風模型。請設定模型或選擇其他 AI。")
+        }
+        (Lang::ZhCn, "human model no policy") => {
+            Some("KataGo 未返回人类策略。请检查所选引擎的拟人棋风模型，或选择其他 AI。")
+        }
+        (Lang::ZhTw, "human model no policy") => {
+            Some("KataGo 未傳回人類策略。請檢查所選引擎的擬人棋風模型，或選擇其他 AI。")
+        }
+        (Lang::ZhCn, "human model prompt") => {
+            Some("拟人棋风对弈需要拟人棋风模型。要打开引擎设置下载模型并保存设置吗？")
+        }
+        (Lang::ZhTw, "human model prompt") => {
+            Some("擬人棋風對弈需要擬人棋風模型。要開啟引擎設定下載模型並儲存設定嗎？")
+        }
+        (Lang::ZhCn, "setup position explanation") => Some(
+            "这会生成一局棋的前半部分让你接着下。例如：你可以用它从各种具有优势的中盘或官子局面开始，与更强的AI对弈。",
+        ),
+        (Lang::ZhTw, "setup position explanation") => Some(
+            "這會產生部分的對局讓你接著下。例如：你可以使用它從各種不同優勢的中盤或官子階段開始，與更強的AI對弈。",
+        ),
+        (Lang::ZhCn, "stone_scoring") => Some("古谱数子规则"),
+        (Lang::ZhTw, "stone_scoring") => Some("古譜數子規則"),
+        (Lang::ZhCn, "gui-locked") => {
+            Some("在分布式自我对弈训练模式中，不允许{action}操作。请先停止贡献以退出此模式。")
+        }
+        (Lang::ZhTw, "gui-locked") => {
+            Some("在分散式自我對弈訓練模式中，{action} 動作是不允許的。請先停止貢獻以退出此模式。")
+        }
+        (Lang::En, "gui-locked") => Some(
+            "Action {action} not allowed in distributed self-play training mode. Stop contributing to leave this mode.",
+        ),
         _ => None,
     }
 }

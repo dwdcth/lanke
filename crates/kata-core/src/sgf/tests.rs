@@ -14,7 +14,8 @@ fn parse_simple_game() {
     assert_eq!(tree.komi, 6.5);
     assert!(matches!(tree.ruleset, Ruleset::Japanese));
     let path = tree.nodes_from_root(
-        tree.node(tree.node(tree.node(tree.root).children[0]).children[0]).children[0],
+        tree.node(tree.node(tree.node(tree.root).children[0]).children[0])
+            .children[0],
     );
     assert_eq!(path.len(), 4);
     let n1 = tree.node(tree.node(tree.root).children[0]);
@@ -302,12 +303,63 @@ fn fox_sgf_komi_and_handicap_quirk() {
     // fox chinese even game: 7.5
     let sgf = "(;GM[1]FF[4]AP[foxwq:5]SZ[19]RU[chinese]KM[999];B[dd])";
     assert_eq!(parse_sgf(sgf).unwrap().komi, 7.5);
+    // fox even game without RU: the (now chinese) default rules apply -> 7.5
+    let sgf = "(;GM[1]FF[4]AP[foxwq:5]SZ[19]KM[999];B[dd])";
+    assert_eq!(parse_sgf(sgf).unwrap().komi, 7.5);
     // tencent weiqi scaled komi: 650 -> 6.5 for japanese rules
-    let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]KM[650];B[dd])";
+    let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]RU[japanese]KM[650];B[dd])";
     assert_eq!(parse_sgf(sgf).unwrap().komi, 6.5);
     // chinese rules: 750 -> 15.0 (x50)
     let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]RU[cn]KM[750];B[dd])";
     assert_eq!(parse_sgf(sgf).unwrap().komi, 15.0);
+    // tencent without RU: judged by the default chinese rules -> x50
+    let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]KM[650];B[dd])";
+    assert_eq!(parse_sgf(sgf).unwrap().komi, 13.0);
+    // tencent with a garbage KM falls back by rules: chinese 7.5, japanese 6.5
+    let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]KM[seven];B[dd])";
+    assert_eq!(parse_sgf(sgf).unwrap().komi, 7.5);
+    let sgf = "(;GM[1]FF[4]AP[txwq:1]SZ[19]RU[japanese]KM[seven];B[dd])";
+    assert_eq!(parse_sgf(sgf).unwrap().komi, 6.5);
+}
+
+#[test]
+fn missing_komi_defaults_by_ruleset() {
+    // no KM at all: chinese (product default) 7.5
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19];B[aa])").unwrap();
+    assert_eq!(tree.komi, 7.5);
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    // explicit japanese without KM: 6.5
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]RU[japanese];B[aa])").unwrap();
+    assert_eq!(tree.komi, 6.5);
+    // explicit korean without KM: 6.5
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]RU[korean];B[aa])").unwrap();
+    assert_eq!(tree.komi, 6.5);
+    // handicap >= 2 without KM: 0.5
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]HA[4]AB[aa][ss][sa][gg];B[dd])").unwrap();
+    assert_eq!(tree.komi, 0.5);
+    // a caller-passed default ruleset with no KM follows that ruleset
+    let tree =
+        parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19];B[aa])", Ruleset::Japanese).unwrap();
+    assert_eq!(tree.komi, 6.5);
+    let tree =
+        parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19];B[aa])", Ruleset::Chinese).unwrap();
+    assert_eq!(tree.komi, 7.5);
+}
+
+#[test]
+fn blank_ru_is_treated_as_missing() {
+    // RU[] and RU[   ] behave like no RU at all: the default applies and is
+    // written back for the *_with_default_ruleset entry point
+    let tree =
+        parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19]RU[];B[aa])", Ruleset::Aga).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Aga));
+    assert_eq!(tree.node(tree.root).get_property("RU"), Some("aga"));
+    let tree =
+        parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19]RU[ ];B[aa])", Ruleset::Aga).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Aga));
+    // plain parse: the chinese product default
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19]RU[];B[aa])").unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
 }
 
 #[test]
@@ -432,3 +484,381 @@ fn full_roundtrip_stability() {
     assert!(out1.contains("PB[黑]"));
 }
 
+#[test]
+fn decode_sgf_bytes_utf8_fast_path() {
+    let text = "(;GM[1]FF[4]SZ[19]PB[黑]PW[White];B[pd])";
+    assert_eq!(decode_sgf_bytes(text.as_bytes()), text);
+    // invalid UTF-8 never reaches the fast path; even ascii with one bad
+    // byte goes through detection
+    let mut bytes = text.as_bytes().to_vec();
+    bytes[10] = 0xFF;
+    assert_eq!(decode_sgf_bytes(&bytes).as_bytes()[..9], b"(;GM[1]FF"[..]);
+}
+
+#[test]
+fn decode_sgf_bytes_shift_jis() {
+    // "(;GM[1]FF[4]SZ[19]PB[黒番]PW[白番]RE[B+3];B[aa])" in Shift_JIS
+    const SJIS: &[u8] = &[
+        0x28, 0x3B, 0x47, 0x4D, 0x5B, 0x31, 0x5D, 0x46, 0x46, 0x5B, 0x34, 0x5D, 0x53, 0x5A, 0x5B,
+        0x31, 0x39, 0x5D, 0x50, 0x42, 0x5B, 0x8D, 0x95, 0x94, 0xD4, 0x5D, 0x50, 0x57, 0x5B, 0x94,
+        0x92, 0x94, 0xD4, 0x5D, 0x52, 0x45, 0x5B, 0x42, 0x2B, 0x33, 0x5D, 0x3B, 0x42, 0x5B, 0x61,
+        0x61, 0x5D, 0x29,
+    ];
+    let text = decode_sgf_bytes(SJIS);
+    let tree = parse_sgf(&text).unwrap();
+    assert_eq!(
+        tree.node(tree.root).get_property("PB"),
+        Some("黒番"),
+        "decoded: {text:?}"
+    );
+    assert_eq!(tree.node(tree.root).get_property("RE"), Some("B+3"));
+}
+
+#[test]
+fn decode_sgf_bytes_latin1() {
+    // "(;GM[1]FF[4]SZ[19]PB[café]C[énorme];B[bb])" in Latin-1 / windows-1252
+    const LATIN1: &[u8] = &[
+        0x28, 0x3B, 0x47, 0x4D, 0x5B, 0x31, 0x5D, 0x46, 0x46, 0x5B, 0x34, 0x5D, 0x53, 0x5A, 0x5B,
+        0x31, 0x39, 0x5D, 0x50, 0x42, 0x5B, 0x63, 0x61, 0x66, 0xE9, 0x5D, 0x43, 0x5B, 0xE9, 0x6E,
+        0x6F, 0x72, 0x6D, 0x65, 0x5D, 0x3B, 0x42, 0x5B, 0x62, 0x62, 0x5D, 0x29,
+    ];
+    let text = decode_sgf_bytes(LATIN1);
+    let tree = parse_sgf(&text).unwrap();
+    assert_eq!(tree.node(tree.root).get_property("PB"), Some("café"));
+    assert_eq!(tree.node(tree.root).note, "énorme");
+}
+
+#[test]
+fn parse_sgf_with_default_ruleset_fills_missing_ru() {
+    let tree = parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19]KM[6.5];B[aa])", Ruleset::Chinese)
+        .unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    // inherited rules are written back to the root like upstream (game.py:106)
+    assert_eq!(tree.node(tree.root).get_property("RU"), Some("chinese"));
+    // explicit RU wins over the default
+    let tree =
+        parse_sgf_with_default_ruleset("(;GM[1]FF[4]SZ[19]RU[japanese];B[aa])", Ruleset::Chinese)
+            .unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Japanese));
+    // plain parse_sgf defaults to the product default (chinese) and writes
+    // no RU property
+    let tree = parse_sgf("(;GM[1]FF[4]SZ[19];B[aa])").unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    assert!(tree.node(tree.root).get_property("RU").is_none());
+}
+
+#[test]
+fn decode_sgf_bytes_gbk() {
+    // "(;GM[1]FF[4]SZ[19]PB[黑棋高手]PW[白方新手]KM[6.5]RE[B+3]C[这是一盘测试对局，黑棋中盘胜。];B[pd];W[dp];B[pp])"
+    // in GBK (chardetng needs a few hanzi to commit to GBK over EUC-KR/Big5)
+    const GBK: &[u8] = &[
+        0x28, 0x3B, 0x47, 0x4D, 0x5B, 0x31, 0x5D, 0x46, 0x46, 0x5B, 0x34, 0x5D, 0x53, 0x5A, 0x5B,
+        0x31, 0x39, 0x5D, 0x50, 0x42, 0x5B, 0xBA, 0xDA, 0xC6, 0xE5, 0xB8, 0xDF, 0xCA, 0xD6, 0x5D,
+        0x50, 0x57, 0x5B, 0xB0, 0xD7, 0xB7, 0xBD, 0xD0, 0xC2, 0xCA, 0xD6, 0x5D, 0x4B, 0x4D, 0x5B,
+        0x36, 0x2E, 0x35, 0x5D, 0x52, 0x45, 0x5B, 0x42, 0x2B, 0x33, 0x5D, 0x43, 0x5B, 0xD5, 0xE2,
+        0xCA, 0xC7, 0xD2, 0xBB, 0xC5, 0xCC, 0xB2, 0xE2, 0xCA, 0xD4, 0xB6, 0xD4, 0xBE, 0xD6, 0xA3,
+        0xAC, 0xBA, 0xDA, 0xC6, 0xE5, 0xD6, 0xD0, 0xC5, 0xCC, 0xCA, 0xA4, 0xA1, 0xA3, 0x5D, 0x3B,
+        0x42, 0x5B, 0x70, 0x64, 0x5D, 0x3B, 0x57, 0x5B, 0x64, 0x70, 0x5D, 0x3B, 0x42, 0x5B, 0x70,
+        0x70, 0x5D, 0x29,
+    ];
+    let text = decode_sgf_bytes(GBK);
+    let tree = parse_sgf(&text).unwrap();
+    assert_eq!(
+        tree.node(tree.root).get_property("PB"),
+        Some("黑棋高手"),
+        "decoded: {text:?}"
+    );
+    assert_eq!(tree.node(tree.root).get_property("PW"), Some("白方新手"));
+    assert_eq!(tree.node(tree.root).get_property("RE"), Some("B+3"));
+    assert_eq!(
+        tree.nodes_from_root(
+            tree.node(tree.node(tree.node(tree.root).children[0]).children[0])
+                .children[0]
+        )
+        .len(),
+        4
+    );
+}
+
+#[test]
+fn parse_ngf_basic() {
+    let ngf = "\
+AP[uGO]
+RE[B+R]
+PB[Black Player]
+PW[White Player]
+KM[6.5]
+SZ[19]
+HI[0]
+FG[257:]
+CM[cyberoro comment]
+GN[some game]
+PC[1]
+US[uploader]
+V[[]]
+N[0]
+;B[pd]
+;W[dp]
+;B[pp]
+";
+    let tree = crate::sgf::formats::parse_ngf(ngf).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(19));
+    assert_eq!(tree.komi, 6.5);
+    assert_eq!(
+        tree.node(tree.root).get_property("PB"),
+        Some("Black Player")
+    );
+    assert_eq!(tree.node(tree.root).get_property("RE"), Some("B+R"));
+    // NGF-only keys never leak into the tree
+    for key in ["HI", "FG", "CM", "GN", "PC", "US", "V"] {
+        assert!(
+            !tree.node(tree.root).properties.contains_key(key),
+            "NGF key {key} should be stripped"
+        );
+    }
+    // SGF coordinate semantics: pd -> (15,15), dp -> (3,3), pp -> (15,3)
+    let n1 = tree.node(tree.root).children[0];
+    let n2 = tree.node(n1).children[0];
+    let n3 = tree.node(n2).children[0];
+    assert_eq!(tree.nodes.len(), 4, "root + three moves");
+    assert_eq!(
+        tree.node(n1).primary_move().unwrap().coords.unwrap(),
+        Coord::new(15, 15)
+    );
+    assert_eq!(
+        tree.node(n2).primary_move().unwrap().coords.unwrap(),
+        Coord::new(3, 3)
+    );
+    assert_eq!(
+        tree.node(n3).primary_move().unwrap().coords.unwrap(),
+        Coord::new(15, 3)
+    );
+}
+
+#[test]
+fn parse_ngf_strips_lines_without_values_and_errors_on_garbage() {
+    // non-property junk lines are skipped instead of breaking the parse
+    let ngf = "\
+junk line without brackets
+SZ[9]
+KM[0.5]
+;B[cc];W[gg]
+";
+    let tree = crate::sgf::formats::parse_ngf(ngf).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(9));
+    assert_eq!(tree.nodes.len(), 3, "root + two moves on one line");
+    // malformed property value is a parse error
+    assert!(crate::sgf::formats::parse_ngf("PB[name\n").is_err());
+}
+
+#[test]
+fn parse_gib_stones_and_pass() {
+    let gib = "\
+[GAME INFORMATION]
+[FILE SIZE 1234 DATE 2024-01-01]
+STO 0 1 2 3 3 1
+STO 1 2 2 15 15 2
+STO 2 1 2 3 15 3
+STO 3 2 2 399 399 4
+STO 4 1 2 15 3 5
+";
+    let tree = crate::sgf::formats::parse_gib(gib).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(19));
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    assert_eq!(tree.komi, 7.5);
+    // top-left origin flipped to A1: (3,3)->(3,15), (15,15)->(15,3), ...
+    let n1 = tree.node(tree.root).children[0];
+    assert_eq!(
+        tree.node(n1).primary_move().unwrap(),
+        Move::play(Color::Black, 3, 15)
+    );
+    let n2 = tree.node(n1).children[0];
+    assert_eq!(
+        tree.node(n2).primary_move().unwrap(),
+        Move::play(Color::White, 15, 3)
+    );
+    let n3 = tree.node(n2).children[0];
+    assert_eq!(
+        tree.node(n3).primary_move().unwrap(),
+        Move::play(Color::Black, 3, 3)
+    );
+    // x >= 399 encodes a pass
+    let n4 = tree.node(n3).children[0];
+    assert!(tree.node(n4).primary_move().unwrap().is_pass());
+    let n5 = tree.node(n4).children[0];
+    assert_eq!(
+        tree.node(n5).primary_move().unwrap(),
+        Move::play(Color::Black, 15, 15)
+    );
+}
+
+#[test]
+fn parse_gib_rejects_input_without_sto() {
+    assert!(crate::sgf::formats::parse_gib("[only header]\n[nonsense]\n").is_err());
+}
+
+#[test]
+fn parse_game_file_routes_by_extension() {
+    let dir = std::env::temp_dir().join(format!("kata-core-formats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sgf_path = dir.join("game.SGF");
+    std::fs::write(&sgf_path, "(;GM[1]FF[4]SZ[19]KM[6.5];B[pd])").unwrap();
+    let ngf_path = dir.join("game.ngf");
+    std::fs::write(&ngf_path, "SZ[19]\nKM[6.5]\n;B[pd];W[dp]\n").unwrap();
+    let gib_path = dir.join("game.gib");
+    std::fs::write(&gib_path, "[FILE HEADER LINE]\nSTO 0 1 2 3 3 1\n").unwrap();
+    let unknown_path = dir.join("game.xyz");
+    std::fs::write(&unknown_path, "(;GM[1]FF[4]SZ[9];B[cc])").unwrap();
+    let missing_path = dir.join("nope.sgf");
+
+    // extension matching is case-insensitive
+    let tree = crate::sgf::formats::parse_game_file(&sgf_path).unwrap();
+    assert_eq!(
+        tree.node(tree.root).children.len(),
+        1,
+        "uppercase extension still routes as SGF"
+    );
+    let tree = crate::sgf::formats::parse_game_file(&ngf_path).unwrap();
+    assert_eq!(tree.nodes.len(), 3, "root + two ngf moves");
+    let tree = crate::sgf::formats::parse_game_file(&gib_path).unwrap();
+    assert_eq!(
+        tree.node(tree.root).children[0],
+        crate::tree::NodeId(1),
+        "gib routes through the GIB reader"
+    );
+    // unknown extensions fall back to SGF
+    let tree = crate::sgf::formats::parse_game_file(&unknown_path).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(9));
+    // missing file and unparseable content surface as CoreError
+    assert!(crate::sgf::formats::parse_game_file(&missing_path).is_err());
+    let bad = dir.join("bad.ngf");
+    std::fs::write(&bad, "PB[unterminated\n").unwrap();
+    assert!(crate::sgf::formats::parse_game_file(&bad).is_err());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn parse_ngf_wrapped_values_and_ident_spacing() {
+    // Cyberoro writers wrap long values across lines and may pad between the
+    // identifier and its bracket
+    let ngf = "\
+AP [uGO]
+RE [B+3]
+PB [Black
+Player]
+PW[White Player]
+SZ [19]
+;B[pd]
+;W[dp]
+";
+    let tree = crate::sgf::formats::parse_ngf(ngf).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(19));
+    // the wrapped PB value joined without the newline
+    assert_eq!(tree.node(tree.root).get_property("PB"), Some("BlackPlayer"));
+    assert_eq!(tree.node(tree.root).get_property("RE"), Some("B+3"));
+    assert_eq!(tree.nodes.len(), 3, "root + two moves");
+}
+
+#[test]
+fn parse_ngf_rejects_empty_and_garbage_input() {
+    assert!(crate::sgf::formats::parse_ngf("").is_err());
+    assert!(crate::sgf::formats::parse_ngf("   \n\n  \n").is_err());
+    assert!(crate::sgf::formats::parse_ngf("junk line\nanother junk\n").is_err());
+    // only dropped keys is still no content
+    assert!(crate::sgf::formats::parse_ngf("HI[0]\nFG[257:]\n").is_err());
+    // a single valid property is enough to parse
+    let tree = crate::sgf::formats::parse_ngf("SZ[9]\n").unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(9));
+}
+
+#[test]
+fn parse_ngf_with_default_ruleset_inherits_ru() {
+    let ngf = "SZ[19]\n;B[pd]\n";
+    let tree = crate::sgf::formats::parse_ngf_with_default_ruleset(ngf, Ruleset::Korean).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Korean));
+    assert_eq!(tree.node(tree.root).get_property("RU"), Some("korean"));
+    // an explicit RU in the NGF still wins
+    let ngf = "SZ[19]\nRU[japanese]\n;B[pd]\n";
+    let tree = crate::sgf::formats::parse_ngf_with_default_ruleset(ngf, Ruleset::Korean).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Japanese));
+    // the plain entry point keeps the product default (chinese)
+    let tree = crate::sgf::formats::parse_ngf("SZ[19]\n;B[pd]\n").unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+}
+
+#[test]
+fn parse_game_file_with_default_ruleset_routes_all_formats() {
+    let dir = std::env::temp_dir().join(format!("kata-core-formats-def-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sgf_path = dir.join("game.sgf");
+    std::fs::write(&sgf_path, "(;GM[1]FF[4]SZ[19];B[pd])").unwrap();
+    let ngf_path = dir.join("game.ngf");
+    std::fs::write(&ngf_path, "SZ[19]\n;B[pd]\n").unwrap();
+    let gib_path = dir.join("game.gib");
+    std::fs::write(&gib_path, "[FILE HEADER LINE]\nSTO 0 1 2 3 3 1\n").unwrap();
+
+    let tree =
+        crate::sgf::formats::parse_game_file_with_default_ruleset(&sgf_path, Ruleset::Aga).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Aga));
+    assert_eq!(tree.node(tree.root).get_property("RU"), Some("aga"));
+    let tree =
+        crate::sgf::formats::parse_game_file_with_default_ruleset(&ngf_path, Ruleset::Aga).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Aga));
+    // gib is chinese-rules by construction, the default does not apply
+    let tree =
+        crate::sgf::formats::parse_game_file_with_default_ruleset(&gib_path, Ruleset::Aga).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    // the plain entry point keeps the product default (chinese)
+    let tree = crate::sgf::formats::parse_game_file(&sgf_path).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn decode_sgf_bytes_strips_boms() {
+    // UTF-8 BOM
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(b"(;GM[1]FF[4]SZ[19]PB[A];B[pd])");
+    let text = decode_sgf_bytes(&bytes);
+    assert!(text.starts_with("(;GM"), "decoded: {text:?}");
+    assert!(parse_sgf(&text).is_ok());
+    // UTF-16 LE BOM
+    let utf16: Vec<u8> = "(;GM[1]SZ[19]PB[A];B[pd])"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend_from_slice(&utf16);
+    let text = decode_sgf_bytes(&bytes);
+    assert!(text.starts_with("(;GM"), "decoded: {text:?}");
+    assert!(parse_sgf(&text).is_ok());
+    // UTF-16 BE BOM
+    let utf16: Vec<u8> = "(;GM[1]SZ[19]PB[A];B[pd])"
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    let mut bytes = vec![0xFE, 0xFF];
+    bytes.extend_from_slice(&utf16);
+    let text = decode_sgf_bytes(&bytes);
+    assert!(text.starts_with("(;GM"), "decoded: {text:?}");
+    // a bare leading ZWNBSP (BOM re-encoded as text) is stripped
+    let text = decode_sgf_bytes("\u{feff}(;GM[1]SZ[19];B[pd])".as_bytes());
+    assert!(text.starts_with("(;GM"), "decoded: {text:?}");
+}
+
+#[test]
+fn decode_sgf_bytes_prefers_ca_label_over_detection() {
+    // GBK bytes carrying an explicit CA[GB2312] header: the label wins over
+    // the statistical detector
+    // "(;GM[1]FF[4]CA[GB2312]PB[黑棋];B[pd])" in GBK
+    const GBK: &[u8] = &[
+        0x28, 0x3B, 0x47, 0x4D, 0x5B, 0x31, 0x5D, 0x46, 0x46, 0x5B, 0x34, 0x5D, 0x43, 0x41, 0x5B,
+        0x47, 0x42, 0x32, 0x33, 0x31, 0x32, 0x5D, 0x50, 0x42, 0x5B, 0xBA, 0xDA, 0xC6, 0xE5, 0x5D,
+        0x3B, 0x42, 0x5B, 0x70, 0x64, 0x5D, 0x29,
+    ];
+    let text = decode_sgf_bytes(GBK);
+    let tree = parse_sgf(&text).unwrap();
+    assert_eq!(tree.node(tree.root).get_property("PB"), Some("黑棋"));
+}

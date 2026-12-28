@@ -239,11 +239,91 @@ fn shortcut_add_remove_and_delete_cleanup() {
     tree.remove_shortcut(n3);
     assert!(tree.node(n3).shortcut_from.is_none());
     assert!(tree.node(n1).shortcuts_to.is_empty());
-    // delete branch cleans shortcuts
+    // deleting a shortcut target unlinks the whole collapsed path from the
+    // shortcut source (movetree.py:73-86): n1 loses its via child n2, and
+    // the caller is pointed at n1
     tree.add_shortcut(n1, n3);
-    assert_eq!(tree.delete_branch(n3), Some(n2));
+    assert_eq!(tree.delete_branch(n3), Some(n1));
     assert!(tree.node(n1).shortcuts_to.is_empty());
+    assert!(tree.node(n3).shortcut_from.is_none());
+    assert!(tree.node(n1).children.is_empty(), "via node removed");
+}
+
+#[test]
+fn delete_branch_plain_node_still_cuts_real_parent() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15));
+    let n3 = tree.play_child(n2, Move::play(Color::Black, 9, 9));
+    assert_eq!(tree.delete_branch(n3), Some(n2));
     assert!(tree.node(n2).children.is_empty());
+    assert_eq!(tree.nodes.len(), 4, "nodes stay for undo history");
+    assert_eq!(tree.delete_branch(tree.root), None, "root undeletable");
+}
+
+#[test]
+fn prune_branch_keeps_only_path_and_cleans_shortcuts() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let a1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let a2 = tree.play_child(a1, Move::play(Color::White, 15, 15));
+    let a3 = tree.play_child(a2, Move::play(Color::Black, 9, 9));
+    let side1 = tree.play_child(tree.root, Move::play(Color::Black, 2, 2));
+    let side1b = tree.play_child(side1, Move::play(Color::White, 5, 5));
+    let side2 = tree.play_child(a1, Move::play(Color::White, 16, 16));
+
+    // shortcut whose target sits INSIDE a soon-to-be-pruned subtree
+    let deep = tree.play_child(side1b, Move::play(Color::Black, 8, 8));
+    tree.add_shortcut(tree.root, deep);
+
+    assert!(tree.prune_branch(a3));
+    // every ancestor keeps only the path child
+    assert_eq!(tree.node(tree.root).children, vec![a1]);
+    assert_eq!(tree.node(a1).children, vec![a2]);
+    assert_eq!(tree.node(a2).children, vec![a3]);
+    // target's own children are untouched (upstream only walks parents)
+    let a4 = tree.play_child(a3, Move::play(Color::White, 10, 10));
+    assert_eq!(tree.node(a3).children, vec![a4]);
+    // the shortcut into the pruned subtree is gone and cannot resurrect it
+    assert!(tree.node(tree.root).shortcuts_to.is_empty());
+    assert!(tree.node(deep).shortcut_from.is_none());
+    assert!(!tree.nodes_in_tree().contains(&side1));
+    assert!(!tree.nodes_in_tree().contains(&side2));
+    assert!(tree.nodes_in_tree().contains(&a4));
+    // root and unknown nodes are rejected
+    assert!(!tree.prune_branch(tree.root));
+    assert!(!tree.prune_branch(NodeId(9999)));
+}
+
+#[test]
+fn prune_branch_keeps_shortcuts_along_the_kept_path() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15));
+    let n3 = tree.play_child(n2, Move::play(Color::Black, 9, 9));
+    let n4 = tree.play_child(n3, Move::play(Color::White, 9, 10));
+    let side = tree.play_child(n1, Move::play(Color::White, 16, 16));
+    tree.add_shortcut(n1, n4);
+    assert!(tree.prune_branch(n4));
+    // via node n2 survived, so the shortcut stays valid for redo jumps
+    assert_eq!(tree.node(n1).shortcuts_to, vec![(n4, n2)]);
+    assert_eq!(tree.node(n4).shortcut_from, Some(n1));
+    assert!(!tree.nodes_in_tree().contains(&side));
+}
+
+#[test]
+fn new_game_tree_stamps_dt_date() {
+    let tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let dt = tree.node(tree.root).get_property("DT").unwrap().to_string();
+    assert!(
+        chrono::NaiveDate::parse_from_str(&dt, "%Y-%m-%d").is_ok(),
+        "DT must be an ISO date, got {dt}"
+    );
+    // parsed trees keep whatever the file said instead
+    let parsed = crate::sgf::parse_sgf("(;GM[1]FF[4]SZ[19]DT[2024-01-15];B[aa])").unwrap();
+    assert_eq!(
+        parsed.node(parsed.root).get_property("DT"),
+        Some("2024-01-15")
+    );
 }
 
 #[test]
@@ -394,7 +474,11 @@ fn set_analysis_kt_roundtrip_parent_child_no_duplicate_pv() {
 fn handicap_game_sets_initial_player_white() {
     let mut tree = GameTree::new(BoardSize::square(19), 0.5, Ruleset::Japanese);
     tree.place_handicap_stones(4);
-    assert_eq!(tree.initial_player, Color::White, "4-stone handicap: W first");
+    assert_eq!(
+        tree.initial_player,
+        Color::White,
+        "4-stone handicap: W first"
+    );
     assert_eq!(tree.next_player(tree.root), Color::White);
     let n1 = tree.play_child(tree.root, Move::play(Color::White, 3, 3));
     assert_eq!(tree.node(n1).player(), Some(Color::White));
@@ -410,4 +494,53 @@ fn tsumego_pl_and_ab_first_move_black() {
     // explicit PL on root
     let tree = parse_sgf("(;GM[1]FF[4]SZ[19]PL[W];B[aa])").unwrap();
     assert_eq!(tree.initial_player, Color::White);
+}
+
+#[test]
+fn delete_branch_guards_and_shortcut_backreference_cleanup() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15));
+    let n3 = tree.play_child(n2, Move::play(Color::Black, 9, 9));
+    // out-of-range ids are rejected instead of panicking on the slice index
+    assert_eq!(tree.delete_branch(NodeId(9999)), None);
+    // shortcuts whose TARGET or VIA node sit inside the soon-deleted subtree
+    // are dropped from the surviving side, and the deleted nodes lose their
+    // back-references
+    let n4 = tree.play_child(n3, Move::play(Color::White, 9, 10));
+    tree.add_shortcut(tree.root, n3); // via n1, target n3
+    tree.add_shortcut(n2, n4); // via n3, target n4
+    assert_eq!(tree.delete_branch(n2), Some(n1));
+    // n2's subtree (n2, n3, n4) is gone from the tree proper
+    assert!(!tree.nodes_in_tree().contains(&n2));
+    assert!(!tree.nodes_in_tree().contains(&n3));
+    assert!(!tree.nodes_in_tree().contains(&n4));
+    // root's shortcut targeted n3 (deleted) -> dropped
+    assert!(tree.node(tree.root).shortcuts_to.is_empty());
+    // deleted nodes no longer point back anywhere
+    assert!(tree.node(n3).shortcut_from.is_none());
+    assert!(tree.node(n4).shortcut_from.is_none());
+    assert!(tree.node(n1).shortcut_from.is_none());
+}
+
+#[test]
+fn prune_branch_rejects_dangling_parent_path() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15));
+    let side = tree.play_child(tree.root, Move::play(Color::Black, 2, 2));
+    // simulate earlier surgery: side keeps a parent pointer but is no longer
+    // listed in root.children
+    tree.node_mut(tree.root).children.retain(|&c| c != side);
+    // pruning to the dangling node must be refused, not empty root.children
+    assert!(!tree.prune_branch(side));
+    assert_eq!(
+        tree.node(tree.root).children,
+        vec![n1],
+        "root children intact"
+    );
+    // and a healthy prune keeps the path intact (root -> n1 -> n2)
+    assert!(tree.prune_branch(n2));
+    assert_eq!(tree.node(tree.root).children, vec![n1]);
+    assert_eq!(tree.node(n1).children, vec![n2]);
 }

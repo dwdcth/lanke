@@ -19,6 +19,61 @@ use crate::i18n::{tr_inline, tr_key, tr_ui};
 use crate::theme::{BOARD_THEMES, BoardTheme};
 use crate::views::modals::ModalId;
 
+/// Open a URL with the platform browser. CPUI 0.4.3 has no hyperlink /
+/// open-url widget, so this is the single shared spawner for the main menu
+/// drawer, the contribute dialog and the engine recovery dialog (tests stay
+/// inert). Desktop platforms use their opener; other unixes fall back to
+/// `xdg-open`, and remaining platforms are a no-op.
+pub(crate) fn open_external_url(url: &str) {
+    #[cfg(test)]
+    {
+        let _ = url;
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(not(test), target_os = "linux"))]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(not(test), target_os = "windows"))]
+    {
+        // The empty "" title keeps URLs with scheme separators from being
+        // swallowed as the window title by `start`.
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(
+        not(test),
+        all(unix, not(any(target_os = "macos", target_os = "linux")))
+    ))]
+    {
+        // BSD & friends: xdg-open is the de-facto standard opener.
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 /// Top bar matching the KaTrain analysis screenshot: `[≡ 文件]` dropdown +
 /// 5 overlay quick toggles + `[分析选项 ▾]` dropdown + right-aligned
 /// `[对弈 | 分析]` segmented switch + compact settings/theme/lang/engine badge.
@@ -61,6 +116,48 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         compact_settings(ui, ctrl, state, lang);
         engine_badge(ui, ctrl);
     });
+}
+
+/// M5-55: compact pause/stop quick controls shown next to the lock badge in
+/// the status bar while contributing (upstream esc stop / P pause,
+/// __main__.py:770-776,784-785).
+fn contribute_quick_buttons(ui: &mut Ui<'_>, ctrl: &mut AppController) {
+    let lang = ctrl.config.general.parsed_lang();
+    let paused = ctrl
+        .contribute
+        .engine
+        .as_ref()
+        .is_some_and(|e| e.is_paused());
+    let mut pause_btn = ui
+        .button("")
+        .icon(if paused {
+            IconName::Play
+        } else {
+            IconName::Pause
+        })
+        .small()
+        .ghost();
+    if paused {
+        pause_btn = pause_btn.variant(ButtonVariant::Secondary);
+    }
+    let tip = if paused {
+        tr_ui(lang, "timer:resume")
+    } else {
+        tr_ui(lang, "timer:pause")
+    };
+    if pause_btn.tooltip(tip).clicked() {
+        ctrl.dispatch(UserAction::ToggleContributePause);
+    }
+    if ui
+        .button("")
+        .icon(IconName::Stop)
+        .small()
+        .ghost()
+        .tooltip(tr_ui(lang, "contrib:stop"))
+        .clicked()
+    {
+        ctrl.dispatch(UserAction::StopContribute);
+    }
 }
 
 /// Left main menu trigger opening the upstream-aligned slide-out drawer.
@@ -299,7 +396,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             .tooltip(tr_ui(lang, "board_theme"))
             .clicked()
         {
-            let current = BoardTheme::from_config(&ctrl.config.trainer.theme);
+            let current = BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
             let next = BOARD_THEMES
                 .iter()
                 .map(|(_, theme)| *theme)
@@ -307,7 +404,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 .skip_while(|&t| t != current)
                 .nth(1)
                 .unwrap_or(BoardTheme::ClassicWood);
-            ctrl.config.trainer.theme = next.key().to_string();
+            ctrl.config.ui_state.board_theme = next.key().to_string();
             ctrl.persist_config();
             ctrl.bump_board();
         }
@@ -378,8 +475,9 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
 }
 
 /// Bottom status bar: engine status (with GPU tuning notice), queue count,
-/// total visits + v/s, ruleset & komi.
-pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
+/// total visits + v/s, ruleset & komi; M5-53: live contribute status string
+/// plus the M5-55 lock badge while contributing.
+pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let status_text = match &ctrl.engine_status {
@@ -394,7 +492,12 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
             format!("{}: {msg}", tr_ui(lang, "engine_error"))
         }
     };
-    let visits = ctrl.game.tree.node(ctrl.game.current).analysis.root_visits();
+    let visits = ctrl
+        .game
+        .tree
+        .node(ctrl.game.current)
+        .analysis
+        .root_visits();
     let visits_text = if visits > 0 {
         format!(
             "{} {}",
@@ -419,17 +522,43 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
     } else {
         String::new()
     };
+    // M5-53: the contribute engine's live status line (uploaded / in buffer /
+    // shown / moves / visits, upstream contribute_engine.py:142-143). The
+    // engine string is multi-line with a trailing newline; the status bar is
+    // a single-line row, so fold whitespace and let it truncate.
+    let contribute_text = ctrl
+        .contribute_status()
+        .map(|status| status.split_whitespace().collect::<Vec<_>>().join(" "));
+    let locked = ctrl.contribute.gui_locked();
     ui.container(
         Style::row()
             .w_fill()
             .px(10)
             .py(3)
             .gap(12)
+            .items_center()
             .bg(t.muted)
             .border(1, t.border),
     )
     .children(|ui| {
         ui.text(status_text).text_sm();
+        if let Some(contribute) = contribute_text {
+            ui.text(contribute)
+                .text_sm()
+                .text_color(t.warning)
+                .truncate();
+        }
+        if locked {
+            // Short badge word — the full "gui-locked" upstream template
+            // carries an {action} placeholder and never fits the bar.
+            badge_pill(
+                ui,
+                &tr_ui(lang, "contrib:locked_badge"),
+                t.danger,
+                t.foreground,
+            );
+            contribute_quick_buttons(ui, ctrl);
+        }
         if !queue_text.is_empty() {
             ui.text(queue_text).text_sm().muted();
         }

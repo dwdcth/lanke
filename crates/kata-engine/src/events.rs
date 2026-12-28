@@ -1,5 +1,5 @@
-use kata_core::{AnalysisResponse, Move, RegionOfInterest};
 use kata_core::NodeId;
+use kata_core::{AnalysisResponse, Move, RegionOfInterest};
 use std::sync::Arc;
 
 use crate::protocol::QueryId;
@@ -52,6 +52,9 @@ pub enum EngineEvent {
         allow_recovery: bool,
     },
     StderrLine(String),
+    /// Warning carried by an engine response payload (`warning` field) —
+    /// surfaced, but processing continues (`remote_engine.py:460-469`, M5-34).
+    RemoteWarning(String),
     QueriesRemaining(usize),
 }
 

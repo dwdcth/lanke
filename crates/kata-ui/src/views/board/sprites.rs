@@ -8,8 +8,9 @@ use crate::theme::{BoardTheme, stone_base, stone_shadow, stone_specular};
 
 /// Deterministic per-pixel noise in 0..1 (hash of coordinates).
 fn noise2(x: i32, y: i32, seed: i32) -> f32 {
-    let mut h =
-        x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ seed.wrapping_mul(2246822519_u32 as i32);
+    let mut h = x.wrapping_mul(374761393)
+        ^ y.wrapping_mul(668265263)
+        ^ seed.wrapping_mul(2246822519_u32 as i32);
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
@@ -24,6 +25,63 @@ pub struct Rgba {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// M8-15: bilinear upscale of a straight-alpha RGBA control grid, e.g. the
+/// `(N+2)^2` ownership lattice, to a device-resolution texture. Replaces the
+/// upstream Kivy linear-filtered `Texture` (cpui's `pixels_scaled` is
+/// unfiltered/nearest, so the smooth gradient must be baked in here).
+///
+/// Destination pixel centers are mapped into the source grid by area
+/// (`u = (x + 0.5) * gw / dw - 0.5`) so texel centers stay aligned with the
+/// intersections the caller laid out; sampling clamps at the edges.
+pub fn bilinear_upscale(src: &[u8], gw: u32, gh: u32, dw: u32, dh: u32) -> Rgba {
+    let gw = gw.max(1);
+    let gh = gh.max(1);
+    let dw = dw.max(1);
+    let dh = dh.max(1);
+    let mut rgba = Vec::with_capacity(dw as usize * dh as usize * 4);
+    let fx = gw as f32 / dw as f32;
+    let fy = gh as f32 / dh as f32;
+    for y in 0..dh {
+        // Continuous source coordinate of this destination pixel center.
+        let sy = (y as f32 + 0.5) * fy - 0.5;
+        let y0 = sy.floor().clamp(0.0, (gh - 1) as f32) as usize;
+        let y1 = (y0 + 1).min(gh as usize - 1);
+        let ty = (sy - y0 as f32).clamp(0.0, 1.0);
+        for x in 0..dw {
+            let sx = (x as f32 + 0.5) * fx - 0.5;
+            let x0 = sx.floor().clamp(0.0, (gw - 1) as f32) as usize;
+            let x1 = (x0 + 1).min(gw as usize - 1);
+            let tx = (sx - x0 as f32).clamp(0.0, 1.0);
+            let base = |ix: usize, iy: usize| -> [f32; 4] {
+                let i = (iy * gw as usize + ix) * 4;
+                [
+                    src[i] as f32,
+                    src[i + 1] as f32,
+                    src[i + 2] as f32,
+                    src[i + 3] as f32,
+                ]
+            };
+            let c00 = base(x0, y0);
+            let c10 = base(x1, y0);
+            let c01 = base(x0, y1);
+            let c11 = base(x1, y1);
+            let put = |v: f32| (v.clamp(0.0, 255.0) + 0.5) as u8;
+            let mut px = [0u8; 4];
+            for c in 0..4 {
+                let top = c00[c] + (c10[c] - c00[c]) * tx;
+                let bottom = c01[c] + (c11[c] - c01[c]) * tx;
+                px[c] = put(top + (bottom - top) * ty);
+            }
+            rgba.extend_from_slice(&px);
+        }
+    }
+    Rgba {
+        width: dw,
+        height: dh,
+        rgba,
+    }
 }
 
 /// Render the wooden board surface at physical resolution `w` x `h`.

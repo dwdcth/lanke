@@ -12,8 +12,9 @@
 //! rate-limiting and a hard concurrency cap so rapid moves never pile up.
 //! Under `#[cfg(test)]`, playback is a strict no-op.
 
+use rand::Rng;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,13 +30,15 @@ const CAPTURE_WAV: (&str, &[u8]) = (
     include_bytes!("../assets/sounds/capturing.wav"),
 );
 const COUNTDOWN_NAME: &str = "countdownbeep.wav";
+/// Half-volume countdown variant gets its own cache filename so the two
+/// synthesized byte blobs never overwrite each other on disk.
+const COUNTDOWN_SOFT_NAME: &str = "countdownbeep-soft.wav";
 const EXCEEDED_NAME: &str = "boing.wav";
 
 const SAMPLE_RATE: u32 = 44_100;
 const MIN_STONE_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_CONCURRENT_PLAYERS: usize = 4;
 
-static STONE_SEQ: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_PLAYERS: AtomicUsize = AtomicUsize::new(0);
 static LAST_STONE_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
@@ -47,11 +50,15 @@ impl SoundPlayer {
         Self
     }
 
+    /// M10-01: pick one of the five embedded stone WAVs at random, exactly
+    /// like upstream `play_sound(random.choice(Theme.STONE_SOUNDS))`
+    /// (`__main__.py:463`). A user override file still wins: the random pick
+    /// only chooses the embedded asset *name* handed to the resolver.
     pub fn play_stone(&self) {
         if !allow_stone_now() {
             return;
         }
-        let idx = STONE_SEQ.fetch_add(1, Ordering::Relaxed) % STONE_WAVS.len();
+        let idx = rand::thread_rng().gen_range(0..STONE_WAVS.len());
         let (name, bytes) = STONE_WAVS[idx];
         play_bytes(name, bytes);
     }
@@ -68,16 +75,38 @@ impl SoundPlayer {
         // KaTrain ships no default mistake sound; reserved for user files.
     }
 
-    pub fn play_countdown(&self) {
-        static WAV: OnceLock<Vec<u8>> = OnceLock::new();
-        let bytes = WAV.get_or_init(|| synth_tone_wav(880.0, 880.0, 80, 0.28));
-        play_bytes(COUNTDOWN_NAME, bytes);
+    /// M10-03: countdown beep tiered like upstream
+    /// `play_sound(Theme.COUNTDOWN_SOUND, volume=0.5 if periods_rem > 1 else 1)`
+    /// (`controlspanel.py:247`) — softer while more than one byo-yomi period
+    /// remains, full volume on the last one. The cadence itself (one beep per
+    /// second over the final 10s, main time and byo-yomi alike) comes from the
+    /// controller's `tick_timers`, which is frozen in this wave; upstream
+    /// instead starts a continuous beep at 5.2s remaining in byo-yomi only.
+    pub fn play_countdown(&self, final_period: bool) {
+        static WAV_FULL: OnceLock<Vec<u8>> = OnceLock::new();
+        static WAV_SOFT: OnceLock<Vec<u8>> = OnceLock::new();
+        if final_period {
+            let bytes = WAV_FULL.get_or_init(|| synth_tone_wav(880.0, 880.0, 80, 0.28));
+            play_bytes(COUNTDOWN_NAME, bytes);
+        } else {
+            let bytes = WAV_SOFT.get_or_init(|| synth_tone_wav(880.0, 880.0, 80, 0.13));
+            play_bytes(COUNTDOWN_SOFT_NAME, bytes);
+        }
     }
 
     pub fn play_time_exceeded(&self) {
         static WAV: OnceLock<Vec<u8>> = OnceLock::new();
         let bytes = WAV.get_or_init(|| synth_tone_wav(520.0, 340.0, 220, 0.35));
         play_bytes(EXCEEDED_NAME, bytes);
+    }
+
+    /// M10-04: "move too fast" rejection boing (upstream
+    /// `MINIMUM_TIME_PASSED_SOUND` at `controlspanel.py:232`). Upstream ships
+    /// a single `boing.wav` asset shared with the time-exceeded alert, so this
+    /// plays the same embedded blob; the volume distinction (upstream 0.1)
+    /// would need per-volume cache files and is dropped.
+    pub fn play_boing(&self) {
+        self.play_time_exceeded();
     }
 }
 
@@ -99,7 +128,12 @@ fn allow_stone_now() -> bool {
 /// Resolve a sound asset to a local file path: prefer a user override under
 /// `~/.katrain/sounds/<name>`, otherwise materialize the embedded bytes into
 /// `cache_dir/<name>` when missing or size-mismatched.
-fn ensure_sound_file_in(cache_dir: &Path, user_dir: Option<&Path>, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+fn ensure_sound_file_in(
+    cache_dir: &Path,
+    user_dir: Option<&Path>,
+    name: &str,
+    bytes: &[u8],
+) -> Option<PathBuf> {
     if let Some(dir) = user_dir {
         let custom = dir.join(name);
         if custom.is_file() {
@@ -107,8 +141,8 @@ fn ensure_sound_file_in(cache_dir: &Path, user_dir: Option<&Path>, name: &str, b
         }
     }
     let path = cache_dir.join(name);
-    let already_ok = std::fs::metadata(&path)
-        .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64);
+    let already_ok =
+        std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64);
     if !already_ok {
         std::fs::create_dir_all(cache_dir).ok()?;
         let tmp = path.with_extension("wav.part");
@@ -120,32 +154,36 @@ fn ensure_sound_file_in(cache_dir: &Path, user_dir: Option<&Path>, name: &str, b
 
 #[cfg(not(test))]
 fn play_bytes(name: &str, bytes: &[u8]) {
-    let prev = ACTIVE_PLAYERS.fetch_add(1, Ordering::AcqRel);
+    let prev = ACTIVE_PLAYERS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if prev >= MAX_CONCURRENT_PLAYERS {
-        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
         return;
     }
     let cache_dir = std::env::temp_dir().join("katrain-rs-sounds");
     let user_dir = kata_engine::local::katrain_data_dir().join("sounds");
     let Some(path) = ensure_sound_file_in(&cache_dir, Some(&user_dir), name, bytes) else {
-        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
         return;
     };
     let spawned = std::thread::Builder::new()
         .name("kata-sound".into())
         .spawn(move || {
             play_file_os(&path);
-            ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+            ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
         });
     if spawned.is_err() {
-        ACTIVE_PLAYERS.fetch_sub(1, Ordering::Release);
+        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
     }
 }
 
 #[cfg(test)]
 fn play_bytes(_name: &str, _bytes: &[u8]) {
     // Keep tests silent and side-effect free.
-    let _ = (&ACTIVE_PLAYERS, MAX_CONCURRENT_PLAYERS, ensure_sound_file_in);
+    let _ = (
+        &ACTIVE_PLAYERS,
+        MAX_CONCURRENT_PLAYERS,
+        ensure_sound_file_in,
+    );
 }
 
 #[cfg(all(not(test), target_os = "macos"))]

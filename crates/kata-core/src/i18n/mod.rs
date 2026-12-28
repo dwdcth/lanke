@@ -345,4 +345,77 @@ mod tests {
             assert_ne!(en, key, "missing en translation for {key}");
         }
     }
+
+    #[test]
+    fn traditional_terminology_overrides() {
+        // zh-CN / zh-TW traditional Go terms layered over the upstream .po
+        assert_eq!(tr(Lang::ZhCn, "Opening"), "布局");
+        assert_eq!(tr(Lang::ZhTw, "Opening"), "佈局");
+        assert_eq!(tr(Lang::ZhCn, "Endgame"), "官子");
+        assert_eq!(tr(Lang::ZhTw, "Endgame"), "官子");
+        assert_eq!(
+            tr_format(
+                Lang::ZhCn,
+                "Info:PV",
+                &[("pv", FmtArg::Text("D4,Q16".into()))]
+            ),
+            "变化图: D4,Q16"
+        );
+        assert_eq!(
+            tr_format(Lang::ZhTw, "Info:PV", &[("pv", FmtArg::Text("D4".into()))]),
+            "變化圖: D4"
+        );
+        assert_eq!(
+            tr_format(
+                Lang::ZhCn,
+                "Info:undo predicted PV",
+                &[("pv", FmtArg::Text("Q16".into()))]
+            ),
+            "推荐变化图: Q16"
+        );
+        assert_eq!(
+            tr_format(
+                Lang::ZhTw,
+                "Info:undo predicted PV",
+                &[("pv", FmtArg::Text("Q16".into()))]
+            ),
+            "推薦變化圖: Q16"
+        );
+        assert_eq!(tr(Lang::ZhCn, "ai:human"), "拟人棋风");
+        assert_eq!(tr(Lang::ZhTw, "ai:human"), "擬人棋風");
+        assert_eq!(tr(Lang::ZhCn, "engine:humanlike_model"), "拟人棋风模型路径");
+        assert_eq!(tr(Lang::ZhTw, "engine:humanlike_model"), "擬人棋風模型路徑");
+        let (cn_model, tw_model) = ("拟人棋风模型", "擬人棋風模型");
+        assert!(tr(Lang::ZhCn, "human model required").contains(cn_model));
+        assert!(tr(Lang::ZhTw, "human model required").contains(tw_model));
+        assert!(tr(Lang::ZhCn, "human model no policy").contains(cn_model));
+        assert!(tr(Lang::ZhTw, "human model no policy").contains(tw_model));
+        assert!(tr(Lang::ZhCn, "human model prompt").contains(cn_model));
+        assert!(tr(Lang::ZhTw, "human model prompt").contains(tw_model));
+        assert!(tr(Lang::ZhCn, "setup position explanation").contains("官子"));
+        assert!(tr(Lang::ZhTw, "setup position explanation").contains("官子"));
+        assert!(!tr(Lang::ZhCn, "setup position explanation").contains("终盘"));
+        assert_eq!(tr(Lang::ZhCn, "stone_scoring"), "古谱数子规则");
+        assert_eq!(tr(Lang::ZhTw, "stone_scoring"), "古譜數子規則");
+        assert_eq!(
+            tr_format(
+                Lang::ZhCn,
+                "gui-locked",
+                &[("action", FmtArg::Text("save".into()))]
+            ),
+            "在分布式自我对弈训练模式中，不允许save操作。请先停止贡献以退出此模式。"
+        );
+        assert_eq!(
+            tr_format(
+                Lang::En,
+                "gui-locked",
+                &[("action", FmtArg::Text("save".into()))]
+            ),
+            "Action save not allowed in distributed self-play training mode. Stop contributing to leave this mode."
+        );
+        // other languages keep their upstream .po values untouched
+        assert_eq!(tr(Lang::En, "Opening"), "Opening");
+        assert_eq!(tr(Lang::En, "Info:PV"), "PV: {pv}");
+        assert_eq!(tr(Lang::Jp, "Endgame"), "終盤");
+    }
 }

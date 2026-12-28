@@ -129,6 +129,10 @@ fn alternatives_avoid_moves(tree: &GameTree, node_id: kata_core::NodeId) -> Vec<
 ///
 /// `base_priority` is the per-game priority offset maintained by `AnalysisClient`
 /// (`engine.py:127`, bumped by `on_new_game`), so finished games always outrank older ones.
+///
+/// Returns `Ok(None)` when the path from the root contains AE (clear placement)
+/// commands: upstream logs one debug line and silently drops such requests
+/// (`engine.py:466-469`, M5-21) — no query is sent and no error surfaces.
 pub fn build_analysis_query(
     id: String,
     tree: &GameTree,
@@ -136,13 +140,16 @@ pub fn build_analysis_query(
     config: &EngineConfig,
     base_priority: i32,
     opts: &QueryOptions,
-) -> Result<AnalysisQuery, EngineError> {
+) -> Result<Option<AnalysisQuery>, EngineError> {
     let path = tree.nodes_from_root(node_id);
     for &nid in &path {
         if !tree.node(nid).clear_placements.is_empty() {
-            return Err(EngineError::Protocol(format!(
-                "not analyzing node {node_id:?}: AE (clear placement) commands in path from root"
-            )));
+            // Silent skip (M5-21): "Not analyzing node as there are AE commands in
+            // the path" — debug-only upstream, never an error.
+            crate::debug_log::append_engine_log(&format!(
+                "Not analyzing node {node_id:?}: AE (clear placement) commands in path from root"
+            ));
+            return Ok(None);
         }
     }
 
@@ -197,7 +204,7 @@ pub fn build_analysis_query(
     }
 
     let next_move_present = opts.next_move.is_some();
-    Ok(AnalysisQuery {
+    Ok(Some(AnalysisQuery {
         id,
         rules: tree.ruleset.to_katago_json(),
         priority: base_priority + opts.priority,
@@ -215,7 +222,7 @@ pub fn build_analysis_query(
         override_settings,
         report_during_search_every: opts.report_every,
         avoid_moves: avoid,
-    })
+    }))
 }
 
 /// Canonical signature used to decide whether an active pondering query can be kept running
@@ -270,7 +277,8 @@ mod tests {
         let (tree, node) = tree_with_moves();
         let opts = QueryOptions::standard();
         let query = build_analysis_query("QUERY:1".into(), &tree, node, &engine_config(), 0, &opts)
-            .expect("query builds");
+            .expect("query builds")
+            .expect("no AE in path");
         let v: serde_json::Value = serde_json::to_value(&query).unwrap();
         assert_eq!(v["id"], json!("QUERY:1"));
         assert_eq!(v["rules"], json!("japanese"));
@@ -312,8 +320,9 @@ mod tests {
         }
         tree.initial_player = Color::White;
         let opts = QueryOptions::standard();
-        let query =
-            build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts).unwrap();
+        let query = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         let v: serde_json::Value = serde_json::to_value(&query).unwrap();
         assert_eq!(v["initialStones"], json!([["B", "C3"], ["B", "G7"]]));
         assert_eq!(v["initialPlayer"], json!("W"));
@@ -322,11 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn clear_placements_rejected_cleanly() {
+    fn clear_placements_silently_skips_the_request() {
         let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
         let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
         tree.node_mut(n1).clear_placements.push(Coord::new(3, 3));
-        let err = build_analysis_query(
+        // M5-21: AE in path from root → Ok(None) (silent skip), never an error
+        // (upstream engine.py:466-469 logs debug and returns).
+        let skipped = build_analysis_query(
             "Q".into(),
             &tree,
             n1,
@@ -334,11 +345,21 @@ mod tests {
             0,
             &QueryOptions::standard(),
         )
-        .unwrap_err();
-        match err {
-            EngineError::Protocol(msg) => assert!(msg.contains("AE"), "message: {msg}"),
-            other => panic!("expected Protocol error, got {other:?}"),
-        }
+        .unwrap();
+        assert!(skipped.is_none());
+        // a clean sibling node still builds
+        let n2 = tree.play_child(tree.root, Move::play(Color::Black, 4, 4));
+        let built = build_analysis_query(
+            "Q".into(),
+            &tree,
+            n2,
+            &engine_config(),
+            0,
+            &QueryOptions::standard(),
+        )
+        .unwrap()
+        .expect("no AE in path");
+        assert_eq!(built.moves.len(), 1);
     }
 
     #[test]
@@ -353,6 +374,7 @@ mod tests {
         assert_eq!(
             build_analysis_query("Q".into(), &tree, node, &cfg, 0, &explicit)
                 .unwrap()
+                .unwrap()
                 .max_visits,
             1234
         );
@@ -364,6 +386,7 @@ mod tests {
         assert_eq!(
             build_analysis_query("Q".into(), &tree, node, &cfg, 0, &fast)
                 .unwrap()
+                .unwrap()
                 .max_visits,
             25
         );
@@ -372,7 +395,9 @@ mod tests {
             time_limit: false,
             ..QueryOptions::standard()
         };
-        let q = build_analysis_query("Q".into(), &tree, node, &cfg, 0, &no_time_limit).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, node, &cfg, 0, &no_time_limit)
+            .unwrap()
+            .unwrap();
         let v: serde_json::Value = serde_json::to_value(&q).unwrap();
         assert!(v["overrideSettings"].get("maxTime").is_none());
     }
@@ -384,7 +409,9 @@ mod tests {
             next_move: Some(Move::play(Color::Black, 4, 4)),
             ..QueryOptions::standard()
         };
-        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         let v: serde_json::Value = serde_json::to_value(&q).unwrap();
         assert_eq!(v["moves"].as_array().unwrap().len(), 3);
         assert_eq!(v["moves"][2], json!(["B", "E5"]));
@@ -418,7 +445,9 @@ mod tests {
             find_alternatives: true,
             ..QueryOptions::standard()
         };
-        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         assert_eq!(q.avoid_moves.len(), 1);
         let avoid = &q.avoid_moves[0];
         assert_eq!(avoid.player, "B", "next player after W move");
@@ -439,7 +468,9 @@ mod tests {
             region_of_interest: Some(roi),
             ..QueryOptions::standard()
         };
-        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         assert_eq!(q.avoid_moves.len(), 2);
         let players: Vec<&str> = q.avoid_moves.iter().map(|a| a.player.as_str()).collect();
         assert_eq!(players, vec!["B", "W"]);
@@ -463,7 +494,9 @@ mod tests {
             extra_settings: extra,
             ..QueryOptions::standard()
         };
-        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         let v: serde_json::Value = serde_json::to_value(&q).unwrap();
         assert_eq!(v["overrideSettings"]["wideRootNoise"], json!(0.3));
         assert_eq!(
@@ -482,6 +515,7 @@ mod tests {
         let (tree, node) = tree_with_moves();
         let opts = QueryOptions::standard();
         let a = build_analysis_query("QUERY:1".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
             .unwrap();
         let mut b = a.clone();
         b.id = "QUERY:99".into();
@@ -502,8 +536,7 @@ mod tests {
         assert_eq!(v["id"], json!("QUERY:8"));
         assert_eq!(v["action"], json!("terminate"));
         assert_eq!(v["terminateId"], json!("QUERY:7"));
-        let v: serde_json::Value =
-            serde_json::from_str(&terminate_all_json("QUERY:9")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&terminate_all_json("QUERY:9")).unwrap();
         assert_eq!(v["id"], json!("QUERY:9"));
         assert_eq!(v["action"], json!("terminate_all"));
         assert!(v.get("terminateId").is_none());
@@ -522,8 +555,9 @@ mod tests {
         tree.nodes
             .push(GameNode::new(NodeId(1), Some(tree.root), 1));
         let opts = QueryOptions::standard();
-        let q =
-            build_analysis_query("Q".into(), &tree, tree.root, &engine_config(), 0, &opts).unwrap();
+        let q = build_analysis_query("Q".into(), &tree, tree.root, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
         assert_eq!(q.rules, json!({"suicide": true, "ko": "SITUATIONAL"}));
     }
 }

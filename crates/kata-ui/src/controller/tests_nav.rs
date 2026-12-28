@@ -21,7 +21,6 @@ fn undo_redo_navigation() {
     assert_eq!(ctrl.game.current, NodeId(0), "jump to root");
 }
 
-
 #[test]
 fn overlays_toggle_per_mode() {
     let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
@@ -39,7 +38,6 @@ fn overlays_toggle_per_mode() {
     ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Coordinates));
     assert!(!ctrl.show_coords);
 }
-
 
 #[test]
 fn roi_selection_flows_into_queries() {
@@ -62,7 +60,6 @@ fn roi_selection_flows_into_queries() {
     ctrl.dispatch(UserAction::SelectRoi(None));
     assert_eq!(ctrl.game.region_of_interest, None);
 }
-
 
 #[test]
 fn extra_analysis_kinds_map_to_queries() {
@@ -87,7 +84,6 @@ fn extra_analysis_kinds_map_to_queries() {
     assert!(engine.requests().len() >= base + 3);
 }
 
-
 #[test]
 fn reanalyze_game_covers_all_nodes() {
     let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
@@ -108,7 +104,6 @@ fn reanalyze_game_covers_all_nodes() {
     assert!(requests[base..].iter().all(|r| r.visits == Some(800)));
 }
 
-
 #[test]
 fn reanalyze_range_filters_by_depth() {
     let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
@@ -123,11 +118,19 @@ fn reanalyze_range_filters_by_depth() {
         move_range: Some((0, 1)),
     });
     let reanalyzed: Vec<NodeId> = engine.requests()[base..].iter().map(|r| r.node).collect();
-    assert!(reanalyzed.contains(&NodeId(0)) && reanalyzed.contains(&NodeId(1)));
+    // M7-09 upstream semantics: popup move numbers are `depth - 1`
+    // (game.py:631), so range 0-1 covers moves 0 and 1 = depths 1 and 2 —
+    // the root (move -1) is excluded.
     assert!(
-        !reanalyzed.contains(&NodeId(2)),
+        reanalyzed.contains(&NodeId(1)) && reanalyzed.contains(&NodeId(2)),
+        "moves 0 and 1 are in range"
+    );
+    assert!(
+        !reanalyzed.contains(&NodeId(0)),
+        "root is never in a 0-based range"
+    );
+    assert!(
+        !reanalyzed.contains(&NodeId(3)),
         "move 2 is outside range 0-1"
     );
-    assert!(!reanalyzed.contains(&NodeId(3)));
 }
-

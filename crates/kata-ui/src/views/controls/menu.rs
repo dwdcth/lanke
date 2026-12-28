@@ -2,9 +2,6 @@
 //! Player Setup (Black/White human/teach/AI selectors), game/settings actions
 //! with shortcut hints, preferences, 10-language flag picker, and footer links.
 
-#[cfg(not(test))]
-use std::process::{Command, Stdio};
-
 use cpui::{Color, Font, IconName, Rect, Style, Ui};
 use kata_core::{Color as GoColor, Lang, PlayerType};
 
@@ -42,7 +39,9 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                             .ghost()
                             .clicked()
                         {
-                            open_external_url("https://github.com/sanderland/katrain#manual");
+                            super::open_external_url(
+                                "https://github.com/sanderland/katrain#manual",
+                            );
                         }
                         if ui
                             .button(tr_key(lang, "menu:support"))
@@ -51,7 +50,9 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                             .ghost()
                             .clicked()
                         {
-                            open_external_url("https://github.com/sanderland/katrain#contribute");
+                            super::open_external_url(
+                                "https://github.com/sanderland/katrain#contribute",
+                            );
                         }
                     });
                 let _ = t;
@@ -86,7 +87,34 @@ fn player_setup_card(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
     )
     .children(|ui| {
         section_title(ui, &tr_key(lang, "menu:playersetup"));
-        for color in [GoColor::Black, GoColor::White] {
+        for (ix, color) in [GoColor::Black, GoColor::White].into_iter().enumerate() {
+            // M9-06: swap-players shortcut between the two cards (upstream
+            // gui.kv:931-936 clickable stone, panels.py:91-94 `swap_players`).
+            if ix == 1 {
+                ui.row().w_fill().py(2).children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "menu:swapplayers"))
+                        .icon(IconName::ArrowLeftRight)
+                        .small()
+                        .variant(cpui::ButtonVariant::Secondary)
+                        .w_fill()
+                        .clicked()
+                    {
+                        let black = ctrl.game.player_info(GoColor::Black).clone();
+                        let white = ctrl.game.player_info(GoColor::White).clone();
+                        ctrl.dispatch(UserAction::UpdatePlayer {
+                            color: GoColor::Black,
+                            player_type: white.player_type,
+                            subtype: white.subtype,
+                        });
+                        ctrl.dispatch(UserAction::UpdatePlayer {
+                            color: GoColor::White,
+                            player_type: black.player_type,
+                            subtype: black.subtype,
+                        });
+                    }
+                });
+            }
             let info = ctrl.game.player_info(color).clone();
             let cur_ptype = if info.is_ai() { 1usize } else { 0usize };
             let mut next_ptype = cur_ptype;
@@ -129,17 +157,13 @@ fn player_setup_card(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
                     });
 
                     ui.column().w(92.0).gap(2).children(|ui| {
-                        ui.text(tr_key(lang, "player:type"))
-                            .text_size(11.0)
-                            .muted();
+                        ui.text(tr_key(lang, "player:type")).text_size(11.0).muted();
                         ui.select(&mut next_ptype, &type_options).w_fill();
                     });
 
                     ui.column().w_fill().gap(2).children(|ui| {
                         if next_ptype == 1 {
-                            ui.text(tr_key(lang, "aistrategy"))
-                                .text_size(11.0)
-                                .muted();
+                            ui.text(tr_key(lang, "aistrategy")).text_size(11.0).muted();
                             let valid = ai_metadata.iter().any(|m| m.key == next_subtype);
                             if !valid {
                                 next_subtype = fallback_ai.clone();
@@ -190,7 +214,12 @@ fn player_setup_card(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
 fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     let t = ui.theme();
     ui.column().w_fill().gap(2).children(|ui| {
-        if menu_action_row(ui, IconName::FilePlus, &tr_key(lang, "menu:newgame"), "Ctrl-N") {
+        if menu_action_row(
+            ui,
+            IconName::FilePlus,
+            &tr_key(lang, "menu:newgame"),
+            "Ctrl-N",
+        ) {
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::NewGame);
         }
@@ -201,11 +230,21 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 None => state.file.save_request = true,
             }
         }
-        if menu_action_row(ui, IconName::Download, &tr_key(lang, "menu:save-as"), "Ctrl-D") {
+        if menu_action_row(
+            ui,
+            IconName::Download,
+            &tr_key(lang, "menu:save-as"),
+            "Ctrl-D",
+        ) {
             ui.close_dialog(DLG_MAIN_MENU);
             state.file.save_request = true;
         }
-        if menu_action_row(ui, IconName::FolderOpen, &tr_key(lang, "menu:load"), "Ctrl-L") {
+        if menu_action_row(
+            ui,
+            IconName::FolderOpen,
+            &tr_key(lang, "menu:load"),
+            "Ctrl-L",
+        ) {
             ui.close_dialog(DLG_MAIN_MENU);
             state.file.open_request = true;
         }
@@ -229,7 +268,9 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 .w_fill()
                 .clicked()
             {
-                if let Some(text) = ui.clipboard_text() {
+                // Only clipboard text that actually looks like an SGF tree
+                // (same heuristic as the global Ctrl+V shortcut).
+                if let Some(text) = ui.clipboard_text().filter(|t| t.contains("(;")) {
                     ctrl.dispatch(UserAction::LoadSgfContent(text));
                 }
                 ui.close_dialog(DLG_MAIN_MENU);
@@ -261,6 +302,12 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         if menu_action_row(ui, IconName::Settings, &tr_key(lang, "menu:settings"), "F8") {
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Engine);
+        }
+        // M9-10: F9 distributed self-play training entry (upstream
+        // gui.kv:1048-1052 `menu:distributed` → contribute popup).
+        if menu_action_row(ui, IconName::Users, &tr_key(lang, "menu:distributed"), "F9") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Contribute);
         }
         ui.separator();
         ui.row()
@@ -478,36 +525,4 @@ fn draw_flag(ui: &mut Ui<'_>, lang: Lang) {
     });
 }
 
-fn open_external_url(url: &str) {
-    #[cfg(test)]
-    {
-        let _ = url;
-    }
-    #[cfg(all(not(test), target_os = "macos"))]
-    {
-        let _ = Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(all(not(test), target_os = "linux"))]
-    {
-        let _ = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(all(not(test), target_os = "windows"))]
-    {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-}
+// External links go through the shared `controls::open_external_url`.

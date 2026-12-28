@@ -404,7 +404,11 @@ fn ready_strategy_plays_without_query() {
     let before = engine.requests().len();
     ctrl.dispatch(UserAction::RequestAiMove);
     // no EXTRA ai query: only the standard post-move analysis of the new node
-    assert_eq!(engine.requests().len(), before + 1, "ready plan needs no ai query");
+    assert_eq!(
+        engine.requests().len(),
+        before + 1,
+        "ready plan needs no ai query"
+    );
     let mv = ctrl
         .game
         .tree
@@ -427,10 +431,9 @@ fn teaching_auto_undo_on_big_blunder() {
     let engine = TestEngine::new(sink, handler);
     let mut ctrl = AppController::new(test_config());
     ctrl.install_engine(engine.clone());
-    ctrl.ai_registry
-        .register(Arc::new(TestStrategy {
-            behavior: Mutex::new(StrategyBehavior::SelectFromAnalysis),
-        }));
+    ctrl.ai_registry.register(Arc::new(TestStrategy {
+        behavior: Mutex::new(StrategyBehavior::SelectFromAnalysis),
+    }));
     ctrl.mode = AppMode::Play;
     {
         let info = ctrl.game.player_info_mut(Color::Black);
@@ -553,6 +556,8 @@ fn new_game_resets_state_and_engine() {
         black_subtype: "game:normal".into(),
         white_type: PlayerType::Ai,
         white_subtype: "ai:default".into(),
+        black_name: None,
+        white_name: None,
     }));
     assert_eq!(ctrl.game.tree.board_size, BoardSize::square(13));
     assert_eq!(ctrl.game.current, NodeId(0));
@@ -767,6 +772,8 @@ fn new_game_with_black_ai_auto_plays_first_move() {
         black_subtype: "ai:default".to_string(),
         white_type: PlayerType::Human,
         white_subtype: "game:normal".to_string(),
+        black_name: None,
+        white_name: None,
     }));
     assert_eq!(ctrl.game.current, NodeId(0));
     assert_eq!(ctrl.pending_ai_node, Some(NodeId(0)));

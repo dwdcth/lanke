@@ -6,8 +6,10 @@
 //! One dedicated I/O thread owns the `tungstenite` WebSocket (reads and writes on a single
 //! thread — `WebSocket` is not `Sync`), polls with a 200 ms socket read timeout so it stays
 //! responsive to outgoing queries and shutdown, answers pings (tungstenite queues the pong
-//! automatically), sends keepalive pings when idle, and reconnects with exponential backoff
-//! (1s → 2s → 4s → … capped at 30s), emitting `StatusChanged(Reconnecting { attempt })` and
+//! automatically), sends keepalive pings when idle, and reconnects with LINEAR backoff
+//! (1s, 2s, 3s, … capped at 10s; 6 attempts — M5-33 aligned with upstream
+//! `RECONNECT_ATTEMPTS/RECONNECT_BACKOFF_S/RECONNECT_MAX_BACKOFF_S`,
+//! `remote_engine.py:40-42`), emitting `StatusChanged(Reconnecting { attempt })` and
 //! finally `TransportEvent::Reconnected` so `AnalysisClient` resends in-flight queries
 //! (`remote_engine.py:_reconnect_thread` / `_resend_outstanding`).
 
@@ -52,12 +54,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 /// Idle interval after which a keepalive ping is sent.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
-/// Reconnect backoff base: 1s, 2s, 4s, …
+/// Reconnect backoff base: linear 1s per attempt (`RECONNECT_BACKOFF_S`,
+/// `remote_engine.py:41`; M5-33 — upstream uses linear backoff, not exponential).
 const RECONNECT_BACKOFF_S: u64 = 1;
-/// Backoff growth cap.
-const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// Give up (and report the engine dead) after this many reconnect attempts.
-const MAX_RECONNECT_ATTEMPTS: u32 = 10;
+/// Backoff growth cap (`RECONNECT_MAX_BACKOFF_S`, `remote_engine.py:42`).
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(10);
+/// Give up (and report the engine dead) after this many reconnect attempts
+/// (`RECONNECT_ATTEMPTS = 6`, `remote_engine.py:40`).
+const MAX_RECONNECT_ATTEMPTS: u32 = 6;
 
 const STATE_DEAD: u8 = 0;
 const STATE_CONNECTING: u8 = 1;
@@ -196,47 +200,80 @@ fn io_loop(
         message: format!("Connected to remote KataGo at {url}"),
     });
 
-    session_loop(ws, &outgoing, &events_tx, &closing);
+    let outcome = session_loop(ws, &outgoing, &events_tx, &closing);
     if closing.load(Ordering::Acquire) {
         state.store(STATE_DEAD, Ordering::Release);
         return;
     }
-    reconnect_loop(url, &outgoing, &events_tx, &closing, &state);
+    let initial_error = outcome
+        .close_reason
+        .unwrap_or_else(|| "connection lost".to_string());
+    reconnect_loop(url, &outgoing, &events_tx, &closing, &state, initial_error);
 }
 
-/// Read/write pump over one live connection. Returns when the connection drops or the
-/// transport is closing.
+/// Why one `session_loop` run ended (P2 REVIEW_FIXES).
+#[derive(Debug, Default)]
+struct SessionOutcome {
+    /// At least one data frame (Text/Binary) was received — the server was
+    /// actually SERVING, not merely accepting connections and dropping them.
+    /// Drives whether the reconnect attempt counter may reset.
+    got_traffic: bool,
+    /// Close-frame reason when the server ended the session gracefully.
+    close_reason: Option<String>,
+}
+
+/// Read/write pump over one live connection. Returns when the connection drops
+/// or the transport is closing; the outcome carries whether any data was
+/// received plus the parsed close frame reason (M5-35) when the server ended
+/// the connection gracefully.
 fn session_loop(
     mut ws: WebSocket<MaybeTlsStream<TcpStream>>,
     outgoing: &Receiver<String>,
     events_tx: &Sender<TransportEvent>,
     closing: &AtomicBool,
-) {
+) -> SessionOutcome {
+    let mut outcome = SessionOutcome::default();
     let mut last_ping = Instant::now();
     loop {
         if closing.load(Ordering::Acquire) {
+            // Deliberate client shutdown: Close(None) — no status code or
+            // reason payload on OUR side (nothing is wrong with the session;
+            // only the server's Close frames carry diagnostic code+reason,
+            // see the `Message::Close` arm below).
             let _ = ws.close(None);
             let _ = ws.flush();
-            return;
+            return outcome;
         }
 
         // Send queued outgoing lines; we are the only thread touching the socket.
         while let Ok(line) = outgoing.try_recv() {
             if ws.send(Message::Text(line)).is_err() {
-                return;
+                return outcome;
             }
         }
 
         match ws.read() {
-            Ok(Message::Text(text)) => dispatch_lines(&text, events_tx),
+            Ok(Message::Text(text)) => {
+                outcome.got_traffic = true;
+                dispatch_lines(&text, events_tx);
+            }
             Ok(Message::Binary(bytes)) => {
+                outcome.got_traffic = true;
                 dispatch_lines(&String::from_utf8_lossy(&bytes), events_tx);
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => {} // pong is queued automatically
-            Ok(Message::Close(_)) | Err(Error::ConnectionClosed) => return,
+            // M5-35 (`remote_engine.py:404-411`): a Close frame carries a 2-byte
+            // status code + UTF-8 reason; both go into the disconnect error so
+            // the user sees e.g. "connection closed by server: 1011 try again".
+            Ok(Message::Close(frame)) => {
+                outcome.close_reason =
+                    frame.map(|f| format_close_reason(u16::from(f.code), &f.reason));
+                return outcome;
+            }
+            Err(Error::ConnectionClosed) => return outcome,
             Ok(Message::Frame(_)) => {}
             Err(e) if is_would_block(&e) => {} // idle poll tick
-            Err(_) => return,
+            Err(_) => return outcome,
         }
 
         // Flush queued pongs / writes and keep the connection alive during idle periods.
@@ -244,10 +281,21 @@ fn session_loop(
         if last_ping.elapsed() >= PING_INTERVAL {
             last_ping = Instant::now();
             if ws.send(Message::Ping(Vec::new())).is_err() {
-                return;
+                return outcome;
             }
             let _ = ws.flush();
         }
+    }
+}
+
+/// Format a WebSocket close frame into a disconnect reason string
+/// (`remote_engine.py:404-411`). Pure function.
+fn format_close_reason(code: u16, reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        format!("connection closed by server: status {code}")
+    } else {
+        format!("connection closed by server: {code} {reason}")
     }
 }
 
@@ -261,27 +309,31 @@ fn dispatch_lines(text: &str, events_tx: &Sender<TransportEvent>) {
     }
 }
 
-/// Reconnect with exponential backoff and report recovery via `TransportEvent::Reconnected`
-/// (`remote_engine.py:_reconnect_thread`). Successful reconnects resume `session_loop`; if that
-/// session drops again the attempt counter keeps growing instead of restarting (only deviation
-/// from upstream, which starts a fresh loop per disconnect).
+/// Reconnect with LINEAR backoff (M5-33, `remote_engine.py:174-219`:
+/// 6 attempts, `min(1s * attempt, 10s)`, counter restarting after every
+/// successful reconnect) and report recovery via `TransportEvent::Reconnected`.
+/// Successful reconnects resume `session_loop`; if that session drops again the
+/// attempt counter restarts (matching upstream's fresh loop per disconnect).
+///
+/// P2 REVIEW_FIXES: "successful" means the session actually SERVED at least
+/// one data frame. A server that accepts the WebSocket handshake and then
+/// immediately Close(s) without any message is NOT progress — resetting the
+/// counter on it would loop 6-attempts-and-reset forever. Such zero-traffic
+/// sessions keep the attempt counter running so the loop terminates.
 fn reconnect_loop(
     url: &str,
     outgoing: &Receiver<String>,
     events_tx: &Sender<TransportEvent>,
     closing: &Arc<AtomicBool>,
     state: &Arc<AtomicU8>,
+    mut error: String,
 ) {
-    let mut error = String::from("connection lost");
     // the counter restarts after every SUCCESSFUL reconnect so long sessions
     // never exhaust MAX_RECONNECT_ATTEMPTS (upstream starts a fresh loop)
     'outer: for _ in 0.. {
         for attempt in 1..=MAX_RECONNECT_ATTEMPTS {
-            let backoff = std::cmp::min(
-                Duration::from_secs(
-                    RECONNECT_BACKOFF_S.saturating_mul(1u64 << (attempt - 1).min(20)),
-                ),
-                RECONNECT_MAX_BACKOFF,
+            let backoff = Duration::from_secs(
+                (RECONNECT_BACKOFF_S * attempt as u64).min(RECONNECT_MAX_BACKOFF.as_secs()),
             );
             state.store(STATE_RECONNECTING, Ordering::Release);
             let _ = events_tx.send(TransportEvent::StatusChanged {
@@ -303,13 +355,19 @@ fn reconnect_loop(
                     while outgoing.try_recv().is_ok() {}
                     state.store(STATE_CONNECTED, Ordering::Release);
                     let _ = events_tx.send(TransportEvent::Reconnected);
-                    session_loop(ws, outgoing, events_tx, closing);
+                    let outcome = session_loop(ws, outgoing, events_tx, closing);
                     if closing.load(Ordering::Acquire) {
                         state.store(STATE_DEAD, Ordering::Release);
                         return;
                     }
-                    error = String::from("connection lost again");
-                    continue 'outer;
+                    error = outcome
+                        .close_reason
+                        .unwrap_or_else(|| "connection lost again".to_string());
+                    if outcome.got_traffic {
+                        continue 'outer; // genuinely served: fresh counter
+                    }
+                    // zero-traffic session: fall through and KEEP COUNTING —
+                    // the attempt was not a real success (P2, see doc comment)
                 }
                 Err(e) => error = e.to_string(),
             }
@@ -481,6 +539,127 @@ mod tests {
         ));
         let good = remote_config("ws://127.0.0.1:9001".into());
         assert!(WebSocketTransport::from_config(&good).is_ok());
+    }
+
+    #[test]
+    fn close_reason_formats_code_and_text() {
+        // M5-35 (remote_engine.py:404-411): RFC 6455 close payload carries a
+        // status code plus optional UTF-8 reason; both land in the message.
+        assert_eq!(
+            format_close_reason(1011, "server overloaded"),
+            "connection closed by server: 1011 server overloaded"
+        );
+        assert_eq!(
+            format_close_reason(1008, "  policy violation  "),
+            "connection closed by server: 1008 policy violation"
+        );
+        // empty / whitespace reason falls back to the bare status
+        assert_eq!(
+            format_close_reason(1000, ""),
+            "connection closed by server: status 1000"
+        );
+        assert_eq!(
+            format_close_reason(1000, "   "),
+            "connection closed by server: status 1000"
+        );
+    }
+
+    #[test]
+    fn server_close_frame_reaches_reconnect_status() {
+        // M5-35 wiring: a Close frame with code+reason must surface in the
+        // first Reconnecting status message (before any backoff sleep).
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = std::thread::Builder::new()
+            .name("test-ws-closer".into())
+            .spawn(move || {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut ws = tungstenite::accept(stream).expect("server handshake");
+                let _ = ws.close(Some(tungstenite::protocol::frame::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::Error,
+                    reason: std::borrow::Cow::Borrowed("test done"),
+                }));
+                let _ = ws.flush();
+                std::thread::sleep(Duration::from_millis(300));
+            })
+            .expect("spawn closer");
+        let transport = WebSocketTransport::from_config(&remote_config(format!("ws://{addr}")))
+            .expect("transport");
+        let (tx, rx) = std::sync::mpsc::channel();
+        transport.start(tx).expect("start");
+        let mut saw_close_reason = false;
+        for _ in 0..4 {
+            match rx.recv_timeout(Duration::from_secs(5)).expect("event") {
+                TransportEvent::StatusChanged {
+                    status: EngineStatus::Reconnecting { attempt },
+                    message,
+                } => {
+                    assert_eq!(attempt, 1);
+                    assert!(
+                        message.contains("connection closed by server: 1011 test done"),
+                        "got: {message}"
+                    );
+                    saw_close_reason = true;
+                    break;
+                }
+                TransportEvent::StatusChanged { .. } => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(saw_close_reason, "close reason never surfaced");
+        transport.stop();
+        handle.join().expect("server join");
+    }
+
+    #[test]
+    fn zero_traffic_sessions_do_not_reset_reconnect_counter() {
+        // P2 REVIEW_FIXES: a server that accepts the handshake and instantly
+        // Close()s without serving a single message must NOT count as a
+        // successful reconnect — otherwise the counter resets on every cycle
+        // and the transport reconnects forever. With the fix the attempt
+        // number keeps climbing (1 → 2 → 3 …) until it exhausts.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = std::thread::Builder::new()
+            .name("test-ws-instant-closer".into())
+            .spawn(move || {
+                // exactly ONE session: the initial connection. Every later
+                // reconnect dials into a closed listener (connection refused),
+                // which equally proves the counter keeps counting.
+                let (stream, _) = listener.accept().expect("accept");
+                let mut ws = tungstenite::accept(stream).expect("server handshake");
+                let _ = ws.close(Some(tungstenite::protocol::frame::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::Error,
+                    reason: std::borrow::Cow::Borrowed("overloaded"),
+                }));
+                let _ = ws.flush();
+            })
+            .expect("spawn closer");
+        let transport = WebSocketTransport::from_config(&remote_config(format!("ws://{addr}")))
+            .expect("transport");
+        let (tx, rx) = std::sync::mpsc::channel();
+        transport.start(tx).expect("start");
+        // wait for attempt 3: with the old reset-on-connect bug this never
+        // goes past attempt 1 (timeline ~3s of backoff; generous 15s budget)
+        let mut highest_attempt = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while highest_attempt < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "reconnect attempts never climbed past {highest_attempt}"
+            );
+            match rx.recv_timeout(Duration::from_secs(5)).expect("event") {
+                TransportEvent::StatusChanged {
+                    status: EngineStatus::Reconnecting { attempt },
+                    ..
+                } => highest_attempt = highest_attempt.max(attempt),
+                TransportEvent::StatusChanged { .. } => {}
+                TransportEvent::Reconnected => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        transport.stop();
+        handle.join().expect("server join");
     }
 
     #[test]

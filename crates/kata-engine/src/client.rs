@@ -74,7 +74,9 @@ struct WriteCommand {
 }
 
 struct Inner {
-    config: EngineConfig,
+    /// Live engine settings; hot-swapped by [`AnalysisEngine::update_settings`]
+    /// (M5-46) so later queries pick up new defaults without a restart.
+    config: Mutex<EngineConfig>,
     transport: Box<dyn EngineTransport>,
     on_event: EngineEventSink,
     state: Mutex<ClientState>,
@@ -139,7 +141,7 @@ impl AnalysisClient {
         let (write_tx, write_rx) = std::sync::mpsc::channel::<WriteCommand>();
 
         let inner = Arc::new(Inner {
-            config: config.clone(),
+            config: Mutex::new(config.clone()),
             transport,
             on_event,
             state: Mutex::new(ClientState {
@@ -245,14 +247,31 @@ impl AnalysisEngine for AnalysisClient {
         let counter = self.inner.query_counter.fetch_add(1, Ordering::AcqRel) + 1;
         let id = format!("QUERY:{counter}");
 
-        let mut query: AnalysisQuery = build_analysis_query(
-            id.clone(),
-            tree,
-            node_id,
-            &self.inner.config,
-            base_priority,
-            &opts,
-        )?;
+        let config = {
+            let guard = self.inner.config.lock().expect("engine config poisoned");
+            guard.clone()
+        };
+        let mut query =
+            match build_analysis_query(id.clone(), tree, node_id, &config, base_priority, &opts)? {
+                Some(query) => query,
+                // M5-21: AE (clear placement) commands in the path — upstream logs a
+                // debug line and silently drops the request (`engine.py:466-469`):
+                // nothing is registered or sent, the id simply never resolves.
+                // P2 REVIEW_FIXES: still emit the true registry size so listeners
+                // tracking the outstanding-query count resync instead of counting
+                // the dropped id as an unpaired query forever.
+                None => {
+                    let remaining = self
+                        .inner
+                        .state
+                        .lock()
+                        .expect("engine state poisoned")
+                        .queries
+                        .len();
+                    self.inner.emit(EngineEvent::QueriesRemaining(remaining));
+                    return Ok(QueryId(id));
+                }
+            };
 
         // Ponder dedup (`engine.py:409-424`): replace the active pondering query only when its
         // position or settings actually changed.
@@ -452,7 +471,12 @@ impl AnalysisEngine for AnalysisClient {
         ProtocolCapabilities {
             backend_kind: self.inner.transport.engine_type().to_string(),
             human_model_configured: self.inner.transport.human_model_configured(),
-            ownership_enabled: self.inner.config.enable_ownership,
+            ownership_enabled: self
+                .inner
+                .config
+                .lock()
+                .expect("engine config poisoned")
+                .enable_ownership,
         }
     }
 
@@ -467,6 +491,13 @@ impl AnalysisEngine for AnalysisClient {
 
     fn generation(&self) -> u64 {
         self.inner.generation()
+    }
+
+    /// M5-46 hot update: swap the stored `EngineConfig` under the config lock.
+    /// Queries built after this call see the new visits defaults,
+    /// `wide_root_noise`, `max_time` and ownership gating — no process restart.
+    fn update_settings(&self, config: &EngineConfig) {
+        *self.inner.config.lock().expect("engine config poisoned") = config.clone();
     }
 }
 
@@ -527,6 +558,13 @@ fn writer_loop(inner: Arc<Inner>, rx: Receiver<WriteCommand>) {
                 }
                 if cmd.generation != inner.generation() {
                     continue; // stale: new game or restart happened after enqueueing
+                }
+                // M5-56 engine.log: every sent line (query or terminate command)
+                // as truncated single-line JSON when the switch is on.
+                if crate::debug_log::engine_log_enabled()
+                    && let Ok(value) = serde_json::from_str::<serde_json::Value>(&cmd.line)
+                {
+                    crate::debug_log::append_engine_log(&crate::debug_log::log_line_for(&value));
                 }
                 if let Err(e) = inner.transport.send_line(&cmd.line) {
                     // The transport's own threads report death via TransportEvent::Disconnected;
@@ -592,7 +630,12 @@ fn handle_transport_event(inner: &Arc<Inner>, event: TransportEvent) {
                 message: reason,
                 code,
                 engine_type: inner.transport.engine_type().to_string(),
-                allow_recovery: allow_recovery && inner.config.allow_recovery,
+                allow_recovery: allow_recovery
+                    && inner
+                        .config
+                        .lock()
+                        .expect("engine config poisoned")
+                        .allow_recovery,
             });
             // fail pending AI turns so nothing waits forever on a dead engine
             if permanent {
@@ -677,11 +720,10 @@ fn process_json_line(inner: &Arc<Inner>, line: &str) {
         return;
     }
 
-    // `remote_engine.py:460-511`: warnings are surfaced but do not stop further processing.
+    // `remote_engine.py:460-511`: warnings are surfaced but do not stop further
+    // processing. M5-34: dedicated event (controller shows it as a status hint).
     if let Some(warning) = response.warning.clone() {
-        inner.emit(EngineEvent::StderrLine(format!(
-            "engine warning for query {id}: {warning}"
-        )));
+        inner.emit(EngineEvent::RemoteWarning(warning));
     }
 
     if let Some(error) = response.error {
@@ -693,13 +735,22 @@ fn process_json_line(inner: &Arc<Inner>, line: &str) {
             }
             removed.then(|| EngineEvent::QueriesRemaining(state.queries.len()))
         };
-        inner.emit(EngineEvent::QueryError {
-            query_id: QueryId(id),
-            node_id: ctx.node_id,
-            generation: ctx.generation,
-            message: error,
-            ai_request_id: ctx.ai_request_id,
-        });
+        // M5-57 (`engine.py:361` sweep): an "Illegal move" error on a refine
+        // query (`next_move`) is expected during sweeps — downgrade to a
+        // stderr note instead of a QueryError popup.
+        if ctx.refine_move.is_some() && error.contains("Illegal move") {
+            inner.emit(EngineEvent::StderrLine(format!(
+                "query {id} rejected by engine (refine): {error}"
+            )));
+        } else {
+            inner.emit(EngineEvent::QueryError {
+                query_id: QueryId(id),
+                node_id: ctx.node_id,
+                generation: ctx.generation,
+                message: error,
+                ai_request_id: ctx.ai_request_id,
+            });
+        }
         if let Some(ev) = remaining_event {
             inner.emit(ev);
         }
@@ -717,6 +768,14 @@ fn process_json_line(inner: &Arc<Inner>, line: &str) {
             }
             removed.then(|| EngineEvent::QueriesRemaining(state.queries.len()))
         };
+        // M5-56 engine.log: complete results as truncated single-line JSON
+        // (upstream `json_truncate_arrays(analysis)` at EXTRA_DEBUG).
+        if !partial
+            && crate::debug_log::engine_log_enabled()
+            && let Ok(value) = serde_json::to_value(&response)
+        {
+            crate::debug_log::append_engine_log(&crate::debug_log::log_line_for(&value));
+        }
         if !response.no_results {
             // Result first, remaining-count second — mirrors upstream callback → update_state.
             inner.emit(EngineEvent::AnalysisResult {

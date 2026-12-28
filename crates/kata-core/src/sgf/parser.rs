@@ -49,12 +49,23 @@ struct Parser {
 }
 
 pub(super) fn parse_sgf(input: &str) -> Result<GameTree, CoreError> {
+    parse_sgf_inner(input, None)
+}
+
+pub(super) fn parse_sgf_with_default_ruleset(
+    input: &str,
+    default_ruleset: Ruleset,
+) -> Result<GameTree, CoreError> {
+    parse_sgf_inner(input, Some(default_ruleset))
+}
+
+fn parse_sgf_inner(input: &str, default_ruleset: Option<Ruleset>) -> Result<GameTree, CoreError> {
     let mut parser = Parser {
         chars: input.chars().collect(),
         pos: 0,
     };
     let raw = parser.parse_tree()?;
-    build_tree(raw)
+    build_tree(raw, default_ruleset)
 }
 
 impl Parser {
@@ -283,8 +294,10 @@ fn expanded_placements(values: &[String], size: BoardSize, color: Color) -> Vec<
 }
 
 /// Fox (foxwq) and Tencent (txwq) SGF komi quirks, ported from pysgf's
-/// `_from_sgf_string`.
-fn apply_source_quirks(root: &mut RawNode) {
+/// `_from_sgf_string`. `ruleset` is the already-resolved ruleset (explicit
+/// non-empty `RU` or the inherited default), so sources without `RU` are
+/// judged by the rules they will actually be played under.
+fn apply_source_quirks(root: &mut RawNode, ruleset: &Ruleset) {
     let applications: Vec<String> = root
         .get("AP")
         .map(|values| {
@@ -295,8 +308,7 @@ fn apply_source_quirks(root: &mut RawNode) {
                 .collect()
         })
         .unwrap_or_default();
-    let ru = root.first("RU").unwrap_or("").trim().to_ascii_lowercase();
-    let is_chinese = ru == "chinese" || ru == "cn";
+    let is_chinese = matches!(ruleset, Ruleset::Chinese);
     if applications.iter().any(|ap| ap == "foxwq") {
         // fox: handicap games get 0.5 komi, and komi is often absent or wrong
         let ha = root
@@ -305,10 +317,8 @@ fn apply_source_quirks(root: &mut RawNode) {
             .unwrap_or(0);
         let corrected = if ha >= 1 {
             0.5
-        } else if is_chinese {
-            7.5
         } else {
-            6.5
+            missing_komi_fallback(ruleset)
         };
         root.set("KM", format_komi(corrected));
     } else if applications.iter().any(|ap| ap == "txwq") {
@@ -320,9 +330,26 @@ fn apply_source_quirks(root: &mut RawNode) {
                     root.set("KM", format_komi(corrected));
                 }
             } else {
-                root.set("KM", "6.5".to_string());
+                // unparseable komi: fall back by rules (chinese/default 7.5,
+                // japanese/korean 6.5)
+                root.set("KM", format_komi(missing_komi_fallback(ruleset)));
             }
         }
+    }
+}
+
+/// Komi used when a record carries no usable `KM`: handicap games (HA >= 2)
+/// get 0.5, otherwise Chinese-rules games (and the product default) get 7.5
+/// and Japanese/Korean games 6.5.
+fn missing_komi_fallback(ruleset: &Ruleset) -> f64 {
+    match ruleset {
+        Ruleset::Japanese | Ruleset::Korean => 6.5,
+        Ruleset::Chinese
+        | Ruleset::Aga
+        | Ruleset::TrompTaylor
+        | Ruleset::NewZealand
+        | Ruleset::StoneScoring
+        | Ruleset::Custom(_) => 7.5,
     }
 }
 
@@ -335,8 +362,25 @@ fn format_komi(komi: f64) -> String {
     }
 }
 
-fn build_tree(mut raw: Vec<RawNode>) -> Result<GameTree, CoreError> {
-    apply_source_quirks(&mut raw[0]);
+fn build_tree(
+    mut raw: Vec<RawNode>,
+    default_ruleset: Option<Ruleset>,
+) -> Result<GameTree, CoreError> {
+    // Resolve the ruleset FIRST so source quirks (fox/txwq komi correction)
+    // judge `is_chinese` by the rules the game will actually be played under:
+    // an explicit non-empty `RU` wins; a missing/blank one inherits the
+    // caller's default, written back to the root property exactly like
+    // upstream `BaseGame.__init__` (game.py:106-107); with no caller default
+    // the product default (Chinese) applies.
+    let ruleset = if let Some(ru) = raw[0].first("RU").filter(|s| !s.trim().is_empty()) {
+        Ruleset::parse(ru)
+    } else if let Some(inherited) = default_ruleset {
+        raw[0].set("RU", inherited.as_canonical_str());
+        inherited
+    } else {
+        Ruleset::default()
+    };
+    apply_source_quirks(&mut raw[0], &ruleset);
     let size = match raw[0].first("SZ") {
         Some(sz) => BoardSize::parse_sgf(sz)?,
         None => BoardSize::square(19),
@@ -344,8 +388,17 @@ fn build_tree(mut raw: Vec<RawNode>) -> Result<GameTree, CoreError> {
     let komi = raw[0]
         .first("KM")
         .and_then(|km| km.trim().parse::<f64>().ok())
-        .unwrap_or(6.5);
-    let ruleset = raw[0].first("RU").map(Ruleset::parse).unwrap_or_default();
+        .unwrap_or_else(|| {
+            let ha = raw[0]
+                .first("HA")
+                .and_then(|ha| ha.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            if ha >= 2 {
+                0.5
+            } else {
+                missing_komi_fallback(&ruleset)
+            }
+        });
     let initial_player = initial_player_from_raw(&raw);
     let mut tree = GameTree {
         nodes: Vec::with_capacity(raw.len()),

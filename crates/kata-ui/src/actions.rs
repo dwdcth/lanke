@@ -1,5 +1,5 @@
 use kata_core::{
-    BoardSize, Color, Coord, EngineConfig, NodeId, PlayerType, RegionOfInterest, Ruleset,
+    BoardSize, Color, Coord, EngineConfig, Move, NodeId, PlayerType, RegionOfInterest, Ruleset,
 };
 use std::path::PathBuf;
 
@@ -34,6 +34,11 @@ pub struct NewGameParams {
     pub black_subtype: String,
     pub white_type: PlayerType,
     pub white_subtype: String,
+    /// Player names for the root `PB`/`PW` properties (upstream NewGamePopup
+    /// player-name inputs). `None` keeps the `Game::new` defaults. Field names
+    /// are frozen: the new-game modal passes them straight through.
+    pub black_name: Option<String>,
+    pub white_name: Option<String>,
 }
 
 /// All user intents — decoupled from CPUI widgets so `AppController` is 100% unit-testable.
@@ -90,4 +95,37 @@ pub enum UserAction {
     },
     ToggleDarkMode,
     ToggleStoneSound,
+    /// M8-38/M9-48/M10-04: pause the play clocks (and the minimal-use gate).
+    ToggleTimerPause,
+    /// M2-13: drop the whole subtree below `NodeId` (upstream prune_branch).
+    PruneBranch(NodeId),
+    /// M8-30: play a PV sequence onto the board from the current node
+    /// (middle-click "play PV", badukpan.py:124-132).
+    PlayPvSequence(Vec<Move>),
+    /// M3-09/M9-26/M10-26/M4-03: load an SGF/NGF/GIB file with explicit fast
+    /// analysis / rewind options (upstream `load_sgf_file(file, fast, rewind)`).
+    LoadSgfFileWithOptions {
+        path: PathBuf,
+        fast_analysis: bool,
+        rewind: bool,
+    },
+    /// M9-12: edit the rules of the running game (upstream editgame popup).
+    EditGameRules {
+        komi: f64,
+        handicap: u8,
+        ruleset: Ruleset,
+        black_name: String,
+        white_name: String,
+        clear_cache: bool,
+    },
+    /// M2-19/M7-14: generate a position by AI self-play up to `until_move`
+    /// aiming at `target_b_advantage` (upstream "selfplay-setup").
+    SetupPosition {
+        until_move: usize,
+        target_b_advantage: f64,
+    },
+    /// M5-52: start contributing to KataGo distributed self-play training.
+    StartContribute,
+    StopContribute,
+    ToggleContributePause,
 }

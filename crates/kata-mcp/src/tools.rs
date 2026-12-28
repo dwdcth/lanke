@@ -22,9 +22,9 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "game_id": { "type": "string", "description": "Optional game slot identifier (default: 'default')." },
                     "board_size": { "description": "Integer size (e.g. 19, 13, 9) or 'W:H' string (e.g. '9:13'). Default: 19." },
-                    "komi": { "type": "number", "description": "Komi points for White (default: 6.5)." },
+                    "komi": { "type": "number", "description": "Komi points for White (default: 7.5; 0.5 for handicap >= 2 unless set explicitly)." },
                     "handicap": { "type": "integer", "minimum": 0, "maximum": 9, "description": "Number of Black handicap stones (default: 0)." },
-                    "ruleset": { "type": "string", "description": "Ruleset: japanese, chinese, korean, aga, tromp-taylor, new zealand, stone_scoring." },
+                    "ruleset": { "type": "string", "description": "Ruleset: chinese (default), japanese, korean, aga, tromp-taylor, new zealand, stone_scoring." },
                     "black_ai": { "type": "string", "description": "Optional KaTrain AI strategy key for Black (e.g. 'ai:default', 'ai:p:rank')." },
                     "white_ai": { "type": "string", "description": "Optional KaTrain AI strategy key for White." }
                 }
@@ -203,7 +203,11 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     ]
 }
 
-pub fn call_tool(session: &mut McpGameSession, name: &str, args: &Value) -> Result<Value, McpError> {
+pub fn call_tool(
+    session: &mut McpGameSession,
+    name: &str,
+    args: &Value,
+) -> Result<Value, McpError> {
     let outcome = match name {
         "new_game" => tool_new_game(session, args),
         "get_board" => tool_get_board(session, args),
@@ -264,11 +268,16 @@ fn parse_board_size_arg(args: &Value) -> Result<BoardSize, McpError> {
 
 fn tool_new_game(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
     let size = parse_board_size_arg(args)?;
-    let komi = args.get("komi").and_then(Value::as_f64).unwrap_or(6.5);
     let handicap = args.get("handicap").and_then(Value::as_u64).unwrap_or(0) as u8;
     if handicap > 9 {
         return Err(McpError::InvalidParams("handicap must be 0..=9".into()));
     }
+    // product default: chinese rules, 7.5 komi; handicap games default to 0.5
+    // unless komi was passed explicitly
+    let komi = args
+        .get("komi")
+        .and_then(Value::as_f64)
+        .unwrap_or(if handicap >= 2 { 0.5 } else { 7.5 });
     let ruleset = opt_str(args, "ruleset")
         .map(Ruleset::parse)
         .unwrap_or_default();
@@ -294,7 +303,9 @@ fn tool_get_board(session: &McpGameSession, args: &Value) -> Result<Value, McpEr
 }
 
 fn tool_play_move(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let mv_str = opt_str(args, "move")
         .ok_or_else(|| McpError::InvalidParams("missing required field `move`".into()))?;
     let ignore_ko = args
@@ -318,14 +329,12 @@ fn tool_play_move(session: &mut McpGameSession, args: &Value) -> Result<Value, M
         game.play(mv, ignore_ko)?;
         let after_cap = game.board.prisoners_black + game.board.prisoners_white;
         let next = game.next_player();
-        let next_ai = if auto_reply_ai
-            && game.end_result().is_none()
-            && game.player_info(next).is_ai()
-        {
-            Some(game.player_info(next).strategy_key().to_string())
-        } else {
-            None
-        };
+        let next_ai =
+            if auto_reply_ai && game.end_result().is_none() && game.player_info(next).is_ai() {
+                Some(game.player_info(next).strategy_key().to_string())
+            } else {
+                None
+            };
         (mv, after_cap.saturating_sub(before_cap), next_ai)
     };
     session.sync_active_sgf()?;
@@ -364,7 +373,9 @@ fn tool_play_move(session: &mut McpGameSession, args: &Value) -> Result<Value, M
 }
 
 fn tool_ai_move(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let strategy = match opt_str(args, "strategy") {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => {
@@ -398,7 +409,9 @@ fn tool_ai_move(session: &mut McpGameSession, args: &Value) -> Result<Value, Mcp
 }
 
 fn tool_analyze_position(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let (node_id, board_size) = {
         let g = session.game(Some(&gid))?;
         (g.current, g.tree.board_size)
@@ -442,7 +455,8 @@ fn tool_analyze_position(session: &mut McpGameSession, args: &Value) -> Result<V
             .and_then(Value::as_u64)
             .ok_or_else(|| McpError::InvalidParams("region_of_interest.y_max required".into()))?
             as u8;
-        opts.region_of_interest = RegionOfInterest::normalized(x_min, x_max, y_min, y_max, board_size);
+        opts.region_of_interest =
+            RegionOfInterest::normalized(x_min, x_max, y_min, y_max, board_size);
     }
 
     let _resp = session.run_analysis_blocking(Some(&gid), node_id, opts, true, None)?;
@@ -506,8 +520,14 @@ fn tool_analyze_position(session: &mut McpGameSession, args: &Value) -> Result<V
 }
 
 fn tool_undo(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
-    let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
     session.game_mut(Some(&gid))?.undo(steps);
     session.sync_active_sgf()?;
     let board_text = render_board_text(session.game(Some(&gid))?);
@@ -516,8 +536,14 @@ fn tool_undo(session: &mut McpGameSession, args: &Value) -> Result<Value, McpErr
 }
 
 fn tool_redo(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
-    let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
     session.game_mut(Some(&gid))?.redo(steps);
     session.sync_active_sgf()?;
     let board_text = render_board_text(session.game(Some(&gid))?);
@@ -526,7 +552,9 @@ fn tool_redo(session: &mut McpGameSession, args: &Value) -> Result<Value, McpErr
 }
 
 fn tool_resign(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let game = session.game_mut(Some(&gid))?;
     let player = match opt_str(args, "player") {
         Some(p) => Color::from_str_code(p)
@@ -541,7 +569,9 @@ fn tool_resign(session: &mut McpGameSession, args: &Value) -> Result<Value, McpE
 }
 
 fn tool_navigate(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     {
         let game = session.game_mut(Some(&gid))?;
         if let Some(nid) = args.get("node_id").and_then(Value::as_u64) {
@@ -616,7 +646,9 @@ fn tool_load_sgf(session: &mut McpGameSession, args: &Value) -> Result<Value, Mc
 }
 
 fn tool_export_sgf(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let opts = SgfSaveOptions {
         save_analysis: args
             .get("save_analysis")
@@ -753,11 +785,16 @@ fn tool_list_ai_strategies(session: &McpGameSession) -> Result<Value, McpError> 
         })
         .collect();
     let summary = format!("{} KaTrain AI strategies available.", strategies.len());
-    Ok(tool_result_json(&summary, &json!({ "strategies": strategies })))
+    Ok(tool_result_json(
+        &summary,
+        &json!({ "strategies": strategies }),
+    ))
 }
 
 fn tool_tsumego_frame(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
-    let gid = session.resolve_game_id(opt_str(args, "game_id")).to_string();
+    let gid = session
+        .resolve_game_id(opt_str(args, "game_id"))
+        .to_string();
     let ko = args.get("ko").and_then(Value::as_bool).unwrap_or(false);
     let margin = args.get("margin").and_then(Value::as_i64).unwrap_or(2) as i32;
     let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
@@ -768,11 +805,8 @@ fn tool_tsumego_frame(session: &mut McpGameSession, args: &Value) -> Result<Valu
     };
     if apply {
         let game = session.game_mut(Some(&gid))?;
-        let mut framed_tree = GameTree::new(
-            game.tree.board_size,
-            frame.komi,
-            game.tree.ruleset.clone(),
-        );
+        let mut framed_tree =
+            GameTree::new(game.tree.board_size, frame.komi, game.tree.ruleset.clone());
         framed_tree.initial_player = frame.next_player;
         {
             let root = framed_tree.node_mut(framed_tree.root);

@@ -1,93 +1,373 @@
 //! Board overlay painting: ownership / policy heatmaps, eval discs,
 //! candidate bubbles (KaTrain top-move look), ghost children, PV preview
-//! stones, hover ghost and the pass / game-end badge.
+//! stones (with pass badges), hover ghost and the pass / game-end badge.
 
 use cpui::{Color, FillRule, Font, Frame, Path, Rect, Stroke, StrokeStyle, TextDirection};
-use std::collections::HashSet;
 
-use crate::board_geometry::BoardGeometry;
+use crate::board_geometry::{BoardGeometry, unrotated_grid_pos};
 use crate::theme::{
-    BoardTheme, approx_board_color, bubble_ink, eval_class_color, ownership_color, policy_color,
-    stone_ink,
+    BoardPaintConfig, BoardTheme, PV_SUPERSEDE_COLOR, TOP_MOVE_BORDER_COLOR, approx_board_color,
+    bubble_ink, user_paint_config,
 };
-use crate::view_model::BoardViewModel;
+use crate::view_model::{BoardViewModel, OwnershipStyle};
+
+use super::BoardRenderCache;
+use super::sprites::{self, Rgba};
 
 /// Candidate bubble geometry (upstream Theme): full scale 0.98 of a stone,
 /// low-visit dots shrink to 0.70 and lose their text.
 const HINT_SCALE: f32 = 0.98;
 const UNCERTAIN_HINT_SCALE: f32 = 0.70;
 
+/// Upstream stone colors used for dead-stone square marks (theme.py
+/// `STONE_COLORS`).
+const STONE_MARK_BLACK: Color = Color::hex(0x0D0D0D);
+const STONE_MARK_WHITE: Color = Color::hex(0xF2F2F2);
+
+/// Ink of the policy percentage text (`Theme.HINT_TEXT_COLOR` = black).
+const HINT_TEXT_INK: Color = Color::hex(0x0D0D0D);
+
+/// Multiply a color's opacity by `factor` (cpui's `Color::alpha` sets an
+/// absolute opacity).
+fn scale_alpha(color: Color, factor: f32) -> Color {
+    color.alpha(color.a * factor)
+}
+
+// ---------------------------------------------------------------------
+// Ownership / teaching-loss territory (M8-15..M8-19)
+// ---------------------------------------------------------------------
+
+/// FNV-1a over the bits of the territory values — cache key for the blended
+/// texture so it is only regenerated when the analysis actually changes.
+fn hash_values(values: &[f32]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in values {
+        for byte in v.to_ne_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Paint the territory overlay in the configured style. When the teaching
+/// loss grid is active it replaces the ownership display (upstream
+/// badukpan.py:618-631) and is painted red with `HINTS_ALPHA`.
 pub(crate) fn ownership(
     vm: &BoardViewModel,
     geometry: &BoardGeometry,
     rect: Rect,
     cell: f32,
+    cache: &mut BoardRenderCache,
     frame: &mut Frame<'_>,
-    _clip: Rect,
+    clip: Rect,
 ) {
     if !vm.show_ownership {
         return;
     }
-    let occupied: HashSet<kata_core::Coord> = vm.stones.iter().map(|s| s.coord).collect();
-    for cellv in &vm.ownership {
-        let (x, y) = geometry.coord_to_pixel(cellv.coord);
-        let strength = (cellv.value.abs().powf(1.0 / 1.33)).clamp(0.0, 1.0);
-        let mut color = ownership_color(cellv.value);
-        if occupied.contains(&cellv.coord) {
-            color = color.alpha(color.a * 0.55);
+    let cfg = user_paint_config();
+    let loss = !vm.teaching_loss.is_empty();
+    let cells: &[_] = if loss {
+        &vm.teaching_loss
+    } else {
+        &vm.ownership
+    };
+    if cells.is_empty() {
+        return;
+    }
+    let loss_color = || cfg.eval_palette(vm.colourblind)[1];
+    match vm.ownership_style {
+        OwnershipStyle::Blended => {
+            blended_territory(
+                vm,
+                cells,
+                loss,
+                loss_color(),
+                cfg,
+                geometry,
+                rect,
+                cell,
+                cache,
+                frame,
+                clip,
+            );
         }
-        let side = cell * 0.62 * strength.max(0.25);
-        frame.rect(
-            Rect::new(rect.x + x - side / 2.0, rect.y + y - side / 2.0, side, side),
-            color.alpha(color.a * strength),
-        );
+        OwnershipStyle::Shaded | OwnershipStyle::Blocks => {
+            let blocks = vm.ownership_style == OwnershipStyle::Blocks;
+            for cellv in cells {
+                let raw = cellv.value.abs().min(1.0);
+                if blocks {
+                    // Hard threshold on the RAW value (badukpan.py:820-822).
+                    if raw <= cfg.blocks_threshold {
+                        continue;
+                    }
+                } else if raw < 0.01 {
+                    continue;
+                }
+                let alpha = raw.powf(1.0 / cfg.ownership_gamma);
+                let color = if loss {
+                    loss_color().alpha(cfg.hints_alpha * alpha)
+                } else {
+                    scale_alpha(cfg.ownership_color(cellv.value), alpha)
+                };
+                let (x, y) = geometry.coord_to_pixel(cellv.coord);
+                // +0.5 logical px closes anti-aliasing seams between cells.
+                let side = cell + 0.5;
+                frame.rect(
+                    Rect::new(rect.x + x - side / 2.0, rect.y + y - side / 2.0, side, side),
+                    color,
+                );
+            }
+        }
+        OwnershipStyle::Marks => {
+            for cellv in cells {
+                let strength = cellv.value.abs().min(1.0);
+                if strength < 0.01 {
+                    continue;
+                }
+                let color = if loss {
+                    loss_color()
+                } else {
+                    cfg.ownership_color(cellv.value)
+                };
+                let (x, y) = geometry.coord_to_pixel(cellv.coord);
+                let side = cfg.mark_size * strength * cell;
+                frame.rect(
+                    Rect::new(rect.x + x - side / 2.0, rect.y + y - side / 2.0, side, side),
+                    color,
+                );
+            }
+        }
     }
 }
 
-/// Policy heatmap with percentage labels (P1-11). Percentages show for the
-/// strongest cells only, so a 19x19 board stays readable.
+/// The upstream "blended" look (badukpan.py:793-830): a `(N+2)^2` control
+/// lattice of per-intersection colors with gamma-adjusted alpha, magnified
+/// with bilinear filtering so territory fades smoothly between points. cpui
+/// scales pixel buffers unfiltered, so the interpolation is baked into a
+/// cached destination-resolution texture.
+#[allow(clippy::too_many_arguments)]
+fn blended_territory(
+    vm: &BoardViewModel,
+    cells: &[crate::view_model::OwnershipCell],
+    loss: bool,
+    loss_color: Color,
+    cfg: &BoardPaintConfig,
+    geometry: &BoardGeometry,
+    rect: Rect,
+    cell: f32,
+    cache: &mut BoardRenderCache,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+) {
+    let view = geometry.view_size();
+    let (n, m) = (view.x as usize, view.y as usize);
+    let (gw, gh) = (n + 2, m + 2);
+    let scale = frame.scale();
+    // Full values in view order (padding rows stay zero).
+    let mut values = vec![0.0f32; gw * gh];
+    let board = vm.board_size;
+    let mut flat = vec![0.0f32; board.x as usize * board.y as usize];
+    for cellv in cells {
+        // Bounds guard: a stale overlay from a pre-resize analysis can carry
+        // coordinates past the current board — drop them instead of panicking
+        // on the flat-index write below.
+        if (cellv.coord.x as usize) < board.x as usize
+            && (cellv.coord.y as usize) < board.y as usize
+        {
+            flat[cellv.coord.y as usize * board.x as usize + cellv.coord.x as usize] = cellv.value;
+        }
+    }
+    for row in 0..m {
+        for col in 0..n {
+            let coord = unrotated_grid_pos(col as u8, row as u8, board, geometry.rotation);
+            values[(row + 1) * gw + col + 1] =
+                flat[coord.y as usize * board.x as usize + coord.x as usize];
+        }
+    }
+    let dw = (((n + 2) as f32 * cell * scale).round() as u32).max(1);
+    let dh = (((m + 2) as f32 * cell * scale).round() as u32).max(1);
+    let tex = cache.territory(
+        dw,
+        dh,
+        gw,
+        gh,
+        &values,
+        loss,
+        vm.colourblind,
+        |v| -> [u8; 4] {
+            let alpha = v.abs().min(1.0).powf(1.0 / cfg.ownership_gamma);
+            let color = if loss {
+                loss_color.alpha(cfg.hints_alpha * alpha)
+            } else {
+                scale_alpha(cfg.ownership_color(v), alpha)
+            };
+            [
+                (color.r * 255.0 + 0.5) as u8,
+                (color.g * 255.0 + 0.5) as u8,
+                (color.b * 255.0 + 0.5) as u8,
+                (color.a * 255.0 + 0.5) as u8,
+            ]
+        },
+        hash_values(&values),
+    );
+    // The lattice is shifted 1.5 cells so texel centers land on the
+    // intersections (upstream shifts by `grid_size * 3 / 2`).
+    let dst = Rect::new(
+        rect.x + geometry.origin_x - 1.5 * cell,
+        rect.y + geometry.origin_y - 1.5 * cell,
+        (n + 2) as f32 * cell,
+        (m + 2) as f32 * cell,
+    );
+    frame.pixels_scaled(dst, tex.width, tex.height, &tex.rgba, clip);
+}
+
+// ---------------------------------------------------------------------
+// Policy heatmap (M8-20)
+// ---------------------------------------------------------------------
+
+/// Upstream tier of a policy probability (badukpan.py:695-712):
+/// `max(0, 5 + int(log10(p)))` with `int` truncating towards zero, giving
+/// the 6-step logarithmic color scale `[1, .1, .01, .001, 1e-4, 1e-5]`.
+fn policy_tier(prob: f32) -> usize {
+    let log = (prob - 1e-9).max(1e-9).log10();
+    (5 + (log.trunc() as i32)).clamp(0, 5) as usize
+}
+
+/// Tier of the pass-move policy (badukpan.py:752-762):
+/// `5 - int(-log10(p))`, drawn only when `>= 0`.
+fn pass_policy_tier(prob: f32) -> Option<usize> {
+    let log = -((prob - 1e-9).max(1e-9).log10());
+    let order = 5 - (log.trunc() as i32);
+    (order >= 0).then_some(order as usize)
+}
+
+/// Policy heatmap (badukpan.py:695-762): 6-tier logarithmic color scale,
+/// percentage text on every cell above 1% with an opaque board-colored
+/// backing disc, a cyan ring on the engine best move and a tier-colored
+/// pass indicator at the board corner (upstream draws it on the pass
+/// button, which lives outside the board here).
 pub(crate) fn policy(
     vm: &BoardViewModel,
     geometry: &BoardGeometry,
     rect: Rect,
     cell: f32,
+    board_theme: BoardTheme,
     frame: &mut Frame<'_>,
     clip: Rect,
 ) {
     if !vm.show_policy {
         return;
     }
-    let occupied: HashSet<kata_core::Coord> = vm.stones.iter().map(|s| s.coord).collect();
-    let max_prob = vm.policy.iter().map(|p| p.prob).fold(0.0_f32, f32::max);
-    let mut circles: Vec<Stroke> = Vec::new();
-    let mut labels: Vec<(f32, f32, f32)> = Vec::new();
+    let cfg = user_paint_config();
+    let palette = cfg.eval_palette(vm.colourblind);
+    let stone_r = cell * 0.47;
+    let mut best: Option<(f32, crate::view_model::PolicyCell)> = None;
     for pc in &vm.policy {
-        if occupied.contains(&pc.coord) {
-            continue;
-        }
-        let (x, y) = geometry.coord_to_pixel(pc.coord);
-        let r = cell * 0.5 * pc.prob.clamp(0.0, 1.0).sqrt().max(0.12);
-        circles.push(Stroke::Circle(rect.x + x, rect.y + y, r));
-        // Label the top cells once the circles are big enough to hold text.
-        if max_prob > 0.0 && pc.prob >= max_prob * 0.6 && pc.prob >= 0.05 && cell >= 26.0 {
-            labels.push((rect.x + x, rect.y + y, pc.prob));
+        if best.is_none_or(|(bp, _)| pc.prob > bp) {
+            best = Some((pc.prob, *pc));
         }
     }
-    frame.stroke(&circles, 1.2, policy_color(kata_core::Coord::new(0, 0)), clip);
-    let font = Font::ui((cell * 0.24).clamp(8.0, 12.0)).bold();
-    let ink = Color::hex(0x075E6B);
-    for (x, y, prob) in labels {
-        let text = format!("{:.0}%", prob * 100.0);
-        let width = frame.measure_line(font, &text, TextDirection::Ltr);
+    for pc in &vm.policy {
+        let (x, y) = geometry.coord_to_pixel(pc.coord);
+        let (x, y) = (rect.x + x, rect.y + y);
+        let tier = policy_tier(pc.prob);
+        let labeled = pc.prob > 0.01;
+        if labeled {
+            // Opaque board-colored backing disc hides the grid under the
+            // bubble so the text stays readable.
+            let mut back = Path::new();
+            back.arc(
+                (x, y),
+                stone_r * HINT_SCALE * 0.98,
+                0.0,
+                std::f32::consts::TAU,
+            );
+            frame.fill_path(
+                &back,
+                FillRule::NonZero,
+                approx_board_color(board_theme),
+                clip,
+            );
+        }
+        let scale = if labeled { 0.95 } else { 0.5 };
+        let mut body = Path::new();
+        body.arc(
+            (x, y),
+            HINT_SCALE * stone_r * scale,
+            0.0,
+            std::f32::consts::TAU,
+        );
+        frame.fill_path(
+            &body,
+            FillRule::NonZero,
+            palette[tier].alpha(cfg.policy_alpha),
+            clip,
+        );
+        if labeled {
+            // 4 visible characters max ("34.5"); 99.5%+ rounds/truncates to
+            // "100." so it is special-cased to a clean "100".
+            let percent = if pc.prob * 100.0 >= 99.5 {
+                "100".to_string()
+            } else {
+                let formatted = format!("{:.2}", pc.prob * 100.0);
+                formatted[..formatted.len().min(4)].to_string()
+            };
+            let text = format!("{percent}%");
+            let font = Font::ui((cell * 0.25).clamp(7.0, 12.0));
+            let width = frame.measure_line(font, &text, TextDirection::Ltr);
+            frame.text(
+                font,
+                (x - width / 2.0, y + font.size * 0.35),
+                &text,
+                HINT_TEXT_INK,
+                clip,
+            );
+        }
+    }
+    // Cyan ring on the best cell — unless the pass move outweighs it
+    // (upstream compares against `max(*policy)` which includes pass).
+    if let Some((bp, pc)) = best
+        && bp >= vm.pass_policy.unwrap_or(0.0)
+    {
+        let (x, y) = geometry.coord_to_pixel(pc.coord);
+        frame.stroke(
+            &[Stroke::Circle(
+                rect.x + x,
+                rect.y + y,
+                (stone_r - 1.2).max(2.0),
+            )],
+            2.0,
+            TOP_MOVE_BORDER_COLOR,
+            clip,
+        );
+    }
+    // Pass-move indicator ring in the bottom-right board margin.
+    if let Some(prob) = vm.pass_policy
+        && let Some(tier) = pass_policy_tier(prob)
+    {
+        let r = pass_badge_radius(vm, cell);
+        let (cx, cy) = pass_badge_center(geometry, rect, cell, r, 0);
+        let mut disc = Path::new();
+        disc.arc((cx, cy), r, 0.0, std::f32::consts::TAU);
+        frame.fill_path(&disc, FillRule::NonZero, palette[tier].alpha(0.6), clip);
+        frame.stroke(&[Stroke::Circle(cx, cy, r)], 1.6, palette[tier], clip);
+        let font = Font::ui((r * 1.1).clamp(7.0, 12.0)).bold();
+        let glyph = "P";
+        let width = frame.measure_line(font, glyph, TextDirection::Ltr);
         frame.text(
             font,
-            (x - width / 2.0, y + font.size * 0.35),
-            &text,
-            ink,
+            (cx - width / 2.0, cy + font.size * 0.35),
+            glyph,
+            bubble_ink(palette[tier]),
             clip,
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// Eval discs / dead-stone marks
+// ---------------------------------------------------------------------
 
 /// KaTrain-style centered filled eval discs (badukpan.py:308-318): color =
 /// loss tier, radius `(cell * 0.47) * (0.25 + sqrt(scale) * 0.25)`.
@@ -102,6 +382,8 @@ pub(crate) fn eval_dots(
     if !vm.show_eval_dots {
         return;
     }
+    let cfg = user_paint_config();
+    let palette = cfg.eval_palette(vm.colourblind);
     // Each disc gets its own Path so `Path::arc` never joins disjoint stones.
     for stone in &vm.stones {
         let Some(class) = stone.eval_class else {
@@ -115,11 +397,14 @@ pub(crate) fn eval_dots(
         let mut p = Path::new();
         p.arc((rect.x + x, rect.y + y), radius, 0.0, std::f32::consts::TAU)
             .close();
-        frame.fill_path(&p, FillRule::NonZero, eval_class_color(class), clip);
+        frame.fill_path(&p, FillRule::NonZero, palette[class.min(5)], clip);
     }
 }
 
-/// Dead-stone marks: a small square in the owner's color above the stone.
+/// Dead-stone marks: a square in the owner's color above the stone, its side
+/// scaling with the ownership strength (M8-17). While the teaching loss grid
+/// is up, the marks are red and sized by the loss instead (upstream passes
+/// `loss` into `draw_stone`, badukpan.py:259-290).
 pub(crate) fn dead_marks(
     vm: &BoardViewModel,
     geometry: &BoardGeometry,
@@ -128,38 +413,41 @@ pub(crate) fn dead_marks(
     frame: &mut Frame<'_>,
     clip: Rect,
 ) {
-    if !vm.show_ownership || vm.dead_marks.is_empty() {
+    if !vm.show_ownership {
         return;
     }
-    let side = cell * 0.30;
-    for (coord, owner) in &vm.dead_marks {
-        let (x, y) = geometry.coord_to_pixel(*coord);
-        let color = match owner {
-            kata_core::Color::Black => Color::hex(0x14141C),
-            kata_core::Color::White => Color::hex(0xF0F0F5),
+    let cfg = user_paint_config();
+    let mut square = |coord: kata_core::Coord, side: f32, color: Color, outline: Color| {
+        if side < 1.0 {
+            return;
+        }
+        let (x, y) = geometry.coord_to_pixel(coord);
+        let r = Rect::new(rect.x + x - side / 2.0, rect.y + y - side / 2.0, side, side);
+        frame.rect(r, color);
+        frame.stroke(&Stroke::rounded_rect(r, 1.0), 1.0, outline, clip);
+    };
+    for (coord, owner, strength) in &vm.dead_marks {
+        let (color, other) = match owner {
+            kata_core::Color::Black => (STONE_MARK_BLACK, STONE_MARK_WHITE),
+            kata_core::Color::White => (STONE_MARK_WHITE, STONE_MARK_BLACK),
         };
-        frame.rect(
-            Rect::new(
-                rect.x + x - side / 2.0,
-                rect.y + y - side / 2.0,
-                side,
-                side,
-            ),
-            color.alpha(0.92),
-        );
-        frame.stroke(
-            &Stroke::rounded_rect(
-                Rect::new(
-                    rect.x + x - side / 2.0,
-                    rect.y + y - side / 2.0,
-                    side,
-                    side,
-                ),
-                1.0,
-            ),
-            1.0,
-            color,
-            clip,
+        // Outline: the average of the two stone colors (badukpan.py:266-269).
+        let outline = Color {
+            r: (color.r + other.r) * 0.5,
+            g: (color.g + other.g) * 0.5,
+            b: (color.b + other.b) * 0.5,
+            a: 1.0,
+        };
+        let side = cfg.mark_size * strength * cell;
+        square(*coord, side, color.alpha(0.92), outline);
+    }
+    let loss_color = cfg.eval_palette(vm.colourblind)[1];
+    for (coord, strength) in &vm.loss_marks {
+        square(
+            *coord,
+            cfg.mark_size * strength * cell,
+            loss_color,
+            loss_color,
         );
     }
 }
@@ -231,6 +519,8 @@ pub(crate) fn candidate_bubbles(
     if !vm.show_hints {
         return;
     }
+    let cfg = user_paint_config();
+    let palette = cfg.eval_palette(vm.colourblind);
     let backing = approx_board_color(board_theme);
     let stone_r = cell * 0.47;
     for cand in &vm.candidates {
@@ -242,7 +532,7 @@ pub(crate) fn candidate_bubbles(
         } else {
             HINT_SCALE
         };
-        let color = eval_class_color(cand.eval_class);
+        let color = palette[cand.eval_class.min(5)];
         let evalsize = stone_r * scale * 0.98;
         // 1. Opaque board-colored backing disc (removes grid lines under the
         //    bubble, upstream APPROX_BOARD_COLOR).
@@ -296,20 +586,14 @@ pub(crate) fn candidate_bubbles(
         } else {
             frame.text(
                 font_p,
-                (
-                    x - wp / 2.0,
-                    y - cell * 0.12 + font_p.size * 0.35,
-                ),
+                (x - wp / 2.0, y - cell * 0.12 + font_p.size * 0.35),
                 &cand.primary,
                 ink,
                 clip,
             );
             frame.text(
                 font_s,
-                (
-                    x - ws / 2.0,
-                    y + cell * 0.16 + font_s.size * 0.35,
-                ),
+                (x - ws / 2.0, y + cell * 0.16 + font_s.size * 0.35),
                 &cand.secondary,
                 ink.alpha(0.85),
                 clip,
@@ -318,23 +602,101 @@ pub(crate) fn candidate_bubbles(
     }
 }
 
+// ---------------------------------------------------------------------
+// PV preview (M8-31 pass badges + superseded-stone discs)
+// ---------------------------------------------------------------------
+
+/// Radius of one badge in the pass-indicator strip at the bottom-right
+/// board margin (upstream uses half the pass-button height; scaled to the
+/// available margin here).
+fn pass_badge_radius(vm: &BoardViewModel, cell: f32) -> f32 {
+    let margin = if vm.show_coords { 1.6f32 } else { 0.8f32 };
+    (margin * 0.36).min(0.42) * cell
+}
+
+/// Center of the `index`-th badge in the pass strip, laid out right-to-left
+/// from the bottom-right wood corner.
+fn pass_badge_center(
+    geometry: &BoardGeometry,
+    rect: Rect,
+    cell: f32,
+    r: f32,
+    index: usize,
+) -> (f32, f32) {
+    let board = geometry.board_rect;
+    let cx = rect.x + board.x + board.w - r - cell * 0.12 - index as f32 * (2.0 * r + 4.0);
+    let cy = rect.y + board.y + board.h - r - cell * 0.12;
+    (cx, cy)
+}
+
 /// Full-shaded PV preview stones with move numbers (colors alternate B/W).
+/// Pass moves paint a numbered mini-stone badge in the corner strip instead
+/// of on an intersection (M8-31; upstream draws them next to the pass
+/// button, badukpan.py:1117-1124). `superseded` are stones overridden by a
+/// preview started from an ancestor node — they get the upstream tan disc.
 pub(crate) fn pv_preview(
     vm: &BoardViewModel,
     geometry: &BoardGeometry,
     rect: Rect,
     cell: f32,
+    superseded: &[kata_core::Coord],
     frame: &mut Frame<'_>,
     clip: Rect,
 ) {
+    // Tan discs over stones the preview replaces (badukpan.py draw_pv).
+    for coord in superseded {
+        let (x, y) = geometry.coord_to_pixel(*coord);
+        let mut disc = Path::new();
+        disc.arc(
+            (rect.x + x, rect.y + y),
+            cell * 0.47,
+            0.0,
+            std::f32::consts::TAU,
+        );
+        frame.fill_path(&disc, FillRule::NonZero, PV_SUPERSEDE_COLOR, clip);
+    }
+    let r = pass_badge_radius(vm, cell);
+    // When the policy pass ring is on screen it occupies strip slot 0 (same
+    // `pass_badge_center` anchor); shift the PV pass badges one slot right so
+    // the two never overlap.
+    let pass_offset = usize::from(
+        vm.pass_policy
+            .is_some_and(|p| pass_policy_tier(p).is_some()),
+    );
+    let mut pass_index = 0usize;
     for pv in &vm.pv_preview {
-        let (x, y) = geometry.coord_to_pixel(pv.coord);
         let base = match pv.color {
             kata_core::Color::Black => Color::hex(0x1A1A1E),
             kata_core::Color::White => Color::hex(0xF4F2EC),
         };
+        let Some(coord) = pv.coord else {
+            // Pass: mini stone in the corner strip with its PV number.
+            let (cx, cy) = pass_badge_center(geometry, rect, cell, r, pass_index + pass_offset);
+            pass_index += 1;
+            let mut path = Path::new();
+            path.arc((cx, cy), r, 0.0, std::f32::consts::TAU);
+            frame.fill_path(&path, FillRule::NonZero, base.alpha(0.9), clip);
+            frame.stroke(&[Stroke::Circle(cx, cy, r)], 1.0, base, clip);
+            let font = Font::ui((r * 1.1).clamp(7.0, 12.0)).bold();
+            let text = pv.number.to_string();
+            let width = frame.measure_line(font, &text, TextDirection::Ltr);
+            frame.text(
+                font,
+                (cx - width / 2.0, cy + font.size * 0.35),
+                &text,
+                crate::theme::stone_ink(pv.color),
+                clip,
+            );
+            continue;
+        };
+        let (x, y) = geometry.coord_to_pixel(coord);
         let mut path = Path::new();
-        path.arc((rect.x + x, rect.y + y), cell * 0.44, 0.0, std::f32::consts::TAU);
+        path.arc(
+            (rect.x + x, rect.y + y),
+            cell * 0.44,
+            0.0,
+            std::f32::consts::TAU,
+        );
         frame.fill_path(&path, FillRule::NonZero, base.alpha(0.72), clip);
         frame.stroke(
             &[Stroke::Circle(rect.x + x, rect.y + y, cell * 0.44)],
@@ -349,7 +711,7 @@ pub(crate) fn pv_preview(
             font,
             (rect.x + x - width / 2.0, rect.y + y + font.size * 0.35),
             &text,
-            stone_ink(pv.color),
+            crate::theme::stone_ink(pv.color),
             clip,
         );
     }
@@ -371,7 +733,12 @@ pub(crate) fn hover_ghost(
             kata_core::Color::White => Color::hex(0xF4F2EC),
         };
         let mut path = Path::new();
-        path.arc((rect.x + x, rect.y + y), cell * 0.45, 0.0, std::f32::consts::TAU);
+        path.arc(
+            (rect.x + x, rect.y + y),
+            cell * 0.45,
+            0.0,
+            std::f32::consts::TAU,
+        );
         frame.fill_path(&path, FillRule::NonZero, base.alpha(0.45), clip);
         frame.stroke(
             &[Stroke::Circle(rect.x + x, rect.y + y, cell * 0.45)],
@@ -396,8 +763,12 @@ pub(crate) fn end_badge(
     let font = Font::ui(20.0).bold();
     let width = frame.measure_line(font, badge, TextDirection::Ltr);
     let (cx, cy) = (
-        rect.x + geometry.origin_x + (geometry.view_size().x as f32 - 1.0) * geometry.cell_size / 2.0,
-        rect.y + geometry.origin_y + (geometry.view_size().y as f32 - 1.0) * geometry.cell_size / 2.0,
+        rect.x
+            + geometry.origin_x
+            + (geometry.view_size().x as f32 - 1.0) * geometry.cell_size / 2.0,
+        rect.y
+            + geometry.origin_y
+            + (geometry.view_size().y as f32 - 1.0) * geometry.cell_size / 2.0,
     );
     let pad = 14.0;
     let bg = Color::hex(0x22282F).alpha(0.88);
@@ -418,4 +789,39 @@ pub(crate) fn end_badge(
         Color::hex(0xF5F5F5),
         clip,
     );
+}
+
+// ---------------------------------------------------------------------
+// Blended-territory raster cache plumbing
+// ---------------------------------------------------------------------
+
+impl BoardRenderCache {
+    /// Cached bilinear-upscaled territory texture, regenerated only when the
+    /// destination size or the territory values change.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn territory(
+        &mut self,
+        dw: u32,
+        dh: u32,
+        gw: usize,
+        gh: usize,
+        values: &[f32],
+        loss: bool,
+        colourblind: bool,
+        mut colorize: impl FnMut(f32) -> [u8; 4],
+        values_hash: u64,
+    ) -> &Rgba {
+        let key = (dw, dh, gw, gh, loss, colourblind, values_hash);
+        if self.territory_key != Some(key) {
+            let mut grid = Vec::with_capacity(gw * gh * 4);
+            for &v in values {
+                grid.extend_from_slice(&colorize(v));
+            }
+            self.territory_tex = Some(sprites::bilinear_upscale(
+                &grid, gw as u32, gh as u32, dw, dh,
+            ));
+            self.territory_key = Some(key);
+        }
+        self.territory_tex.as_ref().expect("territory texture")
+    }
 }

@@ -13,6 +13,7 @@ use crate::actions::UserAction;
 
 mod actions;
 mod analysis;
+mod contribute;
 
 /// Error report for the engine-recovery dialog.
 #[derive(Debug, Clone)]
@@ -54,6 +55,24 @@ pub enum ClockSound {
 pub enum SoundEffect {
     Stone,
     Capture,
+    /// "Move too fast" rejection (M10-04; upstream boing.wav, Wave 2 audio).
+    Boing,
+}
+
+/// M2-19/M7-14: state of an in-progress "setup position" AI self-play run
+/// (upstream `Game.selfplay(until_move, target_b_advantage)`, game.py:690-780).
+#[derive(Debug, Clone)]
+pub struct SetupPositionState {
+    /// Node the setup started from (upstream `cn`).
+    pub anchor: NodeId,
+    pub anchor_depth: usize,
+    /// Upstream reads `cn.score` directly: `analysis.score().unwrap_or(0.0)`
+    /// when no analysis exists yet (game.py:732).
+    pub anchor_score: f64,
+    pub until_move: usize,
+    pub target_b_advantage: f64,
+    /// Node whose analysis we are currently waiting for.
+    pub current: NodeId,
 }
 
 impl PlayerClock {
@@ -112,6 +131,26 @@ pub struct AppController {
     pub selfplaying: bool,
     /// Where `persist_config` writes; `None` in tests (temp-dir isolation).
     config_path: Option<std::path::PathBuf>,
+    // --- Wave 1 Track 1D additions ---
+    /// M8-38: play clocks frozen while paused (`controls.timer.paused`).
+    pub timer_paused: bool,
+    /// Seconds consumed by the turn in progress (upstream
+    /// `current_node.time_used`); reset by every played move, accumulated by
+    /// `tick_timers` only while the clocks run.
+    pub move_start_elapsed: f64,
+    /// When the current turn started (`None` until the first move of a game —
+    /// the minimal-use gate never blocks the very first move).
+    turn_start: Option<std::time::Instant>,
+    /// M6-19/M8-19: red-tint grid shown after a teaching auto-undo
+    /// (badukpan.py:618-631), cleared by the next move / navigation.
+    pub teaching_loss_grid: Option<Vec<f32>>,
+    /// M2-19/M7-14: in-progress setup-position self-play run.
+    pub setup_position: Option<SetupPositionState>,
+    /// M5-52: KataGo contribute (distributed training) controller state.
+    pub(crate) contribute: contribute::ContributeControllerState,
+    /// M5-45: data dir backing the contribute engine (`~/.katrain` in
+    /// production); tests inject a temp directory.
+    pub contribute_data_dir: Option<std::path::PathBuf>,
 }
 
 impl AppController {
@@ -158,6 +197,13 @@ impl AppController {
             ai_request_counter: 0,
             selfplaying: false,
             config_path: None,
+            timer_paused: false,
+            move_start_elapsed: 0.0,
+            turn_start: None,
+            teaching_loss_grid: None,
+            setup_position: None,
+            contribute: contribute::ContributeControllerState::default(),
+            contribute_data_dir: None,
             config,
         }
     }
@@ -261,6 +307,14 @@ impl AppController {
     fn after_move_played(&mut self, node: NodeId) {
         self.animating_pv = None;
         self.pv_index = 0;
+        // The opponent's turn starts now: reset the per-turn clock used by the
+        // minimal-use gate (M10-04). AI turns are never gated, but the elapsed
+        // counter still tracks whose turn is running.
+        self.turn_start = Some(std::time::Instant::now());
+        self.move_start_elapsed = 0.0;
+        // M6-19: the teaching loss grid is only valid for the undo it was
+        // computed from — any new move clears it (badukpan.py:618-631).
+        self.teaching_loss_grid = None;
         // Byo-yomi clock resets for the player who just moved.
         if let Some(mover) = self.game.tree.node(node).primary_move().map(|m| m.player) {
             let clock = &mut self.clocks[mover.index()];
@@ -272,16 +326,13 @@ impl AppController {
         self.analyze_node(node, fast, PRIORITY_DEFAULT);
         self.bump_board();
     }
-
 }
 
-
-    // ------------------------------------------------------------------
-    // Timers & PV animation
-    // ------------------------------------------------------------------
+// ------------------------------------------------------------------
+// Timers & PV animation
+// ------------------------------------------------------------------
 
 impl AppController {
-
     pub fn tick_timers(&mut self, dt: f64) -> ClockSound {
         // PV animation stepping: `anim_pv_time` is seconds PER MOVE (upstream
         // `anim_pv_time`), never divided by the PV length.
@@ -292,6 +343,21 @@ impl AppController {
                 self.pv_timer -= per_step;
                 self.pv_step(true);
             }
+        }
+        // M9-48: while the timer is paused every clock (and the per-turn
+        // elapsed counter feeding the minimal-use gate) stays frozen.
+        if self.timer_paused {
+            return ClockSound::None;
+        }
+        // Per-turn elapsed time (upstream `current_node.time_used`): runs
+        // under the same conditions as the clocks, even when no clock is
+        // configured, so `timer/minimal_use` works on its own.
+        if self.mode == AppMode::Play
+            && self.game.end_result().is_none()
+            && !self.game.player_info(self.game.next_player()).is_ai()
+            && self.turn_start.is_some()
+        {
+            self.move_start_elapsed += dt;
         }
         // Clocks only run in Play mode while a HUMAN is on the move and the
         // game has not ended (0% idle CPU in Analyze mode).
@@ -448,3 +514,7 @@ mod tests;
 mod tests_nav;
 #[cfg(test)]
 mod tests_track4;
+#[cfg(test)]
+mod tests_wave1;
+#[cfg(test)]
+mod tests_wave3;

@@ -188,6 +188,15 @@ pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
                 archive: ArchiveKind::Zip,
                 exe_name: "katago",
             },
+            // M5-37: OpenCL build with big-board (>= 30 lanes) support
+            // (upstream popups.py:585 "OpenCL v1.19.0 (bigger boards)")
+            KatagoAsset {
+                id: "linux-x64-opencl-bs50",
+                label: "Linux x86_64 (OpenCL GPU, 大棋盘 ≥30 路)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-linux-x64+bs50.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
             KatagoAsset {
                 id: "linux-x64-eigenavx2",
                 label: "Linux x86_64 (Eigen AVX2 CPU)",
@@ -208,6 +217,14 @@ pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
                 id: "windows-x64-opencl",
                 label: "Windows x86_64 (OpenCL GPU)",
                 url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            // M5-37: big-board OpenCL variant (popups.py:579)
+            KatagoAsset {
+                id: "windows-x64-opencl-bs50",
+                label: "Windows x86_64 (OpenCL GPU, 大棋盘 ≥30 路)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-windows-x64+bs50.zip",
                 archive: ArchiveKind::Zip,
                 exe_name: "katago.exe",
             },
@@ -235,6 +252,156 @@ pub fn recommended_katago_asset() -> Option<KatagoAsset> {
     available_katago_assets_for(std::env::consts::OS, std::env::consts::ARCH)
         .into_iter()
         .next()
+}
+
+/// One model offered by the katagotraining.org distributed-run API
+/// (M5-38; upstream `MODEL_ENDPOINTS`, `popups.py:554-557,738-754`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteModelInfo {
+    pub name: String,
+    pub url: String,
+}
+
+/// katagotraining.org endpoints by `kind` (`popups.py:554-557`):
+/// "newest" → latest training network, "strongest" → strongest rated network.
+pub const KATAGOTRAINING_ENDPOINTS: &[(&str, &str)] = &[
+    (
+        "newest",
+        "https://katagotraining.org/api/networks/newest_training/",
+    ),
+    (
+        "strongest",
+        "https://katagotraining.org/api/networks/get_strongest/",
+    ),
+];
+
+/// Upper bound on a katagotraining.org API response (JSON metadata, no model bytes).
+const MAX_MODEL_API_BYTES: u64 = 1024 * 1024;
+/// Timeout for the katagotraining.org API call.
+const MODEL_API_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Fetch the current distributed-training model info from katagotraining.org
+/// (M5-38, upstream `_download_models` `popups.py:740-751`). `kind` is
+/// `"newest"` or `"strongest"`. Network/parse failures return `Err` so callers
+/// can fall back to the built-in [`MODEL_CATALOG`].
+///
+/// P2 REVIEW_FIXES: a malformed body (invalid JSON / unexpected top-level
+/// structure) or a response touching [`MAX_MODEL_API_BYTES`] is a hard
+/// `Err(EngineError::Transport)` — never a silent `Ok(vec![])` that would
+/// read as "the server has no models".
+pub fn fetch_katagotraining_models(kind: &str) -> Result<Vec<RemoteModelInfo>, EngineError> {
+    let endpoint = KATAGOTRAINING_ENDPOINTS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, url)| *url)
+        .ok_or_else(|| {
+            EngineError::InvalidConfig(format!(
+                "unknown katagotraining model kind `{kind}` (expected \"newest\" or \"strongest\")"
+            ))
+        })?;
+    ensure_crypto_provider();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(MODEL_API_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let response = agent
+        .get(endpoint)
+        .call()
+        .map_err(|e| EngineError::Transport(format!("request to {endpoint} failed: {e}")))?;
+    // read one byte past the limit so an oversized body is detectable instead
+    // of being silently truncated by `take`
+    let mut reader = response
+        .into_body()
+        .into_reader()
+        .take(MAX_MODEL_API_BYTES + 1);
+    let mut body = String::new();
+    reader
+        .read_to_string(&mut body)
+        .map_err(|e| EngineError::Transport(format!("reading {endpoint} response failed: {e}")))?;
+    if body.trim().is_empty() {
+        return Err(EngineError::Transport(format!(
+            "empty response from {endpoint}"
+        )));
+    }
+    parse_model_api_body(&body).map_err(|e| EngineError::Transport(format!("{endpoint}: {e}")))
+}
+
+/// P2 guard: apply the [`MAX_MODEL_API_BYTES`] limit to an already-read body
+/// before parsing (the `take(MAX + 1)` reader in
+/// [`fetch_katagotraining_models`] guarantees the body still carries the
+/// excess byte instead of being silently truncated).
+fn parse_model_api_body(body: &str) -> Result<Vec<RemoteModelInfo>, EngineError> {
+    if body.len() as u64 > MAX_MODEL_API_BYTES {
+        return Err(EngineError::Transport(format!(
+            "katagotraining response exceeds the {MAX_MODEL_API_BYTES}-byte safety limit"
+        )));
+    }
+    parse_katagotraining_response(body)
+}
+
+/// Parse a katagotraining.org networks API body into models (pure function,
+/// M5-38). Upstream reads the single-object form's `model_file` field
+/// (`popups.py:748`); an array of the same objects is accepted too. Entries
+/// without a usable `model_file` are skipped, the rest are deduplicated and
+/// sorted by name.
+///
+/// P2 REVIEW_FIXES: bodies that are not JSON at all, or whose top level is
+/// neither an object nor an array, are `Err` — only well-formed payloads with
+/// zero usable entries yield `Ok(vec![])`.
+pub fn parse_katagotraining_response(body: &str) -> Result<Vec<RemoteModelInfo>, EngineError> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| EngineError::Transport(format!("invalid katagotraining JSON body: {e}")))?;
+    let objects: Vec<&serde_json::Value> = match &value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        object @ serde_json::Value::Object(_) => vec![object],
+        other => {
+            return Err(EngineError::Transport(format!(
+                "unexpected top-level structure in katagotraining JSON: {}",
+                json_kind(other)
+            )));
+        }
+    };
+    let mut models: Vec<RemoteModelInfo> = objects
+        .iter()
+        .filter_map(|item| {
+            let url = item.get("model_file")?.as_str()?.trim().to_string();
+            if url.is_empty() {
+                return None;
+            }
+            let name = item
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| model_name_from_url(&url));
+            Some(RemoteModelInfo { name, url })
+        })
+        .collect();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    models.dedup_by(|a, b| a.url == b.url);
+    Ok(models)
+}
+
+/// Short human name of a JSON value's top-level kind (error context only).
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// Derive a display name from a model URL's last path segment, dropping the
+/// `.bin.gz` / `.txt.gz` suffix.
+fn model_name_from_url(url: &str) -> String {
+    let base = url.rsplit('/').next().unwrap_or(url);
+    base.trim_end_matches(".bin.gz")
+        .trim_end_matches(".txt.gz")
+        .to_string()
 }
 
 /// Phase reported during bundle installation.
@@ -430,13 +597,15 @@ fn build_download_agent() -> ureq::Agent {
 pub fn write_default_analysis_config(path: &Path) -> Result<(), EngineError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
-            EngineError::Transport(format!("failed to create config dir `{}`: {e}", parent.display()))
+            EngineError::Transport(format!(
+                "failed to create config dir `{}`: {e}",
+                parent.display()
+            ))
         })?;
     }
     let tmp = path.with_extension("cfg.part");
-    fs::write(&tmp, DEFAULT_ANALYSIS_CONFIG).map_err(|e| {
-        EngineError::Transport(format!("failed to write `{}`: {e}", tmp.display()))
-    })?;
+    fs::write(&tmp, DEFAULT_ANALYSIS_CONFIG)
+        .map_err(|e| EngineError::Transport(format!("failed to write `{}`: {e}", tmp.display())))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         EngineError::Transport(format!("failed to install `{}`: {e}", path.display()))
@@ -544,7 +713,9 @@ where
         if cancel.load(Ordering::Acquire) {
             return Err("下载已取消".into());
         }
-        let n = reader.read(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("读取失败: {e}"))?;
         if n == 0 {
             break;
         }
@@ -631,19 +802,16 @@ pub fn extract_zip_safely(
             .checked_add(entry.size())
             .ok_or_else(|| EngineError::Transport("zip size overflow".into()))?;
         if declared_total > MAX_DOWNLOAD_BYTES {
-            return Err(EngineError::Transport("zip exceeds safety size limit".into()));
+            return Err(EngineError::Transport(
+                "zip exceeds safety size limit".into(),
+            ));
         }
         if !entry.is_dir()
             && enclosed
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case(exe_name))
         {
-            exe_prefix = Some(
-                enclosed
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_default(),
-            );
+            exe_prefix = Some(enclosed.parent().map(Path::to_path_buf).unwrap_or_default());
         }
     }
 
@@ -711,9 +879,8 @@ pub fn extract_zip_safely(
 #[cfg(unix)]
 fn set_executable(path: &Path) -> Result<(), EngineError> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| {
-        EngineError::Transport(format!("failed to chmod `{}`: {e}", path.display()))
-    })
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|e| EngineError::Transport(format!("failed to chmod `{}`: {e}", path.display())))
 }
 
 #[cfg(not(unix))]
@@ -738,15 +905,11 @@ where
             std::env::consts::ARCH
         ))
     })?;
-    let model_asset = model_asset_by_id(&opts.model_id).ok_or_else(|| {
-        EngineError::InvalidConfig(format!("未知的模型选项: {}", opts.model_id))
-    })?;
+    let model_asset = model_asset_by_id(&opts.model_id)
+        .ok_or_else(|| EngineError::InvalidConfig(format!("未知的模型选项: {}", opts.model_id)))?;
 
     fs::create_dir_all(&opts.target_dir).map_err(|e| {
-        EngineError::Transport(format!(
-            "无法创建目录 `{}`: {e}",
-            opts.target_dir.display()
-        ))
+        EngineError::Transport(format!("无法创建目录 `{}`: {e}", opts.target_dir.display()))
     })?;
 
     let step_total = if opts.include_human_model { 4 } else { 3 };
@@ -764,10 +927,7 @@ where
     });
 
     let is_cn = if let Some(ref m) = custom_mirror {
-        !matches!(
-            m.to_ascii_lowercase().as_str(),
-            "none" | "direct" | "off"
-        )
+        !matches!(m.to_ascii_lowercase().as_str(), "none" | "direct" | "off")
     } else {
         detect_is_china_ip()
     };
@@ -775,7 +935,10 @@ where
         if matches!(m.to_ascii_lowercase().as_str(), "none" | "direct" | "off") {
             "GitHub 直连".to_string()
         } else {
-            mirror_label(&format!("{}/{DEFAULT_MODEL_URL}", m.trim_end_matches('/')), DEFAULT_MODEL_URL)
+            mirror_label(
+                &format!("{}/{DEFAULT_MODEL_URL}", m.trim_end_matches('/')),
+                DEFAULT_MODEL_URL,
+            )
         }
     } else if is_cn {
         "gh-proxy.com".to_string()
@@ -1002,7 +1165,10 @@ mod tests {
 
         let direct = github_candidate_urls(raw, true, Some("direct"));
         assert_eq!(direct, vec![raw.to_string()]);
-        assert_eq!(github_candidate_urls(raw, true, Some("NONE")), vec![raw.to_string()]);
+        assert_eq!(
+            github_candidate_urls(raw, true, Some("NONE")),
+            vec![raw.to_string()]
+        );
     }
 
     #[test]
@@ -1014,12 +1180,18 @@ mod tests {
             "gh-proxy.com"
         );
         assert_eq!(
-            mirror_label("https://custom.local:8443/proxy/https://github.com/a/b", raw),
+            mirror_label(
+                "https://custom.local:8443/proxy/https://github.com/a/b",
+                raw
+            ),
             "custom.local:8443"
         );
         let non_gh = "https://media.katagotraining.org/uploaded/networks/models/kata1/m.bin.gz";
         assert_eq!(mirror_label(non_gh, non_gh), "官方直连");
-        assert_eq!(github_candidate_urls(non_gh, true, None), vec![non_gh.to_string()]);
+        assert_eq!(
+            github_candidate_urls(non_gh, true, None),
+            vec![non_gh.to_string()]
+        );
         assert_eq!(
             github_candidate_urls(non_gh, true, Some("https://mirror.example.com")),
             vec![non_gh.to_string()]
@@ -1058,6 +1230,107 @@ mod tests {
     }
 
     #[test]
+    fn bs50_big_board_opencl_variants_present() {
+        // M5-37 (popups.py:574-588): win/linux OpenCL lists carry a `+bs50`
+        // variant for boards >= 30 lanes, same release/version pattern.
+        for os in ["linux", "windows"] {
+            let assets = available_katago_assets_for(os, "x86_64");
+            let bs50: Vec<&KatagoAsset> =
+                assets.iter().filter(|a| a.id.ends_with("bs50")).collect();
+            assert_eq!(bs50.len(), 1, "{os}: {assets:?}");
+            let bs50 = bs50[0];
+            assert!(bs50.url.ends_with("+bs50.zip"), "got {}", bs50.url);
+            assert!(bs50.url.contains("opencl"), "got {}", bs50.url);
+            assert_eq!(bs50.archive, ArchiveKind::Zip);
+            assert_eq!(bs50.exe_name, assets[0].exe_name);
+            // plain OpenCL entry still present and distinct
+            assert!(
+                assets
+                    .iter()
+                    .any(|a| a.id.ends_with("opencl") && !a.id.ends_with("bs50")),
+                "{os}: plain opencl missing"
+            );
+        }
+        // no bs50 for macOS (Metal builds support big boards natively)
+        let mac = available_katago_assets_for("macos", "aarch64");
+        assert!(mac.iter().all(|a| !a.url.contains("bs50")));
+    }
+
+    #[test]
+    fn parse_katagotraining_response_single_object_and_array() {
+        // M5-38: upstream reads ["model_file"] from a single JSON object
+        // (popups.py:748). Name prefers an explicit `name` field.
+        let single = r#"{
+            "id": 5914,
+            "name": "kata1-b18c384nbt-s9999305025",
+            "model_file": "https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-b18c384nbt-s9999305025-d4251092423.bin.gz",
+            "training_run": "kata1"
+        }"#;
+        let models = parse_katagotraining_response(single).expect("parses");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "kata1-b18c384nbt-s9999305025");
+        assert!(
+            models[0]
+                .url
+                .starts_with("https://media.katagotraining.org/")
+        );
+
+        // array form + name derived from the URL basename when absent
+        let arr = r#"[
+            {"model_file": "https://media.katagotraining.org/m/kata1-b40c384-s1.bin.gz"},
+            {"name": "", "model_file": "https://media.katagotraining.org/m/kata1-b6c96-s2.bin.gz"},
+            {"error": "no model here"}
+        ]"#;
+        let models = parse_katagotraining_response(arr).expect("parses");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "kata1-b40c384-s1", "sorted by name");
+        assert_eq!(models[1].name, "kata1-b6c96-s2", "derived from basename");
+
+        // P2 REVIEW_FIXES: malformed bodies are hard errors — a silent
+        // Ok(vec![]) would read as "server has no models"
+        assert!(matches!(
+            parse_katagotraining_response("not json"),
+            Err(EngineError::Transport(_))
+        ));
+        assert!(matches!(
+            parse_katagotraining_response("null"),
+            Err(EngineError::Transport(_))
+        ));
+        assert!(matches!(
+            parse_katagotraining_response("42"),
+            Err(EngineError::Transport(_))
+        ));
+        assert!(matches!(
+            parse_katagotraining_response(r#""text""#),
+            Err(EngineError::Transport(_))
+        ));
+        // well-formed objects whose entries lack a usable model_file stay Ok
+        assert!(
+            parse_katagotraining_response(r#"{"model_file": 42}"#)
+                .expect("parses")
+                .is_empty()
+        );
+        assert!(
+            parse_katagotraining_response(r#"{"model_file": "  "}"#)
+                .expect("parses")
+                .is_empty()
+        );
+        // oversized bodies are rejected by the byte guard before parsing:
+        // one byte past the limit is already fatal (P2)
+        let oversized = "x".repeat(MAX_MODEL_API_BYTES as usize + 1);
+        assert!(matches!(
+            parse_model_api_body(&oversized),
+            Err(EngineError::Transport(ref msg)) if msg.contains("safety limit")
+        ));
+        // …while a body at exactly the limit flows through to JSON parsing
+        let at_limit = " ".repeat(MAX_MODEL_API_BYTES as usize);
+        assert!(matches!(
+            parse_model_api_body(&at_limit),
+            Err(EngineError::Transport(ref msg)) if msg.contains("invalid katagotraining JSON")
+        ));
+    }
+
+    #[test]
     fn write_default_analysis_config_creates_file() {
         let dir = temp_dir("cfg");
         let cfg_path = dir.join("analysis_config.cfg");
@@ -1086,7 +1359,10 @@ mod tests {
         let exe = extract_zip_safely(&zip_path, &out_dir, "katago.exe").expect("extract");
         assert_eq!(exe, out_dir.join("katago.exe"));
         assert_eq!(fs::read(out_dir.join("katago.exe")).unwrap(), b"exe-bytes");
-        assert_eq!(fs::read(out_dir.join("libopencl.dll")).unwrap(), b"dll-bytes");
+        assert_eq!(
+            fs::read(out_dir.join("libopencl.dll")).unwrap(),
+            b"dll-bytes"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

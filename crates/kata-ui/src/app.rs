@@ -38,6 +38,8 @@ pub struct AppUiState {
     /// Trigger button rects cached for headless menu visual tests.
     pub file_menu_rect: Rect,
     pub analysis_menu_rect: Rect,
+    /// Zen mode (F12 / backtick): 0 normal, 1 hide right sidebar, 2 board only.
+    pub zen_mode: u8,
 }
 
 #[derive(Default)]
@@ -69,6 +71,7 @@ impl AppUiState {
             candidate_selected: None,
             file_menu_rect: Rect::default(),
             analysis_menu_rect: Rect::default(),
+            zen_mode: 0,
         }
     }
 
@@ -86,6 +89,11 @@ pub struct KataApp {
     tx: std::sync::mpsc::Sender<AppMsg>,
     rx: std::sync::mpsc::Receiver<AppMsg>,
     bus: Option<UiBus>,
+    /// Waker captured on the first `update` for the settings "fetch official
+    /// model list" background thread (bus.rs is frozen, so this thread uses
+    /// its own mpsc channel plus a direct wake instead of a new AppMsg).
+    waker: Option<cpui::Waker>,
+    fetch_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
     pub ui: AppUiState,
     /// Board view model snapshot computed in `ui` for `paint`.
     board_vm: BoardViewModel,
@@ -95,6 +103,9 @@ pub struct KataApp {
     last_tick: Option<Instant>,
     /// Draggable studio-panel width (the board takes the rest).
     sidebar_w: f32,
+    /// Window client size in logical px, recorded every frame for the
+    /// `ui_state.restoresize` write-back on close.
+    window_px: Option<(f32, f32)>,
 }
 
 impl KataApp {
@@ -111,17 +122,33 @@ impl KataApp {
             tx,
             rx,
             bus: None,
+            waker: None,
+            fetch_rx: None,
             ui: AppUiState::new(),
             board_vm,
             start_sgf,
             sound: SoundPlayer::new(),
             last_tick: None,
             sidebar_w: 400.0,
+            window_px: None,
         }
     }
 
+    /// M4-10/M10-26: window title carries the app version; `ui_state.size`
+    /// is restored when `restoresize` is set (defensive: exactly two sane
+    /// entries), else the default 1360x860.
     pub fn main_window_options(&self) -> Options {
-        Options::new("KaTrain RS").size(1360, 860)
+        let mut options = Options::new(format!("KaTrain RS v{}", env!("CARGO_PKG_VERSION")));
+        let size = &self.controller.config.ui_state.size;
+        if self.controller.config.ui_state.restoresize
+            && size.len() == 2
+            && size.iter().all(|&v| (400..=8192).contains(&v))
+        {
+            options = options.size(size[0], size[1]);
+        } else {
+            options = options.size(1360, 860);
+        }
+        options
     }
 
     fn poll_file_dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -131,7 +158,11 @@ impl KataApp {
             && let Some(path) = paths.first()
         {
             self.controller
-                .dispatch(crate::actions::UserAction::LoadSgfFile(path.clone()));
+                .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
+                    path: path.clone(),
+                    fast_analysis: self.controller.config.general.load_fast_analysis,
+                    rewind: self.controller.config.general.load_sgf_rewind,
+                });
         }
         if let Some(paths) = ui.file_dialog_result(FD_SGF_SAVE).map(|p| p.to_vec())
             && let Some(path) = paths.first()
@@ -169,36 +200,43 @@ impl KataApp {
         // One-shot triggers for opening the dialogs.
         let lang = self.controller.config.general.parsed_lang();
         if std::mem::take(&mut self.ui.file.open_request) {
+            // M9-26: the open filter accepts all three replay formats.
             ui.show_file_dialog(
                 FD_SGF_OPEN,
                 cpui::FileDialog::open_file()
                     .title(crate::i18n::tr_ui(lang, "sgf_open_title"))
-                    .filter("SGF", &["sgf"]),
+                    .filter("SGF/NGF/GIB", &["sgf", "ngf", "gib"]),
             );
         }
         if std::mem::take(&mut self.ui.file.save_request) {
+            // M9-27/M3-12: prefill the original filename, falling back to the
+            // generated `KaTrain_{B} vs {W} … .sgf` suggestion for fresh games.
             let file_name = self
                 .controller
                 .game
                 .sgf_filename
                 .as_ref()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let mut dialog = cpui::FileDialog::save_file()
-                .title(crate::i18n::tr_ui(lang, "sgf_save_title"));
-            if let Some(name) = file_name {
-                dialog = dialog.file_name(name);
-            }
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| self.controller.game.generate_filename());
+            let dialog = cpui::FileDialog::save_file()
+                .title(crate::i18n::tr_ui(lang, "sgf_save_title"))
+                .file_name(file_name);
             ui.show_file_dialog(FD_SGF_SAVE, dialog);
         }
 
-        // Drag & drop .sgf loading.
+        // M9-26: drag & drop loading accepts .sgf / .ngf / .gib replays.
         for path in ui.dropped_files().to_vec() {
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("sgf"))
-            {
+            if path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("sgf")
+                    || e.eq_ignore_ascii_case("ngf")
+                    || e.eq_ignore_ascii_case("gib")
+            }) {
                 self.controller
-                    .dispatch(crate::actions::UserAction::LoadSgfFile(path));
+                    .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
+                        path,
+                        fast_analysis: self.controller.config.general.load_fast_analysis,
+                        rewind: self.controller.config.general.load_sgf_rewind,
+                    });
             }
         }
     }
@@ -212,6 +250,8 @@ impl KataApp {
             match effect {
                 crate::controller::SoundEffect::Stone => self.sound.play_stone(),
                 crate::controller::SoundEffect::Capture => self.sound.play_capture(),
+                // M10-04: "move too fast" rejection (upstream boing.wav).
+                crate::controller::SoundEffect::Boing => self.sound.play_boing(),
             }
         }
     }
@@ -226,15 +266,23 @@ impl KataApp {
         let sound = self.controller.tick_timers(dt);
         match sound {
             ClockSound::Countdown if self.controller.config.timer.sound => {
-                self.sound.play_countdown()
+                // M10-03: softer beep while more than one byo-yomi period
+                // remains (upstream volume=0.5), full volume on the last one.
+                let player = self.controller.game.next_player();
+                let clock = &self.controller.clocks[player.index()];
+                let final_period = clock.main_left <= 0.0 && clock.byo_periods_left <= 1;
+                self.sound.play_countdown(final_period);
             }
             ClockSound::Flagged if self.controller.config.timer.sound => {
                 self.sound.play_time_exceeded()
             }
             _ => {}
         }
+        // M5-52: advance the contribute spectator games with the frame dt.
+        self.controller.tick_contribute(dt);
         // Repaint ONLY while something actually animates: a ticking human
-        // clock in Play mode or a PV animation (0% idle CPU in Analyze mode).
+        // clock in Play mode, a PV animation (0% idle CPU in Analyze mode), or
+        // an active contribute engine streaming games.
         let human_clock_ticking = self.controller.config.timer.main_time > 0
             || self.controller.config.timer.byo_periods > 0;
         let timer_active = human_clock_ticking
@@ -245,8 +293,13 @@ impl KataApp {
                 .game
                 .player_info(self.controller.game.next_player())
                 .is_ai();
+        let contribute_active = self.controller.contribute_status().is_some();
         if timer_active || self.controller.animating_pv.is_some() {
             ui.request_repaint_after(Duration::from_millis(80));
+        } else if contribute_active || !self.controller.contribute.active_games.is_empty() {
+            // M5-52: contribute needs a steady frame cadence (also while
+            // buffered games remain after the engine died).
+            ui.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -260,8 +313,9 @@ impl KataApp {
         if !std::mem::take(&mut dl.start_requested) || dl.running {
             return;
         }
+        let lang = self.controller.config.general.parsed_lang();
         let Some(bus) = self.bus.clone() else {
-            dl.last_error = Some("后台消息通道尚未就绪，请重试".to_string());
+            dl.last_error = Some(crate::i18n::tr_ui(lang, "dl:bus-not-ready"));
             return;
         };
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -272,7 +326,7 @@ impl KataApp {
         dl.last_error = None;
         dl.last_summary = None;
         dl.progress = Some(kata_engine::download::DownloadProgress {
-            item: "检测网络区域".to_string(),
+            item: crate::i18n::tr_ui(lang, "dl:detecting-region"),
             step_index: 0,
             step_total: if include_human_model { 4 } else { 3 },
             downloaded: 0,
@@ -292,19 +346,79 @@ impl KataApp {
             .name("katago-downloader".into())
             .spawn(move || {
                 let progress_bus = bus.clone();
-                let res = kata_engine::download::install_katago_bundle(
-                    &opts,
-                    &cancel,
-                    move |progress| progress_bus.send(AppMsg::DownloadProgress(progress)),
-                )
-                .map_err(|e| e.to_string());
+                let res =
+                    kata_engine::download::install_katago_bundle(&opts, &cancel, move |progress| {
+                        progress_bus.send(AppMsg::DownloadProgress(progress))
+                    })
+                    .map_err(|e| e.to_string());
                 bus.send(AppMsg::DownloadFinished(res));
             });
         if let Err(e) = spawned {
             dl.running = false;
             dl.cancel_flag = None;
             dl.progress = None;
-            dl.last_error = Some(format!("无法启动下载线程: {e}"));
+            dl.last_error =
+                Some(crate::i18n::tr_ui(lang, "dl:thread-failed").replace("{err}", &e.to_string()));
+        }
+    }
+
+    /// M5-38: "fetch official list" — background `fetch_katagotraining_models`
+    /// refresh. bus.rs is frozen (no new AppMsg variant), so the thread sends
+    /// through a dedicated mpsc channel and wakes the window directly with
+    /// the Waker captured in `App::update`.
+    fn poll_fetch_list_requests(&mut self) {
+        let dl = &mut self.ui.modals.settings.download;
+        if !std::mem::take(&mut dl.fetch_requested) || dl.fetch_running {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<String>, String>>();
+        let spawned = std::thread::Builder::new()
+            .name("katago-model-list".into())
+            .spawn(move || {
+                let res = kata_engine::download::fetch_katagotraining_models("newest")
+                    .map(|models| {
+                        models
+                            .into_iter()
+                            .map(|m| m.name)
+                            .take(8)
+                            .collect::<Vec<_>>()
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+                waker.wake();
+            });
+        if spawned.is_ok() {
+            dl.fetch_running = true;
+            self.fetch_rx = Some(rx);
+        }
+    }
+
+    /// Drain a finished "fetch official list" result into the download draft.
+    /// Failure is silent: the built-in 4-tier catalog stays in place (M5-38).
+    fn drain_fetch_list_result(&mut self) {
+        let Some(rx) = &self.fetch_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(res) => {
+                self.fetch_rx = None;
+                let dl = &mut self.ui.modals.settings.download;
+                dl.fetch_running = false;
+                if let Ok(names) = res {
+                    dl.remote_models = names;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                // The fetch thread died without answering (panic, or the
+                // sender dropped before sending): release the spinner so the
+                // button becomes clickable again instead of waiting forever.
+                self.fetch_rx = None;
+                self.ui.modals.settings.download.fetch_running = false;
+            }
         }
     }
 }
@@ -318,6 +432,10 @@ impl App for KataApp {
                 .attach_engine_sink(Arc::new(move |ev| sink_bus.send(AppMsg::Engine(ev))));
             self.bus = Some(bus);
         }
+        if self.waker.is_none() {
+            self.waker = Some(app.waker());
+        }
+        self.drain_fetch_list_result();
         // Clear the wake edge BEFORE draining so events racing the drain
         // still request their own frame (see UiBus).
         if let Some(bus) = &self.bus {
@@ -331,6 +449,7 @@ impl App for KataApp {
                     self.ui.modals.settings.download.progress = Some(progress);
                 }
                 AppMsg::DownloadFinished(result) => {
+                    let lang = self.controller.config.general.parsed_lang();
                     let dl = &mut self.ui.modals.settings.download;
                     dl.running = false;
                     dl.cancel_flag = None;
@@ -367,12 +486,18 @@ impl App for KataApp {
                                 engine_cfg.humanlike_model = human;
                             }
                             engine_cfg.config = config_path;
-                            self.controller
-                                .dispatch(crate::actions::UserAction::UpdateEngineConfig(engine_cfg));
+                            self.controller.dispatch(
+                                crate::actions::UserAction::UpdateEngineConfig(engine_cfg),
+                            );
 
-                            let region = if bundle.is_cn_ip { "国内 IP" } else { "海外 IP" };
-                            let summary =
-                                format!("下载完成（{region} · {}）", bundle.mirror_used);
+                            let region = if bundle.is_cn_ip {
+                                crate::i18n::tr_ui(lang, "dl:region-cn")
+                            } else {
+                                crate::i18n::tr_ui(lang, "dl:region-intl")
+                            };
+                            let summary = crate::i18n::tr_ui(lang, "dl:done")
+                                .replace("{region}", &region)
+                                .replace("{mirror}", &bundle.mirror_used);
                             dl.last_error = None;
                             dl.last_summary = Some(summary.clone());
                             self.controller.status_message = summary;
@@ -380,12 +505,14 @@ impl App for KataApp {
                         Err(err) => {
                             if err == "下载已取消" {
                                 dl.last_error = None;
-                                dl.last_summary = Some("已取消下载".to_string());
-                                self.controller.status_message = "已取消 KataGo 下载".to_string();
+                                dl.last_summary = Some(crate::i18n::tr_ui(lang, "dl:cancelled"));
+                                self.controller.status_message =
+                                    crate::i18n::tr_ui(lang, "dl:cancelled-status");
                             } else {
                                 dl.last_summary = None;
                                 dl.last_error = Some(err.clone());
-                                self.controller.status_message = format!("下载失败: {err}");
+                                self.controller.status_message =
+                                    crate::i18n::tr_ui(lang, "dl:failed").replace("{err}", &err);
                             }
                         }
                     }
@@ -404,13 +531,21 @@ impl App for KataApp {
             self.controller.config.ui_state.accent_seed,
         ));
 
+        // Track the client size for the `restoresize` write-back on close.
+        self.window_px = Some(ui.window_size());
+
         // 1. File dialogs / drag-drop plumbing (unconditional polling first).
         self.poll_file_dialogs(ui);
 
-        // 2. Load a command-line SGF once, on the first frame.
+        // 2. Load a command-line SGF once, on the first frame (upstream
+        // `__main__.py:208-212` loads CLI replays with fast+rewind).
         if let Some(path) = self.start_sgf.take() {
             self.controller
-                .dispatch(crate::actions::UserAction::LoadSgfFile(path));
+                .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
+                    path,
+                    fast_analysis: true,
+                    rewind: true,
+                });
         }
 
         // 3. Escape guard: record modal state BEFORE rendering them.
@@ -419,14 +554,21 @@ impl App for KataApp {
         // 4. Global shortcuts (skipped while a modal is open / typing).
         crate::shortcuts::handle(ui, &mut self.controller, &mut self.ui, modal_was_open);
 
-        // 5. Clocks + PV animation.
+        // 5. Clocks + PV animation + contribute spectator advance.
         self.tick(ui);
+
+        // M5-52: drain buffered contribute engine events every frame.
+        self.controller.pump_contribute_events();
 
         // 6. Layout: top bar, board + playback bar + studio panel (draggable
         // split), status bar, modals on top. Views only QUEUE user intents
         // during layout; they are dispatched centrally once the frame is
         // complete so CPUI's within-frame re-layouts can never re-trigger
         // game logic.
+        //
+        // M9-47 zen mode: 1 hides the right studio panel (board spans the
+        // window), 2 reduces to a centered, enlarged board only.
+        let zen = self.ui.zen_mode;
         let vm = BoardViewModel::build(&self.controller);
         self.board_vm = vm.clone();
         let background = ui.theme().background;
@@ -434,33 +576,73 @@ impl App for KataApp {
         self.controller.begin_deferred_frame();
         ui.container(Style::column().w_fill().h_fill().bg(background))
             .children(|ui| {
-                controls::top_bar(ui, &mut self.controller, &mut self.ui);
-                ui.resizable(&mut sidebar_w)
-                    .size_second()
-                    .min(340.0)
-                    .max(480.0)
-                    .min_rest(480.0)
-                    .first(|ui| {
-                        // Left area: the board with the playback bar directly
-                        // below it (KaTrain analysis layout).
-                        ui.column().w_fill().h_fill().children(|ui| {
-                            crate::views::board::declare(
-                                ui,
-                                &mut self.controller,
-                                vm.clone(),
-                                &mut self.ui.board,
-                            );
-                            controls::playback::playback_bar(ui, &mut self.controller);
+                if zen < 2 {
+                    controls::top_bar(ui, &mut self.controller, &mut self.ui);
+                }
+                if zen == 0 {
+                    ui.resizable(&mut sidebar_w)
+                        .size_second()
+                        .min(340.0)
+                        .max(480.0)
+                        .min_rest(480.0)
+                        .first(|ui| {
+                            // Left area: the board with the playback bar directly
+                            // below it (KaTrain analysis layout).
+                            ui.column().w_fill().h_fill().children(|ui| {
+                                crate::views::board::declare(
+                                    ui,
+                                    &mut self.controller,
+                                    vm.clone(),
+                                    &mut self.ui.board,
+                                );
+                                controls::playback::playback_bar(ui, &mut self.controller);
+                            });
+                        })
+                        .second(|ui| {
+                            controls::studio::studio_panel(ui, &mut self.controller, &mut self.ui);
                         });
-                    })
-                    .second(|ui| {
-                        controls::studio::studio_panel(ui, &mut self.controller, &mut self.ui);
+                } else if zen == 1 {
+                    // Board + playback spanning the whole window.
+                    ui.column().w_fill().h_fill().children(|ui| {
+                        crate::views::board::declare(
+                            ui,
+                            &mut self.controller,
+                            vm.clone(),
+                            &mut self.ui.board,
+                        );
+                        controls::playback::playback_bar(ui, &mut self.controller);
                     });
-                controls::status_bar(ui, &self.controller);
+                } else {
+                    // Board only, centered and enlarged.
+                    let (ww, wh) = ui.window_size();
+                    let side = (ww.min(wh) - 24.0).max(240.0);
+                    ui.container(
+                        Style::row()
+                            .w_fill()
+                            .h_fill()
+                            .items_center()
+                            .justify_center(),
+                    )
+                    .children(|ui| {
+                        ui.container(Style::column().w(side).h(side))
+                            .children(|ui| {
+                                crate::views::board::declare(
+                                    ui,
+                                    &mut self.controller,
+                                    vm.clone(),
+                                    &mut self.ui.board,
+                                );
+                            });
+                    });
+                }
+                if zen < 2 {
+                    controls::status_bar(ui, &mut self.controller);
+                }
                 modals::declare_all(ui, &mut self.controller, &mut self.ui);
             });
         self.sidebar_w = sidebar_w;
         self.poll_download_requests();
+        self.poll_fetch_list_requests();
         self.controller.end_deferred_frame();
         self.flush_pending_sounds();
     }
@@ -468,6 +650,21 @@ impl App for KataApp {
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
         if let Some(flag) = &self.ui.modals.settings.download.cancel_flag {
             flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        // M5-52: stop a running contribute session gracefully (graceful quit,
+        // hard stop fallback, then restore the user's game) via the frozen
+        // StopContribute dispatch arm -> `AppController::stop_contribute`.
+        if self.controller.contribute_status().is_some() {
+            self.controller
+                .dispatch(crate::actions::UserAction::StopContribute);
+        }
+        // M10-27: persist the actual window size for `restoresize`.
+        if self.controller.config.ui_state.restoresize
+            && let Some((w, h)) = self.window_px
+            && w >= 400.0
+            && h >= 400.0
+        {
+            self.controller.config.ui_state.size = vec![w.round() as u32, h.round() as u32];
         }
         // Persist settings and shut the engine down cleanly (P0-9).
         self.controller.persist_config();
@@ -482,7 +679,7 @@ impl App for KataApp {
         if tag != TAG_BOARD {
             return;
         }
-        let theme = BoardTheme::from_config(&self.controller.config.trainer.theme);
+        let theme = BoardTheme::from_config(&self.controller.config.ui_state.board_theme);
         board::paint(
             &self.board_vm,
             &mut self.ui.board_cache,

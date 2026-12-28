@@ -296,7 +296,7 @@ fn find_mistake_navigation() {
     let trainer_setup = |game: &mut Game| -> Vec<NodeId> {
         let mut ids = vec![];
         let root_id = game.tree.root;
-    set_score(&mut game.tree, root_id, 5.0, 100);
+        set_score(&mut game.tree, root_id, 5.0, 100);
         ids.push(game.play(b(4, 4), false).unwrap());
         set_score(&mut game.tree, ids[0], 4.9, 100); // black small loss
         ids.push(game.play(w(16, 16), false).unwrap());
@@ -463,15 +463,22 @@ fn region_of_interest_normalized() {
     assert!(game.region_of_interest.is_none());
 }
 
-
-
 #[test]
 fn manual_score_counts_dead_stones_double() {
     // 5x5: black owns the left (2 territory points at 1.0), white the right;
     // one DEAD black stone sits in white territory (-1.0) and one dead white
     // stone sits in black territory (+1.0).
     let mut game = Game::new(BoardSize::square(5), 0.5, Ruleset::Japanese, 0);
-    for mv in [b(0, 1), w(4, 3), b(1, 0), w(3, 4), b(0, 4), w(4, 4), b(2, 2), w(2, 3)] {
+    for mv in [
+        b(0, 1),
+        w(4, 3),
+        b(1, 0),
+        w(3, 4),
+        b(0, 4),
+        w(4, 4),
+        b(2, 2),
+        w(2, 3),
+    ] {
         game.play(mv, false).unwrap();
     }
     let current = game.current;
@@ -508,4 +515,404 @@ fn manual_score_counts_dead_stones_double() {
     // W (+2x1) = -2; komi 0.5 for white => 2 - 2 - 0.5 = -0.5 -> W+0.5.
     // (Without the x2 factor the buggy code would produce B+0.5.)
     assert_eq!(score, "W+0.5", "dead stones must count double");
+}
+
+#[test]
+fn insert_mode_copy_keeps_ab_aw_setup() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    // tail node carries AB setup stones (like a tsumego frame continuation)
+    game.tree
+        .node_mut(n2)
+        .properties
+        .insert("AB".to_string(), vec!["aa".to_string(), "ss".to_string()]);
+    game.tree.node_mut(n2).placements = vec![b(0, 0), b(18, 18)];
+    game.set_current_node(n1).unwrap();
+    game.toggle_insert_mode().unwrap();
+    game.play(b(10, 10), false).unwrap();
+    let copied = game.toggle_insert_mode().unwrap();
+    assert_eq!(copied, Some(1), "only the W(16,16) move is copied");
+    // the copied child keeps both the AB property and the parsed placements
+    let inserted_child = game.tree.node(game.current).children[0];
+    let node = game.tree.node(inserted_child);
+    assert_eq!(
+        node.properties.get("AB").map(|v| v.as_slice()),
+        Some(&["aa".to_string(), "ss".to_string()][..])
+    );
+    assert_eq!(node.placements, vec![b(0, 0), b(18, 18)]);
+    // upstream recalculates from the insertion point, so the setup stones
+    // show up once the copied child is entered
+    game.redo(1);
+    assert_eq!(game.current, inserted_child);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(0, 0)),
+        Some(Color::Black)
+    );
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(18, 18)),
+        Some(Color::Black)
+    );
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(16, 16)),
+        Some(Color::White)
+    );
+}
+
+#[test]
+fn prune_branch_wrapper_updates_board_and_current() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    game.set_current_node(n1).unwrap();
+    let side = game.play(b(2, 2), false).unwrap();
+    assert_eq!(game.current, side);
+    // prune to n2 from anywhere: only the root->n1->n2 line survives
+    assert!(game.prune_branch(n2));
+    assert_eq!(game.current, n2);
+    assert_eq!(game.tree.node(game.tree.root).children, vec![n1]);
+    assert_eq!(game.tree.node(n1).children, vec![n2]);
+    assert!(!game.tree.nodes_in_tree().contains(&side));
+    // board rebuilt to the pruned target
+    assert_eq!(game.board.at(crate::types::Coord::new(2, 2)), None);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(4, 4)),
+        Some(Color::Black)
+    );
+    assert!(!game.prune_branch(game.tree.root));
+}
+
+#[test]
+fn sync_branch_reuses_nodes_and_updates_state() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let moves = [b(4, 4), w(16, 16), b(3, 3)];
+    let tail = game.sync_branch(&moves).unwrap();
+    // first move reused the existing node instead of creating a sibling
+    assert_eq!(game.tree.node(game.tree.root).children, vec![n1]);
+    assert_eq!(game.tree.nodes.len(), 4, "root + n1 + two appended moves");
+    assert_eq!(game.tree.nodes_from_root(tail).len(), 4);
+    assert_eq!(game.current, tail);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 3)),
+        Some(Color::Black)
+    );
+    // replaying the same list is a no-op returning the same node
+    assert_eq!(game.sync_branch(&moves).unwrap(), tail);
+    // extending the branch appends
+    let longer = [b(4, 4), w(16, 16), b(3, 3), w(9, 9)];
+    let tail2 = game.sync_branch(&longer).unwrap();
+    assert_eq!(game.tree.nodes_from_root(tail2).len(), 5);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(9, 9)),
+        Some(Color::White)
+    );
+}
+
+#[test]
+fn sync_branch_rejects_illegal_line_without_mutating() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    // suicide on an otherwise empty board (japanese rules forbid it) and a
+    // move onto an occupied point must both fail validation
+    let suicide = [b(1, 0), w(9, 9), b(0, 1), w(0, 0)];
+    let err = game.sync_branch(&suicide).unwrap_err();
+    assert!(matches!(err, crate::error::CoreError::IllegalMove(_)));
+    // occupied-point conflict inside the line: the already-played n1 stone
+    let occupied = [b(4, 4), w(4, 4)];
+    assert!(game.sync_branch(&occupied).is_err());
+    // failed syncs never mutated the tree, the current node or the board
+    assert_eq!(game.tree.nodes.len(), 3, "root + two real moves");
+    assert_eq!(game.current, n2);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(16, 16)),
+        Some(Color::White)
+    );
+    // blocked while inserting moves
+    game.set_current_node(n1).unwrap();
+    game.toggle_insert_mode().unwrap();
+    assert!(game.sync_branch(&[b(4, 4)]).is_err());
+    game.toggle_insert_mode().unwrap();
+    // a legal line still syncs fine afterwards (and reuses the existing node)
+    assert_eq!(game.sync_branch(&[b(4, 4)]).unwrap(), n1);
+}
+
+#[test]
+fn generate_filename_player_names_and_sanitization() {
+    let mut game = game19();
+    // both human, no names -> generated marker names (the filename cleaner
+    // strips ':' from them, exactly like upstream's regex)
+    let name = game.generate_filename();
+    assert_eq!(
+        name,
+        format!(
+            "KaTrain_playerhuman (gamenormal) vs playerhuman (gamenormal) {}.sgf",
+            game.game_id
+        )
+    );
+    // named human keeps the name; AI gets the marker name (colon stripped);
+    // hostile chars are stripped from names
+    game.player_info_mut(Color::Black).name = "Alice <best>".to_string();
+    let ai = crate::types::PlayerInfo {
+        color: Color::White,
+        player_type: crate::types::PlayerType::Ai,
+        subtype: "ai:default".to_string(),
+        name: String::new(),
+        sgf_rank: None,
+        calculated_rank: None,
+        periods_used: 0,
+    };
+    game.players[1] = ai;
+    let name = game.generate_filename();
+    assert_eq!(
+        name,
+        format!(
+            "KaTrain_Alice best vs playerai (aidefault) {}.sgf",
+            game.game_id
+        )
+    );
+}
+
+#[test]
+fn write_sgf_player_markers_and_result_validation() {
+    let dir = std::env::temp_dir().join(format!("kata-core-writesgf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.sgf");
+
+    // AI player gets the generated marker name in PB/PW
+    let mut game = game19();
+    game.player_info_mut(Color::White).player_type = crate::types::PlayerType::Ai;
+    game.player_info_mut(Color::White).subtype = "ai:default".to_string();
+    game.play(b(4, 4), false).unwrap();
+    game.tree.node_mut(game.current).end_state = Some("B+R".to_string());
+    game.write_sgf(&path, &crate::sgf::SgfSaveOptions::default())
+        .unwrap();
+    let sgf = std::fs::read_to_string(&path).unwrap();
+    assert!(sgf.contains("PB[player:human (game:normal)]"), "{sgf}");
+    assert!(sgf.contains("PW[player:ai (ai:default)]"), "{sgf}");
+    assert!(sgf.contains("RE[B+R]"), "{sgf}");
+
+    // end state without "+" (e.g. void game) never writes RE
+    let mut game = game19();
+    game.tree.node_mut(game.current).end_state = Some("void".to_string());
+    game.write_sgf(&path, &crate::sgf::SgfSaveOptions::default())
+        .unwrap();
+    let sgf = std::fs::read_to_string(&path).unwrap();
+    assert!(!sgf.contains("RE["), "{sgf}");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn redo_max_at_leaf_terminates_immediately() {
+    // regression: `redo` used `continue` on a childless node, so a huge
+    // n_times (e.g. usize::MAX from "load without rewind") spun the loop
+    // for 2^64 iterations — an effective hang at 100% CPU
+    let mut game = game19();
+    let leaf = game.play(b(4, 4), false).unwrap();
+    game.redo(usize::MAX); // must return promptly at the leaf
+    assert_eq!(game.current, leaf);
+    // from mid-line, a huge redo lands on the main-line leaf, not past it
+    game.undo(2);
+    assert_eq!(game.current, game.tree.root);
+    game.redo(usize::MAX);
+    assert_eq!(game.current, leaf);
+}
+
+#[test]
+fn game_delete_branch_moves_current_out_of_removed_subtree() {
+    let mut game = game19();
+    let _n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    let n3 = game.play(b(3, 3), false).unwrap();
+    // current inside the deleted subtree -> moves to the returned parent
+    assert_eq!(game.delete_branch(n3), Some(n2));
+    assert_eq!(game.current, n2);
+    assert!(game.tree.node(n2).children.is_empty());
+    assert_eq!(game.board.at(crate::types::Coord::new(3, 3)), None);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(16, 16)),
+        Some(Color::White)
+    );
+    // current outside the deleted subtree -> stays put
+    let side = game.tree.play_child(game.tree.root, b(2, 2));
+    assert_eq!(game.delete_branch(side), Some(game.tree.root));
+    assert_eq!(game.current, n2);
+    // invalid targets propagate None and change nothing
+    assert_eq!(game.delete_branch(game.tree.root), None);
+    assert_eq!(game.delete_branch(NodeId(9999)), None);
+    assert_eq!(game.current, n2);
+}
+
+#[test]
+fn game_delete_branch_current_in_shortcut_collapsed_path() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let _n2 = game.play(w(16, 16), false).unwrap();
+    let n3 = game.play(b(3, 3), false).unwrap();
+    game.tree.add_shortcut(n1, n3);
+    // current sits on the shortcut target: deleting it removes the whole
+    // collapsed via-path (n2..n3), and current lands on the shortcut source
+    assert_eq!(game.current, n3);
+    assert_eq!(game.delete_branch(n3), Some(n1));
+    assert_eq!(game.current, n1);
+    assert!(game.tree.node(n1).children.is_empty());
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(4, 4)),
+        Some(Color::Black)
+    );
+    assert_eq!(game.board.at(crate::types::Coord::new(16, 16)), None);
+}
+
+#[test]
+fn game_prune_and_sync_blocked_in_insert_mode() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    game.set_current_node(n1).unwrap();
+    game.toggle_insert_mode().unwrap();
+    assert!(!game.prune_branch(n2));
+    assert!(game.sync_branch(&[b(4, 4)]).is_err());
+    // nothing moved while blocked
+    assert_eq!(game.current, n1);
+    game.toggle_insert_mode().unwrap();
+    assert!(game.prune_branch(n2));
+}
+
+#[test]
+fn insert_mode_copy_writes_pure_setup_nodes() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    // tail: a pure AB-only node (no moves) followed by a normal move node
+    let setup_id = NodeId(game.tree.nodes.len());
+    let mut setup_node =
+        crate::tree::GameNode::new(setup_id, Some(n2), game.tree.node(n2).depth + 1);
+    setup_node
+        .properties
+        .insert("AB".to_string(), vec!["aa".to_string()]);
+    setup_node.placements = vec![b(0, 0)];
+    game.tree.nodes.push(setup_node);
+    game.tree.node_mut(n2).children.push(setup_id);
+    game.tree.play_child(setup_id, w(5, 5));
+
+    game.set_current_node(n1).unwrap();
+    game.toggle_insert_mode().unwrap();
+    game.play(b(10, 10), false).unwrap();
+    let copied = game.toggle_insert_mode().unwrap();
+    // W(16,16) + the setup node + the move after it = 3 copied nodes (the
+    // pure-setup node used to be dropped entirely)
+    assert_eq!(copied, Some(3), "pure setup node must survive the copy");
+    // walk the inserted chain: W(16,16) -> setup node -> W(5,5)
+    let w16_copy = game.tree.node(game.current).children[0];
+    assert_eq!(game.tree.node(w16_copy).primary_move().unwrap(), w(16, 16));
+    let setup_copy = game.tree.node(w16_copy).children[0];
+    let setup_node = game.tree.node(setup_copy);
+    assert!(setup_node.moves.is_empty(), "setup-only node has no moves");
+    assert_eq!(setup_node.placements, vec![b(0, 0)]);
+    assert_eq!(
+        setup_node.properties.get("AB").map(|v| v.as_slice()),
+        Some(&["aa".to_string()][..])
+    );
+    let after = game.tree.node(setup_copy).children[0];
+    assert_eq!(game.tree.node(after).primary_move().unwrap(), w(5, 5));
+    // entering the copied setup node puts the AB stone on the board
+    game.redo(2);
+    assert_eq!(game.current, setup_copy);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(0, 0)),
+        Some(Color::Black)
+    );
+}
+
+#[test]
+fn insert_mode_multi_move_node_attaches_setup_to_first_child_only() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    // tail node with TWO moves plus AB setup (tsumego-style double move)
+    let multi_id = NodeId(game.tree.nodes.len());
+    let mut multi_node =
+        crate::tree::GameNode::new(multi_id, Some(n2), game.tree.node(n2).depth + 1);
+    multi_node
+        .properties
+        .insert("AB".to_string(), vec!["ss".to_string()]);
+    multi_node
+        .properties
+        .insert("B".to_string(), vec!["cc".to_string()]);
+    multi_node
+        .properties
+        .insert("W".to_string(), vec!["gg".to_string()]);
+    multi_node.placements = vec![b(18, 18)];
+    multi_node.moves = vec![b(2, 2), w(6, 6)];
+    game.tree.nodes.push(multi_node);
+    game.tree.node_mut(n2).children.push(multi_id);
+
+    game.set_current_node(n1).unwrap();
+    game.toggle_insert_mode().unwrap();
+    game.play(b(10, 10), false).unwrap();
+    let copied = game.toggle_insert_mode().unwrap();
+    // W(16,16) + the two split moves = 3 nodes
+    assert_eq!(copied, Some(3));
+    let w16_copy = game.tree.node(game.current).children[0];
+    let first = game.tree.node(w16_copy).children[0];
+    let second = game.tree.node(first).children[0];
+    // first child: setup attached, own move property only
+    let first_node = game.tree.node(first);
+    assert_eq!(first_node.primary_move().unwrap(), b(2, 2));
+    assert_eq!(first_node.placements, vec![b(18, 18)]);
+    assert_eq!(
+        first_node.properties.get("AB").map(|v| v.as_slice()),
+        Some(&["ss".to_string()][..])
+    );
+    assert_eq!(
+        first_node.properties.get("B").map(|v| v.as_slice()),
+        Some(&[b(2, 2).to_sgf(game.tree.board_size)][..])
+    );
+    // second child: AB/AW/AE and stale B/W stripped, own move written
+    let second_node = game.tree.node(second);
+    assert_eq!(second_node.primary_move().unwrap(), w(6, 6));
+    assert!(second_node.placements.is_empty());
+    for key in ["AB", "AW", "AE", "B"] {
+        assert!(
+            !second_node.properties.contains_key(key),
+            "stale {key} on the split child"
+        );
+    }
+    assert_eq!(
+        second_node.properties.get("W").map(|v| v.as_slice()),
+        Some(&[w(6, 6).to_sgf(game.tree.board_size)][..])
+    );
+    // the AB stone shows on the board once the first child is entered
+    game.redo(2);
+    assert_eq!(game.current, first);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(18, 18)),
+        Some(Color::Black)
+    );
+}
+
+#[test]
+fn generate_filename_control_chars_length_cap_and_fallbacks() {
+    let mut game = game19();
+    // control characters are stripped from names and the game id
+    game.player_info_mut(Color::Black).name = "A\u{7}B\u{1b}C".to_string();
+    game.game_id = "2026-01-01 1\u{2}2".to_string();
+    let name = game.generate_filename();
+    assert!(name.contains("ABC"), "{name}");
+    assert!(name.contains("12.sgf"), "{name}");
+    assert!(!name.contains('\u{7}') && !name.contains('\u{2}'), "{name}");
+    // a 120-byte CJK name is capped at 64 bytes on a char boundary
+    game.player_info_mut(Color::Black).name = "黑".repeat(40);
+    let name = game.generate_filename();
+    let black = name
+        .strip_prefix("KaTrain_")
+        .and_then(|rest| rest.split(" vs ").next())
+        .unwrap();
+    assert!(black.len() <= 64, "{} bytes", black.len());
+    assert_eq!(black.chars().count(), 21, "63 bytes = 21 CJK chars");
+    // a name that cleans away entirely falls back to the colour name
+    game.player_info_mut(Color::White).name = "???".to_string();
+    assert!(game.generate_filename().contains(" vs White "));
 }

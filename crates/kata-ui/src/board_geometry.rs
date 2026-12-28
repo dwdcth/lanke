@@ -1,5 +1,5 @@
-use kata_core::{BoardSize, Coord, RegionOfInterest};
 use kata_core::types::GTP_COLS;
+use kata_core::{BoardSize, Coord, RegionOfInterest};
 
 /// Axis-aligned rectangle in local UI pixels (may be float; y points down).
 #[derive(Debug, Clone, Copy, PartialEq)]

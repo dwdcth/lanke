@@ -1,0 +1,1035 @@
+//! Wave 1 Track 1D regression tests: timer/minimal-use, prune, PV sequence,
+//! AI wrapper robustness, re-analysis alignment, visits accounting, ponder
+//! hints, tsumego attach, alternative refine, engine hot-update/restart,
+//! teaching loss grid, rules editing, setup position, contribute mode and
+//! multi-format game loading. All MockEngine-style (see `tests.rs` doubles),
+//! temp-dir isolated, no network, no subprocesses.
+
+use std::sync::Arc;
+use std::sync::mpsc;
+
+use kata_ai::AiMoveDecision;
+use kata_core::{AppMode, Color, Coord, Move, NodeId, PlayerType, Ruleset};
+use kata_engine::EngineEvent;
+use kata_engine::contribute::{ContributeEvent, ContributeGameInfo};
+#[cfg(unix)]
+use kata_engine::contribute::KataGoContributeEngine;
+
+use super::tests::*;
+use crate::actions::{ExtraAnalysisKind, UserAction};
+use crate::controller::AppController;
+use crate::controller::analysis::AiStep;
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir()
+        .join("kata-ui-tests-wave1")
+        .join(format!("{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+// ---------------------------------------------------------------------
+// 1. M8-38/M9-48/M10-04 — timer pause & minimal_use
+// ---------------------------------------------------------------------
+
+#[test]
+fn minimal_use_blocks_second_fast_move() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.mode = AppMode::Play;
+    ctrl.config.timer.minimal_use = 5;
+    // First move: no turn is running yet -> never blocked.
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    assert_eq!(ctrl.game.current, NodeId(1), "first move always allowed");
+    assert!(
+        !ctrl
+            .take_pending_sounds()
+            .contains(&crate::controller::SoundEffect::Boing)
+    );
+    // Second move comes "instantly" (elapsed ~0 < 5): blocked with a boing.
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(4, 4)));
+    assert_eq!(ctrl.game.current, NodeId(1), "too-fast move rejected");
+    assert!(ctrl.status_message.contains("请思考 5 秒"));
+    let sounds = ctrl.take_pending_sounds();
+    assert_eq!(sounds, vec![crate::controller::SoundEffect::Boing]);
+}
+
+#[test]
+fn minimal_use_allows_move_after_elapsed() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.mode = AppMode::Play;
+    ctrl.config.timer.minimal_use = 5;
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    // Simulate having thought for long enough (accumulated by tick_timers).
+    ctrl.move_start_elapsed = 10.0;
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(4, 4)));
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(2),
+        "move after enough time allowed"
+    );
+    assert!(
+        !ctrl
+            .take_pending_sounds()
+            .contains(&crate::controller::SoundEffect::Boing)
+    );
+    // The new turn restarts from zero.
+    assert_eq!(ctrl.move_start_elapsed, 0.0);
+}
+
+#[test]
+fn minimal_use_zero_never_blocks_and_pass_is_gated_too() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.mode = AppMode::Play;
+    ctrl.dispatch(UserAction::Pass);
+    assert_eq!(ctrl.game.current, NodeId(1));
+    // With minimal_use set, a fast pass is blocked like a stone.
+    ctrl.config.timer.minimal_use = 5;
+    ctrl.dispatch(UserAction::Pass);
+    assert_eq!(ctrl.game.current, NodeId(1), "fast pass rejected");
+    assert_eq!(
+        ctrl.take_pending_sounds(),
+        vec![crate::controller::SoundEffect::Boing]
+    );
+}
+
+#[test]
+fn timer_pause_freezes_clocks_and_gate() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.mode = AppMode::Play;
+    ctrl.config.timer.main_time = 10;
+    ctrl.reset_clocks(); // clocks snapshot the timer config at construction
+    let before = ctrl.clocks[ctrl.game.next_player().index()].main_left;
+    let _ = ctrl.tick_timers(1.0);
+    assert!(
+        ctrl.clocks[0].main_left < before,
+        "clock runs while unpaused"
+    );
+    // Paused: no further countdown, and the minimal-use gate is disabled
+    // (upstream badukpan.py:188 `not self.controls.timer.paused`).
+    ctrl.dispatch(UserAction::ToggleTimerPause);
+    assert!(ctrl.timer_paused);
+    let frozen = ctrl.clocks[0].main_left;
+    assert_eq!(ctrl.tick_timers(5.0), crate::controller::ClockSound::None);
+    assert_eq!(
+        ctrl.clocks[0].main_left, frozen,
+        "clock frozen while paused"
+    );
+    ctrl.config.timer.minimal_use = 5;
+    ctrl.turn_start = None; // not needed: paused disables the gate anyway
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(2, 2)));
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(1),
+        "paused timer disables the gate"
+    );
+    ctrl.dispatch(UserAction::ToggleTimerPause);
+    assert!(!ctrl.timer_paused);
+}
+
+// ---------------------------------------------------------------------
+// 2. M2-13 — prune branch
+// ---------------------------------------------------------------------
+
+#[test]
+fn prune_branch_keeps_only_path_to_node() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(5, 5)));
+    ctrl.dispatch(UserAction::JumpToNode(NodeId(0)));
+    // A second, competing first move creates a sibling branch.
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(7, 7)));
+    assert_eq!(ctrl.game.tree.node(NodeId(0)).children.len(), 2);
+    ctrl.dispatch(UserAction::PruneBranch(NodeId(2)));
+    assert_eq!(
+        ctrl.game.tree.node(NodeId(0)).children,
+        vec![NodeId(1)],
+        "pruning keeps only the path to the selected node"
+    );
+    assert_eq!(ctrl.game.tree.node(NodeId(1)).children, vec![NodeId(2)]);
+    assert!(ctrl.status_message.contains("剪枝"));
+    // The root has no parent: pruning it fails cleanly.
+    ctrl.dispatch(UserAction::PruneBranch(NodeId(0)));
+    assert!(ctrl.status_message.contains("失败"));
+}
+
+// ---------------------------------------------------------------------
+// 3. M8-30 — play PV sequence
+// ---------------------------------------------------------------------
+
+#[test]
+fn play_pv_sequence_plays_and_analyzes_each_move() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let before = engine.requests().len();
+    let pv = vec![
+        Move::play(Color::Black, 4, 4),
+        Move::play(Color::White, 3, 3),
+        Move::play(Color::Black, 2, 2),
+    ];
+    ctrl.dispatch(UserAction::PlayPvSequence(pv));
+    assert_eq!(ctrl.game.current, NodeId(3), "PV played to its end");
+    // Every PV node got a fast analysis (upstream badukpan.py:124-132).
+    assert_eq!(engine.requests().len(), before + 3);
+    // A PV that hits an illegal move stops there instead of erroring.
+    let pv2 = vec![
+        Move::play(Color::White, 8, 8),
+        Move::play(Color::Black, 4, 4), // occupied -> stop
+        Move::play(Color::White, 1, 1),
+    ];
+    let before2 = engine.requests().len();
+    ctrl.dispatch(UserAction::PlayPvSequence(pv2));
+    assert_eq!(
+        engine.requests().len(),
+        before2 + 1,
+        "stops at illegal move"
+    );
+    assert_eq!(
+        ctrl.game
+            .tree
+            .node(NodeId(4))
+            .primary_move()
+            .unwrap()
+            .coords,
+        Some(Coord::new(8, 8))
+    );
+    assert!(ctrl.game.tree.node(NodeId(4)).children.is_empty());
+}
+
+// ---------------------------------------------------------------------
+// 4. M6-22 — AI wrapper robustness
+// ---------------------------------------------------------------------
+
+#[test]
+fn unknown_ai_strategy_falls_back_to_default() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::SelectFromAnalysis);
+    {
+        let info = ctrl.game.player_info_mut(Color::Black);
+        info.player_type = PlayerType::Ai;
+        info.subtype = "ai:doesnotexist".to_string();
+    }
+    let before = engine.requests().len();
+    ctrl.dispatch(UserAction::RequestAiMove);
+    // The fallback strategy still ran (query sent) and the status explains.
+    assert!(engine.requests().len() > before, "fallback still queries");
+    assert!(ctrl.status_message.contains("ai:doesnotexist"));
+    assert!(ctrl.status_message.contains("ai:default"));
+}
+
+#[test]
+fn stale_ai_decision_is_discarded_not_grafted() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    let node = NodeId(1);
+    // Navigate away: the decision for `node` is now stale.
+    ctrl.dispatch(UserAction::JumpToNode(NodeId(0)));
+    let decision = AiMoveDecision {
+        mv: Move::play(Color::White, 4, 4),
+        thoughts: "stale".into(),
+    };
+    let step = ctrl.play_ai_decision(node, decision);
+    assert!(matches!(step, AiStep::Stopped));
+    assert!(
+        ctrl.game.tree.node(node).children.is_empty(),
+        "stale decision must not graft a branch"
+    );
+    assert!(ctrl.status_message.contains("丢弃"));
+}
+
+// ---------------------------------------------------------------------
+// 5. M7-09 — whole-game re-analysis alignment
+// ---------------------------------------------------------------------
+
+#[test]
+fn reanalyze_range_uses_move_numbers_and_lowest_priority() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(5, 5)));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(2, 2)));
+    let before = engine.requests().len();
+    ctrl.dispatch(UserAction::ReAnalyzeGame {
+        visits: 17,
+        mistakes_only: false,
+        move_range: Some((1, 2)),
+    });
+    let all_reqs = engine.requests();
+    let fresh: Vec<&RecordedRequest> = all_reqs[before..].iter().collect();
+    // Moves 1..=2 live at depths 2 and 3 (popup numbers are depth-1).
+    assert_eq!(fresh.len(), 2, "exactly the two in-range nodes");
+    assert_eq!(fresh[0].node, NodeId(2));
+    assert_eq!(fresh[1].node, NodeId(3));
+    assert!(fresh.iter().all(|r| r.visits == Some(17)));
+    assert!(
+        fresh.iter().all(|r| r.priority == -1_000_000),
+        "game re-analysis uses the literal -1_000_000 priority"
+    );
+    // A reversed range is normalized (upstream game.py:616-617).
+    let before2 = engine.requests().len();
+    ctrl.dispatch(UserAction::ReAnalyzeGame {
+        visits: 17,
+        mistakes_only: false,
+        move_range: Some((2, 1)),
+    });
+    assert_eq!(
+        engine.requests().len() - before2,
+        2,
+        "reversed range swapped"
+    );
+}
+
+// ---------------------------------------------------------------------
+// 6. M5-27 — visits accounting
+// ---------------------------------------------------------------------
+
+#[test]
+fn visits_none_resolves_like_the_engine() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.config.engine.fast_visits = 7;
+    ctrl.config.engine.max_visits = 500;
+    let root = ctrl.game.current;
+    ctrl.analyze_node(root, true, kata_core::PRIORITY_DEFAULT);
+    assert_eq!(ctrl.game.tree.node(root).analysis_visits_requested, 7);
+    let other = ctrl
+        .game
+        .tree
+        .play_child(root, Move::play(Color::Black, 2, 2));
+    ctrl.game.set_current_node(other).unwrap();
+    ctrl.analyze_node(other, false, kata_core::PRIORITY_DEFAULT);
+    assert_eq!(
+        ctrl.game.tree.node(other).analysis_visits_requested,
+        500,
+        "non-fast queries track max_visits"
+    );
+    // fast_visits == 0 -> fall back to max_visits (engine.py:477-479).
+    ctrl.config.engine.fast_visits = 0;
+    let third = ctrl
+        .game
+        .tree
+        .play_child(other, Move::play(Color::White, 6, 6));
+    ctrl.game.set_current_node(third).unwrap();
+    ctrl.analyze_node(third, true, kata_core::PRIORITY_DEFAULT);
+    assert_eq!(ctrl.game.tree.node(third).analysis_visits_requested, 500);
+    assert!(engine.requests().iter().all(|r| r.visits.is_none()));
+}
+
+// ---------------------------------------------------------------------
+// 7. M7-12 — ponder enables hints
+// ---------------------------------------------------------------------
+
+#[test]
+fn toggle_ponder_enables_hints_overlay_for_current_mode() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.config.ui_state.analyze_overlays.hints = false;
+    ctrl.config.ui_state.play_overlays.hints = false;
+    ctrl.dispatch(UserAction::TogglePonder);
+    assert!(ctrl.pondering);
+    assert!(ctrl.config.ui_state.analyze_overlays.hints);
+    assert!(!ctrl.config.ui_state.play_overlays.hints, "per-mode");
+    ctrl.dispatch(UserAction::TogglePonder);
+    assert!(!ctrl.pondering);
+    ctrl.mode = AppMode::Play;
+    ctrl.dispatch(UserAction::TogglePonder);
+    assert!(ctrl.config.ui_state.play_overlays.hints);
+}
+
+// ---------------------------------------------------------------------
+// 8. M1-23/M7-11 — tsumego frame attaches into the current tree
+// ---------------------------------------------------------------------
+
+#[test]
+fn tsumego_frame_attaches_child_and_preserves_original() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // A small corner problem (cf. kata-core tsumego tests).
+    for (x, y) in [(1, 1), (1, 2), (2, 1), (0, 1), (1, 0)] {
+        ctrl.dispatch(UserAction::PlayIntersection(Coord::new(x, y)));
+    }
+    let parent = ctrl.game.current;
+    let children_before = ctrl.game.tree.node(parent).children.clone();
+    ctrl.dispatch(UserAction::ApplyTsumegoFrame {
+        ko: false,
+        margin: 2,
+    });
+    let current = ctrl.game.current;
+    assert_ne!(current, parent, "moved onto the frame node");
+    assert!(current.0 > parent.0);
+    assert!(
+        ctrl.game.tree.node(parent).children.contains(&current),
+        "frame is a child of the previous current node"
+    );
+    assert!(!ctrl.game.tree.node(current).placements.is_empty());
+    assert!(ctrl.game.region_of_interest.is_some());
+    assert_eq!(ctrl.mode, AppMode::Analyze);
+    // The original record survives: navigate back and the moves are there.
+    ctrl.dispatch(UserAction::JumpToNode(parent));
+    assert_eq!(ctrl.game.current, parent);
+    assert_eq!(
+        ctrl.game.tree.node(parent).children.len(),
+        children_before.len() + 1
+    );
+    assert!(
+        ctrl.game
+            .board
+            .stones()
+            .iter()
+            .any(|m| m.coords == Some(Coord::new(1, 1)))
+    );
+}
+
+// ---------------------------------------------------------------------
+// 9. M7-04 — alternative refine round
+// ---------------------------------------------------------------------
+
+#[test]
+fn alternative_result_merges_then_refines_thin_candidates() {
+    let (mut ctrl, engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.config.engine.fast_visits = 100; // fake moves carry 40 visits (<100)
+    ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
+    let alternative_reqs = engine.requests().len();
+    assert_eq!(alternative_reqs, 1, "one find-alternatives query");
+    // Deliver the alternatives result (two moves merged in).
+    let response = fake_response("alt", 0.5, 0.5, &[("E5", 0.5, 0), ("C3", -0.2, 1)]);
+    pump.push(EngineEvent::AnalysisResult {
+        query_id: kata_engine::QueryId("alt".into()),
+        node_id: ctrl.game.current,
+        generation: 0,
+        response: Box::new(response),
+        partial: false,
+        refine_move: None,
+        find_alternatives: true,
+        region_of_interest: None,
+        ai_request_id: None,
+    });
+    pump.drain_into(&mut ctrl, 5);
+    let reqs = engine.requests();
+    let refines: Vec<&RecordedRequest> = reqs[alternative_reqs..].iter().collect();
+    assert_eq!(refines.len(), 2, "both thin candidates refined");
+    assert!(refines.iter().all(|r| r.visits == Some(100)));
+    assert!(
+        refines
+            .iter()
+            .all(|r| r.priority == kata_core::PRIORITY_EQUALIZE)
+    );
+    // No runaway: the pump drained to quiescence without new find-alternatives.
+    assert!(
+        reqs.iter()
+            .all(|r| !r.find_alternatives || r.seq <= alternative_reqs as u64),
+        "refine answers never re-trigger the alternative query"
+    );
+}
+
+// ---------------------------------------------------------------------
+// 10. M5-45/M5-46 — engine restart & hot config update
+// ---------------------------------------------------------------------
+
+#[test]
+fn engine_hot_update_keeps_engine_object() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let ptr_before = ctrl.engine.clone().unwrap();
+    let mut new_config = ctrl.config.engine.clone();
+    new_config.max_visits = 1234;
+    new_config.fast_visits = 55;
+    ctrl.dispatch(UserAction::UpdateEngineConfig(new_config.clone()));
+    assert!(
+        Arc::ptr_eq(&ptr_before, &ctrl.engine.clone().unwrap()),
+        "numeric-only changes hot-update in place"
+    );
+    assert_eq!(ctrl.config.engine.max_visits, 1234);
+    // A process-level change rebuilds the engine instead.
+    let mut rebuild = new_config.clone();
+    rebuild.backend = "local".to_string();
+    rebuild.katago = "/nonexistent/katago-for-tests".to_string();
+    ctrl.dispatch(UserAction::UpdateEngineConfig(rebuild));
+    assert!(
+        !ctrl
+            .engine
+            .as_ref()
+            .is_some_and(|e| Arc::ptr_eq(&ptr_before, e)),
+        "process changes replace the engine"
+    );
+    assert_eq!(
+        engine.requests().len(),
+        0,
+        "no queries on the torn-down engine"
+    );
+}
+
+#[test]
+fn restart_engine_rebuilds_and_requeues_missing_analysis() {
+    let (mut ctrl, _engine, pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // Wire a sink so `ensure_engine` can report creation failures (the
+    // recovery path) — `install_engine` alone leaves it unset.
+    let (pump0, sink0) = EventPump::new();
+    ctrl.attach_engine_sink(sink0);
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    // Let the played node's analysis land so only the root is missing (the
+    // installed engine reports through its own `pump`, not `pump0`).
+    pump.drain_into(&mut ctrl, 5);
+    // Isolation: pin an explicitly nonexistent binary. The default (empty)
+    // katago path makes `find_katago` search PATH — on a machine with a real
+    // KataGo the rebuild would spawn it (and touch real data dirs) instead of
+    // failing cleanly here.
+    ctrl.config.engine.katago = "/nonexistent/katago-for-tests".into();
+    ctrl.dispatch(UserAction::RestartEngine);
+    assert!(ctrl.engine.is_none());
+    assert!(ctrl.engine_recovery.is_some());
+    let _ = pump0;
+    // The success branch requeues every node without analysis — the exact
+    // `analyze_all_nodes(true, false)` call RestartEngine makes once the
+    // rebuilt engine is up (a real create cannot succeed in the sandbox, so
+    // emulate the recovered engine being installed).
+    let (pump2, sink2) = EventPump::new();
+    let handler: RequestHandler = Arc::new(|req: &RecordedRequest| {
+        Some(analysis_event(
+            req.node,
+            fake_response(&format!("R{}", req.seq), 0.5, 0.5, &[("E5", 0.5, 0)]),
+            req.ai_request_id,
+        ))
+    });
+    let engine2 = TestEngine::new(sink2, handler);
+    ctrl.install_engine(engine2.clone());
+    ctrl.analyze_all_nodes(true, false);
+    let _ = pump2;
+    // Node 1 has analysis already (from the first engine's synchronous mock);
+    // node 0 (root) was never analyzed and must be requeued.
+    let nodes: Vec<NodeId> = engine2.requests().iter().map(|r| r.node).collect();
+    assert!(nodes.contains(&NodeId(0)));
+    assert!(!nodes.contains(&NodeId(1)), "analyzed nodes are left alone");
+}
+
+// ---------------------------------------------------------------------
+// 11. M6-19/M8-19 — teaching loss grid
+// ---------------------------------------------------------------------
+
+#[test]
+fn teaching_undo_computes_loss_grid_then_move_clears_it() {
+    let (pump, sink) = EventPump::new();
+    let handler: RequestHandler = Arc::new(|req: &RecordedRequest| {
+        // Root is even and fully black-owned; the blunder flips it to white.
+        // Later moves are calm so they do not re-trigger the undo.
+        let (score, ownership) = if req.node == NodeId(0) {
+            (0.0, vec![0.5f32; 81])
+        } else if req.node == NodeId(1) {
+            (-20.0, vec![-0.5f32; 81])
+        } else {
+            (-0.1, vec![0.4f32; 81])
+        };
+        let mut response = fake_response(&format!("T{}", req.seq), score, 0.5, &[("E5", score, 0)]);
+        response.ownership = Some(ownership);
+        Some(analysis_event(req.node, response, req.ai_request_id))
+    });
+    let engine = TestEngine::new(sink, handler);
+    let mut ctrl = AppController::new(test_config());
+    ctrl.install_engine(engine.clone());
+    ctrl.mode = AppMode::Play;
+    {
+        let info = ctrl.game.player_info_mut(Color::Black);
+        info.subtype = "game:teach".to_string();
+    }
+    pump.push(analysis_event(
+        NodeId(0),
+        {
+            let mut r = fake_response("root", 0.0, 0.5, &[("E5", 0.0, 0)]);
+            r.ownership = Some(vec![0.5f32; 81]);
+            r
+        },
+        None,
+    ));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(0, 0)));
+    pump.drain_into(&mut ctrl, 10);
+    assert!(ctrl.teaching_loss_grid.is_some(), "loss grid computed");
+    // Black moved and lost everything: diff = -1 per point, sign -1 -> +1.
+    let grid = ctrl.teaching_loss_grid.clone().unwrap();
+    assert_eq!(grid.len(), 81);
+    assert!(grid.iter().all(|&v| (v - 1.0).abs() < 1e-6));
+    // The next move clears it.
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(8, 8)));
+    assert!(ctrl.teaching_loss_grid.is_none());
+}
+
+// ---------------------------------------------------------------------
+// 12. M9-12 — edit game rules
+// ---------------------------------------------------------------------
+
+#[test]
+fn edit_game_rules_updates_root_and_reanalyzes() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    let before = engine.requests().len();
+    // Values differ from both the old (japanese/6.5) and the new
+    // (chinese/7.5) default rules, so the edit is a real change under either.
+    ctrl.dispatch(UserAction::EditGameRules {
+        komi: 0.5,
+        handicap: 0,
+        ruleset: Ruleset::Japanese,
+        black_name: "黑棋手".into(),
+        white_name: "白棋手".into(),
+        clear_cache: false,
+    });
+    let root = ctrl.game.tree.root;
+    assert_eq!(ctrl.game.tree.node(root).get_property("KM"), Some("0.5"));
+    assert_eq!(
+        ctrl.game.tree.node(root).get_property("RU"),
+        Some("japanese")
+    );
+    // The tree's effective komi moves with the root property.
+    assert!((ctrl.game.tree.komi - 0.5).abs() < 1e-9);
+    // Player names are mirrored into the root PB/PW properties.
+    assert_eq!(ctrl.game.tree.node(root).get_property("PB"), Some("黑棋手"));
+    assert_eq!(ctrl.game.tree.node(root).get_property("PW"), Some("白棋手"));
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "黑棋手");
+    assert_eq!(ctrl.game.player_info(Color::White).name, "白棋手");
+    assert!(engine.requests().len() > before, "re-analysis requeued");
+    assert!(ctrl.status_message.contains("重新分析"));
+    // No change -> no re-analysis.
+    let before2 = engine.requests().len();
+    ctrl.dispatch(UserAction::EditGameRules {
+        komi: 0.5,
+        handicap: 0,
+        ruleset: Ruleset::Japanese,
+        black_name: String::new(),
+        white_name: String::new(),
+        clear_cache: false,
+    });
+    assert_eq!(
+        engine.requests().len(),
+        before2,
+        "no-op edit analyzes nothing"
+    );
+    // Empty names CLEAR the root PB/PW properties (upstream clear_property).
+    assert_eq!(ctrl.game.tree.node(root).get_property("PB"), None);
+    assert_eq!(ctrl.game.tree.node(root).get_property("PW"), None);
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "");
+}
+
+// ---------------------------------------------------------------------
+// 13. M2-19/M7-14 — setup position
+// ---------------------------------------------------------------------
+
+#[test]
+fn setup_position_selfplays_until_target_depth() {
+    // The engine answers each position with a different single top move —
+    // a real engine never suggests an occupied intersection.
+    let (pump, sink) = EventPump::new();
+    let handler: RequestHandler = Arc::new(|req: &RecordedRequest| {
+        let gtps = ["E5", "D4", "C3", "F5", "G7"];
+        let gtp = gtps[(req.seq as usize - 1) % gtps.len()];
+        let response = fake_response(&format!("T{}", req.seq), 0.5, 0.5, &[(gtp, 0.5, 0)]);
+        Some(analysis_event(req.node, response, req.ai_request_id))
+    });
+    let engine = TestEngine::new(sink, handler);
+    let mut ctrl = AppController::new(test_config());
+    ctrl.install_engine(engine.clone());
+    ctrl.dispatch(UserAction::SetupPosition {
+        until_move: 3,
+        target_b_advantage: 5.0,
+    });
+    assert!(ctrl.setup_position.is_some());
+    assert!(ctrl.status_message.contains("0/3"));
+    pump.drain_into(&mut ctrl, 10);
+    assert!(ctrl.setup_position.is_none(), "run finished");
+    assert!(
+        ctrl.status_message.contains("摆局完成"),
+        "status={}",
+        ctrl.status_message
+    );
+    assert_eq!(ctrl.game.current, NodeId(3), "three setup moves played");
+    let reqs = engine.requests();
+    assert!(reqs.iter().all(|r| r.visits == Some(25)), "visit floor 25");
+    for depth in 1..=3 {
+        let thoughts = &ctrl.game.tree.node(NodeId(depth)).ai_thoughts;
+        assert!(
+            thoughts.contains("AI self-play"),
+            "thoughts at depth {depth}"
+        );
+    }
+    // The moves are real board moves on the main line.
+    assert_eq!(ctrl.game.tree.ordered_children(NodeId(0)), vec![NodeId(1)]);
+}
+
+// ---------------------------------------------------------------------
+// 14. M5-52/M5-54/M5-55 — contribute mode
+// ---------------------------------------------------------------------
+
+fn contribute_info(game_id: &str, moves: &[(&str, &str)]) -> ContributeGameInfo {
+    ContributeGameInfo {
+        game_id: game_id.to_string(),
+        board_x: 9,
+        board_y: 9,
+        initial_stones: vec![],
+        moves: moves
+            .iter()
+            .map(|(p, m)| (p.to_string(), m.to_string()))
+            .collect(),
+        komi: 7.0,
+        rules: serde_json::json!({"rules": "japanese", "komi": 7.0}),
+        black_player: "Black".into(),
+        white_player: "White".into(),
+        turn_number: moves.len(),
+        root_visits: 12,
+    }
+}
+
+fn contribute_ctrl() -> (AppController, mpsc::Sender<ContributeEvent>) {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let (tx, rx) = mpsc::channel();
+    ctrl.contribute.event_rx = Some(rx);
+    (ctrl, tx)
+}
+
+#[test]
+fn contribute_start_requires_credentials() {
+    let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.config.contribute.username = String::new();
+    ctrl.config.contribute.password = String::new();
+    ctrl.dispatch(UserAction::StartContribute);
+    assert!(ctrl.contribute.engine.is_none());
+    // Status is the translated (or fallback-id) message itself.
+    assert_eq!(
+        ctrl.status_message,
+        crate::i18n::tr_ui(
+            ctrl.config.general.parsed_lang(),
+            "contrib:need-credentials"
+        )
+    );
+}
+
+#[test]
+fn contribute_start_missing_katago_fails_cleanly() {
+    let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.config.contribute.username = "user".into();
+    ctrl.config.contribute.password = "pass".into();
+    ctrl.config.contribute.katago = "/nonexistent/katago-contribute-test".into();
+    ctrl.contribute_data_dir = Some(temp_dir("contrib-nokatago"));
+    ctrl.dispatch(UserAction::StartContribute);
+    assert!(ctrl.contribute.engine.is_none());
+    // The exact error text varies with the io error; require the start-failed
+    // message shape (never the plain "starting" one).
+    let lang = ctrl.config.general.parsed_lang();
+    assert_ne!(
+        ctrl.status_message,
+        crate::i18n::tr_ui(lang, "contrib:starting")
+    );
+    assert!(!ctrl.status_message.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn contribute_gui_lock_blocks_game_changes_allows_navigation() {
+    let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    // Build an engine around a fake (never spawned) executable: `new` only
+    // assembles the argv — we never call `start`, so nothing spawns.
+    let dir = temp_dir("contrib-lock");
+    let exe = dir.join("fake-katago");
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let sink: kata_engine::contribute::ContributeEventSink =
+        Arc::new(move |ev: ContributeEvent| {
+            let _ = tx.send(ev);
+        });
+    let mut cc = ctrl.config.contribute.clone();
+    cc.katago = exe.to_string_lossy().into_owned();
+    let engine =
+        KataGoContributeEngine::new(&cc, &dir, sink).expect("fake executable assembles argv");
+    ctrl.contribute.engine = Some(engine);
+    ctrl.contribute.event_rx = Some(rx);
+    assert!(ctrl.contribute.gui_locked());
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(5, 5)));
+    assert_eq!(ctrl.game.current, NodeId(1), "move dropped");
+    assert_eq!(ctrl.status_message, "贡献模式已锁定");
+    ctrl.dispatch(UserAction::Pass);
+    assert_eq!(ctrl.game.current, NodeId(1), "pass dropped");
+    ctrl.dispatch(UserAction::NewGame(crate::actions::NewGameParams {
+        board_size: kata_core::BoardSize::square(9),
+        komi: 7.5,
+        handicap: 0,
+        ruleset: Ruleset::Japanese,
+        black_type: PlayerType::Human,
+        black_subtype: "game:normal".into(),
+        white_type: PlayerType::Human,
+        white_subtype: "game:normal".into(),
+        black_name: None,
+        white_name: None,
+    }));
+    assert_eq!(ctrl.game.current, NodeId(1), "new game dropped");
+    // Navigation stays available.
+    ctrl.dispatch(UserAction::Undo(1));
+    assert_eq!(ctrl.game.current, NodeId(0), "undo allowed under the lock");
+}
+
+#[test]
+fn contribute_pump_creates_games_and_display_picks_longest() {
+    let (mut ctrl, tx) = contribute_ctrl();
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g1", &[("B", "D4")]),
+        analysis: fake_response("g1", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g2", &[("B", "D4"), ("W", "E5"), ("B", "C3")]),
+        analysis: fake_response("g2", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    assert_eq!(ctrl.contribute.active_games.len(), 2);
+    // g2 keeps streaming: its display cursor lags behind with 2 moves left.
+    // (Coordinates must be valid 9x9 points: kata-core's sync_branch now
+    // validates the whole line on a scratch board and rejects the update
+    // otherwise.)
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info(
+            "g2",
+            &[
+                ("B", "D4"),
+                ("W", "E5"),
+                ("B", "C3"),
+                ("W", "G7"),
+                ("B", "C7"),
+            ],
+        ),
+        analysis: fake_response("g2b", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    ctrl.tick_contribute(0.0);
+    assert_eq!(
+        ctrl.contribute.showing_game.as_deref(),
+        Some("g2"),
+        "game with most moves left is shown"
+    );
+    assert_eq!(ctrl.game.tree.board_size, kata_core::BoardSize::square(9));
+    // The showing-game status is the translated template with the gid and
+    // remaining-move count filled in (raw id while the entry is missing).
+    let lang = ctrl.config.general.parsed_lang();
+    assert_eq!(
+        ctrl.status_message,
+        crate::i18n::tr_ui(lang, "contrib:showing-game")
+            .replace("{gid}", "g2")
+            .replace("{n}", "2")
+    );
+}
+
+#[test]
+fn contribute_tick_advances_at_movespeed() {
+    let (mut ctrl, tx) = contribute_ctrl();
+    ctrl.config.contribute.movespeed = 2.0;
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g1", &[("B", "D4")]),
+        analysis: fake_response("g1a", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    ctrl.tick_contribute(0.0); // pick the game
+    let shown = ctrl.game.current;
+    // More moves stream in: current node now has a child to redo into.
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g1", &[("B", "D4"), ("W", "E5")]),
+        analysis: fake_response("g1b", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    assert_eq!(ctrl.game.current, shown, "update alone does not advance");
+    // Under the movespeed cadence: no advance.
+    ctrl.tick_contribute(1.0);
+    assert_eq!(ctrl.game.current, shown);
+    // Past movespeed (default 2.0s): advance one move.
+    ctrl.tick_contribute(1.5);
+    assert_ne!(ctrl.game.current, shown, "advanced one move");
+    assert_eq!(ctrl.contribute.last_advance, 0.0);
+}
+
+#[test]
+fn contribute_finished_game_saves_sgf_and_rotates() {
+    let dir = temp_dir("contrib-save");
+    let (mut ctrl, tx) = contribute_ctrl();
+    ctrl.config.contribute.savesgf = true;
+    ctrl.config.contribute.savepath = dir.to_string_lossy().into_owned();
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g1", &[("B", "D4"), ("W", "pass")]),
+        analysis: fake_response("g1", 0.5, 0.5, &[("pass", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    ctrl.tick_contribute(0.0); // pick & show
+    // The shown position is a pass whose analysis prefers pass: the second
+    // pass is auto-played, the game ends, and after SHOW_RESULT_TIME (5s)
+    // the game is saved and dropped.
+    ctrl.tick_contribute(6.0);
+    assert!(ctrl.contribute.finished_games.contains("g1"));
+    assert!(!ctrl.contribute.active_games.contains_key("g1"));
+    assert!(ctrl.contribute.showing_game.is_none());
+    let saved = dir.join("g1.sgf");
+    assert!(saved.is_file(), "sgf written to the configured savepath");
+    let content = std::fs::read_to_string(&saved).unwrap();
+    assert!(content.contains("PB[Black]"), "player names preserved");
+}
+
+#[test]
+fn contribute_server_error_scrubs_password() {
+    let (mut ctrl, tx) = contribute_ctrl();
+    ctrl.config.contribute.password = "s3cret-pw".into();
+    tx.send(ContributeEvent::ServerError(
+        "Server returned error: auth failed for s3cret-pw!".into(),
+    ))
+    .unwrap();
+    ctrl.pump_contribute_events();
+    assert!(ctrl.status_message.contains("***"));
+    assert!(!ctrl.status_message.contains("s3cret-pw"));
+}
+
+#[test]
+fn contribute_died_clears_engine_but_keeps_games() {
+    let (mut ctrl, tx) = contribute_ctrl();
+    tx.send(ContributeEvent::GameUpdate {
+        info: contribute_info("g1", &[("B", "D4")]),
+        analysis: fake_response("g1", 0.5, 0.5, &[("E5", 0.5, 0)]),
+    })
+    .unwrap();
+    ctrl.pump_contribute_events();
+    tx.send(ContributeEvent::Died { exit_code: Some(1) })
+        .unwrap();
+    ctrl.pump_contribute_events();
+    assert!(ctrl.contribute.engine.is_none());
+    assert_eq!(ctrl.contribute.active_games.len(), 1, "display data kept");
+    assert!(!ctrl.contribute.gui_locked());
+}
+
+#[test]
+fn contribute_stop_restores_saved_game() {
+    let (mut ctrl, _e, _p) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    // Emulate an engaged contribute state without any subprocess: stop() on
+    // a never-started engine is a no-op, and no engine works too.
+    ctrl.contribute.saved_game = Some(ctrl.game.clone());
+    // Replace the displayed game with a fresh contribute-style game.
+    ctrl.game = kata_core::Game::new(kata_core::BoardSize::square(9), 7.0, Ruleset::Japanese, 0);
+    ctrl.dispatch(UserAction::StopContribute);
+    assert!(ctrl.contribute.engine.is_none());
+    assert!(ctrl.contribute.saved_game.is_none());
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(1),
+        "user's game restored after stopping"
+    );
+    assert_eq!(
+        ctrl.game
+            .tree
+            .node(NodeId(1))
+            .primary_move()
+            .unwrap()
+            .coords,
+        Some(Coord::new(3, 3))
+    );
+}
+
+// ---------------------------------------------------------------------
+// 15. M3-09/M9-26/M10-26/M4-03 — multi-format loading with options
+// ---------------------------------------------------------------------
+
+fn write_temp_sgf(tag: &str, ext: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir = temp_dir("load");
+    let path = dir.join(format!("{tag}-{}.{ext}", std::process::id()));
+    std::fs::write(&path, bytes).expect("write sgf");
+    path
+}
+
+#[test]
+fn load_sgf_no_rewind_jumps_to_end_fast_uses_fast_visits() {
+    let (mut ctrl, engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let sgf = "(;GM[1]FF[4]SZ[9]KM[7.5];B[dd];W[ee];B[cc])";
+    let path = write_temp_sgf("norewind", "sgf", sgf.as_bytes());
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: true,
+        rewind: false,
+    });
+    // rewind=false -> redo(999): current is the LAST mainline node.
+    assert_eq!(ctrl.game.current, NodeId(3));
+    let reqs = engine.requests();
+    assert!(!reqs.is_empty(), "analysis queued for the loaded game");
+    // The sgf_load folder default was updated (M4-03).
+    assert!(!ctrl.config.general.sgf_load.is_empty());
+}
+
+#[test]
+fn load_sgf_rewind_true_stays_at_root() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let sgf = "(;GM[1]FF[4]SZ[9];B[dd];W[ee])";
+    let path = write_temp_sgf("rewind", "sgf", sgf.as_bytes());
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: false,
+        rewind: true,
+    });
+    assert_eq!(ctrl.game.current, ctrl.game.tree.root);
+}
+
+#[test]
+fn load_sgf_gbk_encoded_player_name_decodes() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // GBK bytes for "黑方" between PB[...].
+    let mut bytes = b"(;GM[1]FF[4]SZ[9]PB[".to_vec();
+    bytes.extend_from_slice(&[0xBA, 0xDA, 0xB7, 0xBD]); // 黑方 in GBK
+    bytes.extend_from_slice(b"];B[dd])");
+    let path = write_temp_sgf("gbk", "sgf", &bytes);
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: false,
+        rewind: false,
+    });
+    assert_eq!(ctrl.game.current, NodeId(1), "GBK file loaded");
+    assert!(
+        !ctrl.game.player_info(Color::Black).name.is_empty(),
+        "player name decoded from GBK"
+    );
+}
+
+#[test]
+fn load_sgf_unknown_extension_treated_as_sgf() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    let sgf = "(;GM[1]FF[4]SZ[9];B[dd])";
+    let path = write_temp_sgf("txt", "txt", sgf.as_bytes());
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: false,
+        rewind: false,
+    });
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(1),
+        "unknown ext falls back to SGF"
+    );
+}
+
+#[test]
+fn load_ngf_file_via_extension() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // Cyberoro NGF shape (per kata-core's frozen parser tests).
+    let ngf = "AP[uGO]\nSZ[9]\nKM[6.5]\nPB[Black Player]\nPW[White Player]\n;B[cc]\n;W[dd]\n";
+    let path = write_temp_sgf("ngf", "ngf", ngf.as_bytes());
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: false,
+        rewind: false,
+    });
+    assert_eq!(ctrl.game.current, NodeId(2), "NGF moves loaded");
+    assert_eq!(ctrl.game.tree.board_size, kata_core::BoardSize::square(9));
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "Black Player");
+}
+
+#[test]
+fn load_gib_file_via_extension() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // Tygem GIB shape: STO lines, 19x19 assumed, y flipped to A1 origin.
+    let gib = "[GAME INFORMATION]\nSTO 0 1 2 3 3 1\nSTO 1 2 2 15 15 2\n";
+    let path = write_temp_sgf("gib", "gib", gib.as_bytes());
+    ctrl.dispatch(UserAction::LoadSgfFileWithOptions {
+        path,
+        fast_analysis: false,
+        rewind: false,
+    });
+    assert_eq!(ctrl.game.current, NodeId(2), "GIB moves loaded");
+    assert_eq!(ctrl.game.tree.board_size, kata_core::BoardSize::square(19));
+    let n1 = ctrl.game.tree.node(NodeId(1)).primary_move().unwrap();
+    assert_eq!(n1, Move::play(Color::Black, 3, 15));
+}

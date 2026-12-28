@@ -17,7 +17,7 @@ pub(crate) fn node_comment(
     let node = tree.node(node_id);
     if node.parent.is_none() {
         // root: komi + ruleset summary
-        let rules_prop = node.get_property("RU").unwrap_or("Japanese").to_string();
+        let rules_prop = node.get_property("RU").unwrap_or("Chinese").to_string();
         let ruleset = Ruleset::parse(&rules_prop);
         let rules_display = match &ruleset {
             Ruleset::Custom(_) => rules_prop.clone(),

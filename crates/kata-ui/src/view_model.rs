@@ -3,8 +3,8 @@
 //! imports (colors are expressed as eval classes / kata-core `Color`s).
 
 use kata_core::{
-    BoardSize, CandidateMove, Color, Coord, GameCommentOptions, Move, NodeId,
-    RegionOfInterest, TopMoveDisplay, evaluation_class, format_visits, var_to_grid,
+    BoardSize, CandidateMove, Color, Coord, GameCommentOptions, Move, NodeId, RegionOfInterest,
+    TopMoveDisplay, evaluation_class, format_visits, var_to_grid,
 };
 
 use crate::controller::AppController;
@@ -24,6 +24,10 @@ pub struct StoneView {
     /// Realized-penalty ratio in `[0, 1]` (badukpan.py:652-657); drives the
     /// centered eval disc radius.
     pub eval_dot_scale: f32,
+    /// Signed ownership at this stone's point (`None` while the teaching
+    /// loss grid is up or no ownership exists); drives the dead-stone alpha
+    /// and square mark (M8-17/M8-18).
+    pub ownership: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,12 +62,14 @@ pub struct OwnershipCell {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PvStone {
-    pub coord: Coord,
+    /// `None` for a pass move: painted as an off-board pass badge rather
+    /// than on an intersection (M8-31).
+    pub coord: Option<Coord>,
     pub color: Color,
     pub number: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct GhostStone {
     /// Tree node of the child (for click-to-navigate).
     pub node: NodeId,
@@ -71,6 +77,35 @@ pub struct GhostStone {
     pub color: Color,
     /// Teaching auto-undo verdict for this child (drawn dimmed when Some(true)).
     pub auto_undo: Option<bool>,
+    /// M8-26: the child move prefixed by its own best continuation — the PV
+    /// previewed when hovering this ghost (badukpan.py:1033-1036).
+    pub pv: Vec<Move>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnershipStyle {
+    /// Smooth bilinear territory blend (upstream default, badukpan.py:793-830).
+    Blended,
+    /// Cell-aligned squares with gamma-shaded alpha.
+    Shaded,
+    /// Full-opacity squares where `|v| > 0.3`.
+    Blocks,
+    /// Small centered square marks sized by strength (badukpan.py:832-860).
+    Marks,
+}
+
+impl OwnershipStyle {
+    /// M8-16: read from `ui_state.extra["ownership_style"]`
+    /// ("blended"/"shaded"/"blocks"/"marks"); anything else falls back to the
+    /// upstream default `blended`.
+    pub fn from_extra(extra: &serde_json::Value) -> Self {
+        match extra.as_str() {
+            Some("marks") => OwnershipStyle::Marks,
+            Some("blocks") => OwnershipStyle::Blocks,
+            Some("shaded") => OwnershipStyle::Shaded,
+            _ => OwnershipStyle::Blended,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,10 +136,27 @@ pub struct BoardViewModel {
     pub hover_ghost: Option<(Coord, Color)>,
     /// Pass / game-end badge drawn at the board center (`Pass` / `B+R` / `W+3.5`).
     pub end_badge: Option<String>,
-    /// Dead stones under strong opposing ownership: `(coord, owner color)`.
-    pub dead_marks: Vec<(Coord, Color)>,
+    /// Dead stones under strong opposing ownership (`|v| > 0.5`, M8-17):
+    /// `(coord, owner color, strength = min(1, |v|))` — the mark side scales
+    /// with the strength (M8-17).
+    pub dead_marks: Vec<(Coord, Color, f32)>,
     /// True while the last move was a pass (drives the center badge).
     pub last_move_is_pass: bool,
+    /// M8-15/M8-16: territory rendering style from `ui_state.extra`.
+    pub ownership_style: OwnershipStyle,
+    /// M8-19: teaching-loss red-tint cells (`None`-valued until a teaching
+    /// auto-undo produces `ctrl.teaching_loss_grid`); replaces the normal
+    /// ownership display while present, exactly like upstream badukpan.py:618-631.
+    pub teaching_loss: Vec<OwnershipCell>,
+    /// Red square marks on stones inside the loss grid (upstream passes
+    /// `loss` into `draw_stone`, badukpan.py:244-290): `(coord, strength)`.
+    pub loss_marks: Vec<(Coord, f32)>,
+    /// M9-19: `trainer.theme == "theme:red-green-colourblind"` selects the
+    /// colourblind eval palette for dots / bubbles / policy tiers.
+    pub colourblind: bool,
+    /// M8-20: policy of the pass move (last element of the raw policy array)
+    /// while the policy heatmap is shown; drives the pass indicator ring.
+    pub pass_policy: Option<f32>,
 }
 
 /// Upstream `badukpan.format_loss` (badukpan.py:882-890).
@@ -146,6 +198,18 @@ fn top_move_text(
     }
 }
 
+/// Parse a GTP principal variation into `Move`s whose player tags alternate
+/// starting with `first` — the tags drive the PV preview colors (M8-31).
+fn parse_pv(gtp: &[String], first: Color) -> Vec<Move> {
+    gtp.iter()
+        .enumerate()
+        .filter_map(|(i, g)| {
+            let player = if i % 2 == 0 { first } else { first.opponent() };
+            Move::from_gtp(g, player).ok()
+        })
+        .collect()
+}
+
 fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
     let node = ctrl.game.current;
     let next = ctrl.game.next_player();
@@ -156,7 +220,13 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
         .tree
         .ordered_children(node)
         .iter()
-        .map(|&cid| ctrl.game.tree.node(cid).primary_move().and_then(|m| m.coords))
+        .map(|&cid| {
+            ctrl.game
+                .tree
+                .node(cid)
+                .primary_move()
+                .and_then(|m| m.coords)
+        })
         .collect();
     ctrl.game
         .tree
@@ -169,9 +239,8 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                 .and_then(|m| m.coords);
             let eval_class = evaluation_class(c.points_lost, thresholds);
             let is_best = c.info.order == 0;
-            let low_visits = !is_best
-                && c.info.visits < low_visits_threshold
-                && !child_moves.contains(&coord);
+            let low_visits =
+                !is_best && c.info.visits < low_visits_threshold && !child_moves.contains(&coord);
             CandidateView {
                 coord,
                 order: c.info.order,
@@ -189,12 +258,7 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                     next,
                     ctrl.config.trainer.extra_precision,
                 ),
-                pv: c
-                    .info
-                    .pv
-                    .iter()
-                    .filter_map(|g| Move::from_gtp(g, next).ok())
-                    .collect(),
+                pv: parse_pv(&c.info.pv, next),
                 winrate: c.info.winrate,
                 visits: c.info.visits,
                 low_visits,
@@ -230,6 +294,7 @@ impl BoardViewModel {
                 last_move: Some(coord) == last_move,
                 eval_class: None,
                 eval_dot_scale: 1.0,
+                ownership: None,
             });
         }
         if ctrl.show_move_numbers {
@@ -287,10 +352,8 @@ impl BoardViewModel {
         let marks = node_marks(&game.tree, node_id);
 
         // Policy / ownership heatmaps.
-        let policy = node
-            .analysis
-            .policy
-            .as_ref()
+        let raw_policy = node.analysis.policy.as_ref();
+        let policy = raw_policy
             .map(|p| var_to_grid(p, size))
             .map(|grid| {
                 grid.iter()
@@ -301,10 +364,23 @@ impl BoardViewModel {
                             prob,
                         })
                     })
-                    .filter(|c| c.prob > 0.01)
+                    // M8-20: keep every tier of the 6-step log scale visible
+                    // (upstream draws all cells with p > 0); 1e-5 only cuts
+                    // true-zero noise.
+                    .filter(|c| c.prob >= 1e-5)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // M8-20: the pass move's policy is the last element of the raw array
+        // (board cells + pass) — shown as the pass indicator ring.
+        let pass_policy = raw_policy
+            .filter(|_| overlays.policy)
+            .and_then(|p| {
+                (p.len() == size.x as usize * size.y as usize + 1).then(|| p[p.len() - 1])
+            })
+            .filter(|&p| p > 0.0);
+        // M8-15: the full grid is kept (no amplitude filter) so the blended
+        // texture and the strength-scaled marks see real values.
         let ownership = node
             .analysis
             .ownership
@@ -319,28 +395,86 @@ impl BoardViewModel {
                             value: v,
                         })
                     })
-                    .filter(|c| c.value.abs() > 0.15)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
 
-        // Dead stones: stones sitting on strongly opposing ownership get a
-        // small square mark in the owner's color (badukpan STONE_MARKS).
-        let dead_marks = ownership
-            .iter()
-            .filter_map(|cell| {
-                let owner = if cell.value > 0.0 {
-                    Color::Black
-                } else {
-                    Color::White
-                };
-                let stone = stones.iter().find(|s| s.coord == cell.coord)?;
-                (stone.color != owner && cell.value.abs() > 0.6)
-                    .then_some((cell.coord, owner))
-            })
-            .collect();
+        // M8-19: teaching-loss red grid (badukpan.py:618-631) — replaces the
+        // ownership display while present. Same flat layout as the raw
+        // ownership array (controller computes it from those).
+        let teaching_loss = if overlays.ownership {
+            ctrl.teaching_loss_grid
+                .as_ref()
+                .filter(|g| g.len() == size.x as usize * size.y as usize)
+                .map(|g| var_to_grid(g, size))
+                .map(|grid| {
+                    grid.iter()
+                        .enumerate()
+                        .flat_map(|(y, row)| {
+                            row.iter().enumerate().map(move |(x, &v)| OwnershipCell {
+                                coord: Coord::new(x as u8, y as u8),
+                                value: v,
+                            })
+                        })
+                        .filter(|c| c.value > 0.005)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let loss_active = !teaching_loss.is_empty();
 
-        // Children ghost stones.
+        // Dead stones: stones on strongly opposing ownership (|v| > 0.5,
+        // M8-17) get a strength-scaled square mark in the owner's color and
+        // are drawn at reduced opacity (M8-18). Live stones keep their exact
+        // ownership for the alpha ramp.
+        let dead_marks = if !loss_active {
+            ownership
+                .iter()
+                .filter_map(|cell| {
+                    let owner = if cell.value > 0.0 {
+                        Color::Black
+                    } else {
+                        Color::White
+                    };
+                    let stone = stones.iter().find(|s| s.coord == cell.coord)?;
+                    (stone.color != owner && cell.value.abs() > 0.5).then_some((
+                        cell.coord,
+                        owner,
+                        cell.value.abs().min(1.0),
+                    ))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !loss_active {
+            for cell in &ownership {
+                if let Some(stone) = stones.iter_mut().find(|s| s.coord == cell.coord) {
+                    stone.ownership = Some(cell.value);
+                }
+            }
+        }
+        // M8-19: red marks on stones inside the loss grid (upstream `loss`
+        // argument of draw_stone, badukpan.py:259-290).
+        let loss_marks = if loss_active {
+            teaching_loss
+                .iter()
+                .filter_map(|cell| {
+                    stones
+                        .iter()
+                        .any(|s| s.coord == cell.coord)
+                        .then_some((cell.coord, cell.value.min(1.0)))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Children ghost stones. M8-26: each analyzed child carries the PV
+        // previewed on hover — the child move prefixed by its own best
+        // continuation (badukpan.py:1033-1036).
         let ghosts = if overlays.show_children {
             game.tree
                 .ordered_children(node_id)
@@ -353,6 +487,7 @@ impl BoardViewModel {
                         coord: mv.coords?,
                         color: mv.player,
                         auto_undo: child.auto_undo,
+                        pv: ghost_pv(&game.tree, cid),
                     })
                 })
                 .collect()
@@ -360,30 +495,26 @@ impl BoardViewModel {
             Vec::new()
         };
 
-        // PV preview stones (up to the animated index), alternating colors:
-        // move 0 is the candidate itself (mover), move 1 the reply, ...
-        let next = game.next_player();
+        // PV preview stones (up to the animated index), colors taken from the
+        // moves' own player tags. M8-28: capped at `general.anim_pv_moves`
+        // (0 disables the preview entirely, like upstream). M8-31: pass moves
+        // are kept (`coord == None`) and painted as off-board badges.
         let pv_preview = ctrl
             .animating_pv
             .as_ref()
             .map(|pv| {
                 pv.iter()
-                    .take(ctrl.pv_index + 1)
+                    .take((ctrl.pv_index + 1).min(ctrl.config.general.anim_pv_moves))
                     .enumerate()
-                    .filter_map(|(i, mv)| {
-                        Some(PvStone {
-                            coord: mv.coords?,
-                            color: if i % 2 == 0 {
-                                next
-                            } else {
-                                next.opponent()
-                            },
-                            number: i + 1,
-                        })
+                    .map(|(i, mv)| PvStone {
+                        coord: mv.coords,
+                        color: mv.player,
+                        number: i + 1,
                     })
                     .collect()
             })
             .unwrap_or_default();
+        let next = game.next_player();
 
         // Hints are suppressed while the policy heatmap is up (badukpan.py:909).
         let candidates = if overlays.hints && !overlays.policy {
@@ -393,19 +524,30 @@ impl BoardViewModel {
         };
 
         // Hover ghost stone: pointer over an EMPTY intersection.
-        let hover_ghost = ctrl.hover_coord.filter(|coord| {
-            size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord)
-        });
+        let hover_ghost = ctrl
+            .hover_coord
+            .filter(|coord| size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord));
         let hover_ghost = hover_ghost.map(|coord| (coord, next));
 
         // Pass / game-end center badge.
         let end_badge = game
             .end_result_with_lang(ctrl.config.general.parsed_lang())
             .or_else(|| {
-                last_move_is_pass.then(|| {
-                    kata_core::tr(ctrl.config.general.parsed_lang(), "board-pass")
-                })
+                last_move_is_pass
+                    .then(|| kata_core::tr(ctrl.config.general.parsed_lang(), "board-pass"))
             });
+
+        // M8-16: territory style from the persisted UI-state extras.
+        let ownership_style = OwnershipStyle::from_extra(
+            ctrl.config
+                .ui_state
+                .extra
+                .get("ownership_style")
+                .unwrap_or(&serde_json::Value::Null),
+        );
+        // M9-19: colourblind eval palette switch (trainer theme, not the
+        // board-wood theme).
+        let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
 
         Self {
             board_size: size,
@@ -434,8 +576,27 @@ impl BoardViewModel {
             end_badge,
             dead_marks,
             last_move_is_pass,
+            ownership_style,
+            teaching_loss,
+            loss_marks,
+            colourblind,
+            pass_policy,
         }
     }
+}
+
+/// M8-26: PV previewed when hovering a child ghost — the child's move
+/// prefixed by its own engine-best continuation
+/// (upstream `[move.gtp()] + child.candidate_moves[0]["pv"]`).
+fn ghost_pv(tree: &kata_core::GameTree, child: NodeId) -> Vec<Move> {
+    let Some(mv) = tree.node(child).primary_move() else {
+        return Vec::new();
+    };
+    let mut pv = vec![mv];
+    if let Some(best) = tree.candidate_moves(child).into_iter().next() {
+        pv.extend(parse_pv(&best.info.pv, tree.next_player(child)));
+    }
+    pv
 }
 
 /// badukpan.py:652-657: `loss <= 0.5 && realized <= 1.5` counts as no mistake;
@@ -679,13 +840,12 @@ impl InfoViewModel {
         let candidates = candidate_views(ctrl, 5)
             .into_iter()
             .map(|c| {
-                let pv_text = c
-                    .pv
-                    .iter()
-                    .take(6)
-                    .filter_map(|m| m.coords.map(crate::board_geometry::gtp_label))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let pv_text =
+                    c.pv.iter()
+                        .take(6)
+                        .filter_map(|m| m.coords.map(crate::board_geometry::gtp_label))
+                        .collect::<Vec<_>>()
+                        .join(",");
                 // Winrate displayed from the MOVER's perspective (P0-2).
                 let wr = if next == Color::White {
                     1.0 - c.winrate

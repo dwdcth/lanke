@@ -4,15 +4,13 @@
 pub mod overlays;
 pub mod sprites;
 
-use cpui::{
-    Color, Font, Frame, Rect, Sizing, Stroke, TextDirection, Ui,
-};
-use kata_core::{Coord, RegionOfInterest, SgfMark};
+use cpui::{Color, Font, Frame, Rect, Sizing, Stroke, TextDirection, Ui};
+use kata_core::{Coord, NodeId, RegionOfInterest, SgfMark};
 
 use crate::actions::UserAction;
 use crate::board_geometry::{BoardGeometry, BoardRect, star_points};
 use crate::controller::AppController;
-use crate::theme::{BoardTheme, last_move_ring, stone_ink};
+use crate::theme::{BoardTheme, last_move_ring, stone_ink, user_paint_config};
 use crate::view_model::BoardViewModel;
 
 use self::sprites::Rgba;
@@ -28,6 +26,9 @@ pub struct BoardRenderCache {
     sprite_px: u32,
     black: Option<Rgba>,
     white: Option<Rgba>,
+    /// M8-15: blended territory texture (see `overlays::ownership`).
+    territory_key: Option<(u32, u32, usize, usize, bool, bool, u64)>,
+    territory_tex: Option<Rgba>,
 }
 
 impl BoardRenderCache {
@@ -57,16 +58,32 @@ impl BoardRenderCache {
 }
 
 /// Per-frame board interaction state owned by the app.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct BoardInteraction {
     pub rect: Rect,
     pub roi_drag_start: Option<Coord>,
     pub roi_drag_current: Option<Coord>,
     /// Candidate whose PV is currently previewed.
     pub hover_pv_target: Option<Coord>,
+    /// Last single click on an occupied stone (M8-37: fills the Info panel;
+    /// double-click still jumps to the parent node).
+    pub stone_click: Option<Coord>,
+    /// M8-37: node the `stone_click` was recorded at — navigation away from
+    /// it clears the selection.
+    stone_click_node: Option<NodeId>,
     /// Last click on an occupied stone (coord, frame timestamp in ms) for
     /// double-click-to-parent detection.
     last_stone_click: Option<(Coord, u64)>,
+    /// Intersection the running PV preview was activated from (candidate,
+    /// ghost or stone click) — moving ~2 cells away stops it, like upstream
+    /// `on_mouse_pos` (badukpan.py:165-171).
+    pv_anchor: Option<Coord>,
+    /// M8-37: node whose move was last single-clicked; stones from it to the
+    /// current node are "superseded" by the parent-best PV preview and get
+    /// the upstream tan disc (badukpan.py `draw_pv` hide-node loop).
+    pv_hide_from: Option<NodeId>,
+    /// Cached coords of the superseded path (refreshed in `declare`).
+    pv_hide_coords: Vec<Coord>,
 }
 
 /// Frame timestamp source for double clicks (ms since process start).
@@ -75,6 +92,55 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Chebyshev (king-move) distance between two intersections, in cells.
+fn chebyshev(a: Coord, b: Coord) -> i32 {
+    (a.x as i32 - b.x as i32)
+        .abs()
+        .max((a.y as i32 - b.y as i32).abs())
+}
+
+/// M8-37: preview the engine-best PV of the clicked stone's parent node
+/// (upstream loads the comment and animates
+/// `nodes_here[-1].parent.candidate_moves[0]["pv"]`, badukpan.py:210-219).
+/// Stones from the clicked node onward are marked superseded and get the
+/// upstream tan disc while the preview runs.
+fn preview_parent_pv(ctrl: &mut AppController, interaction: &mut BoardInteraction, coord: Coord) {
+    let path = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+    let hit = path.iter().rev().find(|&&nid| {
+        ctrl.game
+            .tree
+            .node(nid)
+            .primary_move()
+            .is_some_and(|m| m.coords == Some(coord))
+    });
+    let Some(&nid) = hit else {
+        return;
+    };
+    let parent = ctrl.game.tree.node(nid).parent;
+    let Some(parent) = parent else {
+        return;
+    };
+    interaction.pv_hide_from = Some(nid);
+    let first = ctrl.game.tree.next_player(parent);
+    let best = ctrl.game.tree.candidate_moves(parent).into_iter().next();
+    match best {
+        Some(cand) if !cand.info.pv.is_empty() => {
+            let pv = cand
+                .info
+                .pv
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| {
+                    let player = if i % 2 == 0 { first } else { first.opponent() };
+                    kata_core::Move::from_gtp(g, player).ok()
+                })
+                .collect();
+            ctrl.start_pv_animation(pv);
+        }
+        _ => ctrl.stop_pv_animation(),
+    }
 }
 
 /// Declare the board custom area and run all pointer interaction. `vm` is
@@ -103,21 +169,77 @@ pub fn declare(
         .map(|(px, py)| (px - rect.x, py - rect.y));
     let hover = local.and_then(|(x, y)| geometry.pixel_to_coord(x, y));
 
-    // Hover -> candidate PV preview animation.
-    let hovered_candidate =
-        hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
-    match hovered_candidate {
-        Some(cand) => {
-            let target = cand.coord;
-            if interaction.hover_pv_target != target || ctrl.animating_pv.is_none() {
-                interaction.hover_pv_target = target;
-                ctrl.start_pv_animation(cand.pv.clone());
+    // M8-37: a stone selection only survives while the game stays on the
+    // node it was recorded at — any navigation clears it.
+    if interaction
+        .stone_click_node
+        .is_some_and(|n| n != ctrl.game.current)
+    {
+        interaction.stone_click = None;
+        interaction.stone_click_node = None;
+    }
+    // A dead PV preview drops its supersede set (and anchor).
+    if ctrl.animating_pv.is_none() {
+        interaction.pv_anchor = None;
+        interaction.pv_hide_from = None;
+        interaction.pv_hide_coords.clear();
+    } else if let Some(from) = interaction.pv_hide_from {
+        // Keep the superseded-path coords in sync with the current node.
+        let path = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+        match path.iter().position(|&n| n == from) {
+            Some(at) => {
+                interaction.pv_hide_coords = path[at..]
+                    .iter()
+                    .filter_map(|&n| ctrl.game.tree.node(n).primary_move().and_then(|m| m.coords))
+                    .collect();
+            }
+            None => {
+                interaction.pv_hide_from = None;
+                interaction.pv_hide_coords.clear();
             }
         }
-        None => {
-            if interaction.hover_pv_target.is_some() {
-                interaction.hover_pv_target = None;
-                ctrl.stop_pv_animation();
+    }
+
+    // Hover -> PV preview animation. Candidates come first, then ghost
+    // children of the current node (M8-26: hovering a ghost previews the
+    // child move prefixed by its own best continuation,
+    // badukpan.py:1033-1036 / on_mouse_pos:150-162).
+    if !ctrl.selecting_roi {
+        let hovered_candidate =
+            hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
+        let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
+        let hover_pv = match (hovered_candidate, hovered_ghost) {
+            (Some(cand), _) => Some((cand.coord, cand.pv.clone())),
+            (None, Some(ghost)) => Some((Some(ghost.coord), ghost.pv.clone())),
+            (None, None) => None,
+        };
+        match hover_pv {
+            Some((target, pv)) => {
+                if interaction.hover_pv_target != target || ctrl.animating_pv.is_none() {
+                    interaction.hover_pv_target = target;
+                    interaction.pv_anchor = target;
+                    interaction.pv_hide_from = None;
+                    ctrl.start_pv_animation(pv);
+                }
+            }
+            None => {
+                if interaction.hover_pv_target.is_some() {
+                    interaction.hover_pv_target = None;
+                    ctrl.stop_pv_animation();
+                }
+                // Upstream stops a preview once the pointer moves ~2 stone
+                // widths from where it was activated (badukpan.py:168-171) —
+                // this is what ends a stone-click preview.
+                if let Some(anchor) = interaction.pv_anchor
+                    && let Some(h) = hover
+                    && h != anchor
+                    && chebyshev(h, anchor) >= 2
+                {
+                    interaction.pv_anchor = None;
+                    interaction.pv_hide_from = None;
+                    interaction.pv_hide_coords.clear();
+                    ctrl.stop_pv_animation();
+                }
             }
         }
     }
@@ -140,13 +262,20 @@ pub fn declare(
         }
     }
 
-    // Middle click: play the hovered PV into the tree (P1-11).
+    // Middle click: play the whole previewed PV into the tree (M8-30,
+    // badukpan.py:124-132 — upstream plays every move up to the scroll
+    // index, or all of it while auto-animating; here the visible cap
+    // `anim_pv_moves` bounds the sequence).
     if resp.middle_clicked()
         && let Some(pv) = ctrl.animating_pv.clone()
-        && let Some(idx) = pv.get(ctrl.pv_index)
-        && let Some(coord) = idx.coords
     {
-        ctrl.dispatch(UserAction::PlayIntersection(coord));
+        let cap = ctrl.config.general.anim_pv_moves.max(1);
+        ctrl.dispatch(UserAction::PlayPvSequence(
+            pv.into_iter().take(cap).collect(),
+        ));
+        interaction.pv_anchor = None;
+        interaction.pv_hide_from = None;
+        interaction.pv_hide_coords.clear();
     }
 
     // ROI drag selection.
@@ -179,10 +308,15 @@ pub fn declare(
     {
         let occupied = vm.stones.iter().any(|s| s.coord == coord);
         if let Some(ghost) = vm.ghosts.iter().find(|g| g.coord == coord) {
+            interaction.stone_click = None;
+            interaction.stone_click_node = None;
+            ctrl.stop_pv_animation();
             ctrl.dispatch(UserAction::JumpToNode(ghost.node));
         } else if occupied {
-            // Click an existing stone: show its info; double-click jumps to
-            // the parent move instead of an "illegal move" error (P1-11).
+            // Click an existing stone: record it for the Info panel (M8-37)
+            // and preview the parent's best PV (badukpan.py:196-219);
+            // double-click jumps to the parent move instead of an "illegal
+            // move" error (P1-11).
             let now = now_ms();
             let double = interaction
                 .last_stone_click
@@ -190,14 +324,27 @@ pub fn declare(
             interaction.last_stone_click = Some((coord, now));
             if double {
                 interaction.last_stone_click = None;
+                interaction.stone_click = None;
+                interaction.stone_click_node = None;
+                interaction.pv_anchor = None;
+                interaction.pv_hide_from = None;
+                interaction.pv_hide_coords.clear();
+                // Any plain click kills a running preview (on_touch_down);
+                // double-tap navigates without restarting it.
+                ctrl.stop_pv_animation();
                 ctrl.dispatch(UserAction::Undo(1));
             } else {
+                interaction.stone_click = Some(coord);
+                interaction.stone_click_node = Some(ctrl.game.current);
+                preview_parent_pv(ctrl, interaction, coord);
                 let info = ctrl.stone_info_status(coord);
                 if !info.is_empty() {
                     ctrl.set_status_pub(info);
                 }
             }
         } else {
+            interaction.stone_click = None;
+            interaction.stone_click_node = None;
             ctrl.dispatch(UserAction::PlayIntersection(coord));
         }
     }
@@ -306,10 +453,7 @@ pub fn paint(
             );
             frame.text(
                 font,
-                (
-                    x - width / 2.0,
-                    last_row + cell * 0.90 + font.size * 0.35,
-                ),
+                (x - width / 2.0, last_row + cell * 0.90 + font.size * 0.35),
                 label,
                 ink,
                 clip,
@@ -320,20 +464,14 @@ pub fn paint(
             let width = frame.measure_line(font, label, TextDirection::Ltr);
             frame.text(
                 font,
-                (
-                    gx0 - cell * 0.90 - width / 2.0,
-                    y + font.size * 0.35,
-                ),
+                (gx0 - cell * 0.90 - width / 2.0, y + font.size * 0.35),
                 label,
                 ink,
                 clip,
             );
             frame.text(
                 font,
-                (
-                    last_col + cell * 0.90 - width / 2.0,
-                    y + font.size * 0.35,
-                ),
+                (last_col + cell * 0.90 - width / 2.0, y + font.size * 0.35),
                 label,
                 ink,
                 clip,
@@ -342,16 +480,35 @@ pub fn paint(
     }
 
     // --- Overlays under the stones --------------------------------------------
-    overlays::ownership(vm, &geometry, rect, cell, frame, clip);
-    overlays::policy(vm, &geometry, rect, cell, frame, clip);
+    overlays::ownership(vm, &geometry, rect, cell, cache, frame, clip);
+    overlays::policy(vm, &geometry, rect, cell, board_theme, frame, clip);
 
     // --- Stones ------------------------------------------------------------------
+    // M8-18: dead/weak stones fade towards `STONE_MIN_ALPHA` while stones
+    // sitting on their own territory ramp back up with |ownership|
+    // (badukpan.py:239-243).
+    let stone_min_alpha = user_paint_config().stone_min_alpha;
     let sprite_px = ((cell * scale).round() as u32).max(8);
     for stone in &vm.stones {
         let (x, y) = geometry.coord_to_pixel(stone.coord);
         let sprite = cache.stone(stone.color, sprite_px);
         let dst = Rect::new(rect.x + x - cell * 0.5, rect.y + y - cell * 0.5, cell, cell);
-        frame.pixels_scaled(dst, sprite.width, sprite.height, &sprite.rgba, clip);
+        let owner = stone.ownership.filter(|v| v.abs() > 0.0).map(|v| v >= 0.0);
+        let alpha = match owner {
+            Some(owner_is_black) if owner_is_black == (stone.color == kata_core::Color::Black) => {
+                // Alive on its own territory: min alpha ramping to 1.0.
+                stone_min_alpha + (1.0 - stone_min_alpha) * stone.ownership.unwrap_or(0.0).abs()
+            }
+            Some(_) => stone_min_alpha, // dead / captured
+            None => 1.0,
+        };
+        if alpha >= 0.999 {
+            frame.pixels_scaled(dst, sprite.width, sprite.height, &sprite.rgba, clip);
+        } else {
+            frame.with_opacity(alpha, |frame| {
+                frame.pixels_scaled(dst, sprite.width, sprite.height, &sprite.rgba, clip);
+            });
+        }
     }
 
     // Last move ring: contrasting color (white ring on black stone / black
@@ -394,7 +551,15 @@ pub fn paint(
     }
     overlays::ghost_children(vm, &geometry, rect, cell, frame, clip);
     overlays::candidate_bubbles(vm, &geometry, rect, cell, board_theme, frame, clip);
-    overlays::pv_preview(vm, &geometry, rect, cell, frame, clip);
+    overlays::pv_preview(
+        vm,
+        &geometry,
+        rect,
+        cell,
+        &interaction.pv_hide_coords,
+        frame,
+        clip,
+    );
     overlays::hover_ghost(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.

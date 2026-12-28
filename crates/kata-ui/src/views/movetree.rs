@@ -1,7 +1,7 @@
 //! Interactive horizontal move tree (KaTrain move tree strip): scrollable
 //! canvas of ~24px numbered stones with orthogonal L-branch lines, collapsed
 //! shortcut folding, right-click context menu (make mainline / collapse /
-//! delete) and auto-scroll to the current node.
+//! prune / delete) and auto-scroll to the current node.
 
 use cpui::{Color, Font, Rect, Sizing, Ui};
 use kata_core::NodeId;
@@ -93,7 +93,7 @@ pub fn declare(
             }
         }
         // Right click opens the branch context menu on the node under the
-        // pointer (P1-10: Make Mainline / Collapse / Delete).
+        // pointer (P1-10: Make Mainline / Collapse / Prune / Delete).
         if canvas_resp.secondary_clicked()
             && let Some((px, py)) = ui.pointer()
         {
@@ -115,6 +115,12 @@ pub fn declare(
                     .clicked()
                 {
                     ctrl.dispatch(UserAction::ToggleCollapseBranch(node));
+                    state.menu_node = None;
+                }
+                // M9-36: drop the whole subtree below the node (upstream
+                // movetree.py:324-330 "Prune Branch", i18n key "Prune Branch").
+                if ui.menu_item(tr_key(lang, "Prune Branch")).clicked() {
+                    ctrl.dispatch(UserAction::PruneBranch(node));
                     state.menu_node = None;
                 }
                 if ui

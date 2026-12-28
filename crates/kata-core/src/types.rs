@@ -111,8 +111,14 @@ impl BoardSize {
     pub fn parse_sgf(raw: &str) -> Result<Self, CoreError> {
         let s = raw.trim();
         if let Some((lx, ly)) = s.split_once(':') {
-            let x: u8 = lx.trim().parse().map_err(|_| CoreError::InvalidCoord(s.into()))?;
-            let y: u8 = ly.trim().parse().map_err(|_| CoreError::InvalidCoord(s.into()))?;
+            let x: u8 = lx
+                .trim()
+                .parse()
+                .map_err(|_| CoreError::InvalidCoord(s.into()))?;
+            let y: u8 = ly
+                .trim()
+                .parse()
+                .map_err(|_| CoreError::InvalidCoord(s.into()))?;
             Ok(Self { x, y })
         } else {
             let n: u8 = s.parse().map_err(|_| CoreError::InvalidCoord(s.into()))?;
@@ -203,8 +209,12 @@ impl Move {
             return Ok(Self::pass(player));
         }
         let mut chars = s.chars();
-        let cx = chars.next().ok_or_else(|| CoreError::InvalidCoord(s.into()))?;
-        let cy = chars.next().ok_or_else(|| CoreError::InvalidCoord(s.into()))?;
+        let cx = chars
+            .next()
+            .ok_or_else(|| CoreError::InvalidCoord(s.into()))?;
+        let cy = chars
+            .next()
+            .ok_or_else(|| CoreError::InvalidCoord(s.into()))?;
         let decode = |ch: char| -> Result<u8, CoreError> {
             match ch {
                 'a'..='z' => Ok((ch as u8) - b'a'),
@@ -242,9 +252,11 @@ impl Move {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum Ruleset {
+    // Product default is Chinese rules with 7.5 komi (dropdown first entry);
+    // every international ruleset stays available.
     #[default]
-    Japanese,
     Chinese,
+    Japanese,
     Korean,
     Aga,
     TrompTaylor,
@@ -270,7 +282,8 @@ impl Ruleset {
             "tt" | "tromp-taylor" | "tromp_taylor" => Self::TrompTaylor,
             "nz" | "new zealand" | "new-zealand" | "new_zealand" => Self::NewZealand,
             "stone_scoring" | "stone-scoring" => Self::StoneScoring,
-            _ => Self::Japanese,
+            // unknown labels fall back to the product default (Chinese)
+            _ => Self::Chinese,
         }
     }
 

@@ -4,7 +4,6 @@
 
 use cpui::Ui;
 
-
 use crate::actions::UserAction;
 use crate::controller::AppController;
 use crate::cpui_compat::badge_pill;
@@ -102,10 +101,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
         // Engine activity indicator.
         let busy = ctrl.queries_remaining > 0
             || ctrl.pondering
-            || ctrl
-                .engine
-                .as_ref()
-                .is_some_and(|e| !e.is_idle());
+            || ctrl.engine.as_ref().is_some_and(|e| !e.is_idle());
         let (label, color) = if ctrl.selfplaying {
             (tr_ui(lang, "selfplay"), t.warning)
         } else if busy {

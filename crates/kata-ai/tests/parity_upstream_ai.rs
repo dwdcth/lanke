@@ -56,7 +56,14 @@ fn parity_elo_to_rank() {
 #[test]
 fn parity_interp2d_grids() {
     let grids: [(&str, kata_ai::EloGrid, f64, f64, f64, f64); 5] = [
-        ("pick", AI_PICK_ELO_GRID, -533.0, 514.0, -172.49999999999994, 1700.0),
+        (
+            "pick",
+            AI_PICK_ELO_GRID,
+            -533.0,
+            514.0,
+            -172.49999999999994,
+            1700.0,
+        ),
         ("local", AI_LOCAL_ELO_GRID, -204.0, 1425.0, 1190.75, 1700.0),
         ("tenuki", AI_TENUKI_ELO_GRID, 47.0, 778.0, 533.25, 1700.0),
         (

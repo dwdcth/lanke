@@ -38,4 +38,11 @@ pub trait AnalysisEngine: Send + Sync {
     fn status(&self) -> EngineStatus;
 
     fn generation(&self) -> u64;
+
+    /// Hot-update the engine settings without restarting the process
+    /// (`AnalysisClient` swaps its stored `EngineConfig` copy so later queries
+    /// pick up new visits defaults / wide_root_noise / max_time / ownership
+    /// gating immediately; M5-46). Default: engines without runtime settings
+    /// do nothing.
+    fn update_settings(&self, _config: &kata_core::EngineConfig) {}
 }

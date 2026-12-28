@@ -686,8 +686,15 @@ mod rectangular_tests {
     use rand::rngs::StdRng;
     use serde_json::json;
 
-    fn ctx<'a>(game: &'a Game, settings: &'a serde_json::Value) -> crate::strategy::StrategyContext<'a> {
-        crate::strategy::StrategyContext { game, node_id: game.current, settings }
+    fn ctx<'a>(
+        game: &'a Game,
+        settings: &'a serde_json::Value,
+    ) -> crate::strategy::StrategyContext<'a> {
+        crate::strategy::StrategyContext {
+            game,
+            node_id: game.current,
+            settings,
+        }
     }
 
     #[test]
@@ -697,7 +704,9 @@ mod rectangular_tests {
             let root = game.tree.root;
             let squares = (x as usize) * (y as usize);
             // uniform-ish ownership under every stone
-            let ownership: Vec<f32> = (0..squares).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }).collect();
+            let ownership: Vec<f32> = (0..squares)
+                .map(|i| if i % 2 == 0 { 0.3 } else { -0.3 })
+                .collect();
             let mut analysis = AnalysisData {
                 ownership: Some(ownership.clone()),
                 ..AnalysisData::default()

@@ -1,4 +1,4 @@
-//! Headless visual regression suite: renders nine 1360x860 studio scenes
+//! Headless visual regression suite: renders the studio scenes at 1360x860
 //! through `cpui::Offscreen` and writes PNGs into `target/visual-review/`
 //! for 1:1 comparison against `.ref/katrain/screenshots/analysis.png`:
 //!
@@ -7,10 +7,17 @@
 //! 3. `03_play_teaching.png`   — Play / Teaching mode (timer, clean board)
 //! 4. `04_overlays_policy_pv_roi.png` — policy heatmap + ROI + hover PV
 //! 5. `05_modal_engine.png`    — Engine settings modal
+//!    (`05b_modal_engine_downloading.png` — mid-download progress card)
 //! 6. `06_modal_ai.png`        — AI settings modal (dynamic ParamSpecs)
+//!    (`06b_modal_ai_simple.png` — AI settings on `ai:simple`)
 //! 7. `07_modal_new_game.png`  — New game modal
 //! 8. `08_modal_report.png`    — Game report modal (buckets + depth tabs)
 //! 9. `09_modal_teacher.png`   — Teacher settings modal
+//! 10. `10_menu_analysis.png`  — Analysis dropdown menu (dark)
+//! 11. `11_menu_main.png` / `11b_menu_main_jp.png` — main menu drawer
+//! 12. `12_modal_contribute.png` — contribute dialog (filled, running)
+//! 13. `13_modal_new_game_setup.png` — new game dialog in Setup mode
+//! 14. `14_zen_mode.png`       — zen level 2 (board only, centered)
 //!
 //! No engine, no `~/.katrain` access — the analysis data is hand-built
 //! through the frozen `GameTree`/`AnalysisData` APIs.
@@ -73,8 +80,9 @@ const GAME_MOVES: [(u8, u8); 36] = [
 fn base_config() -> Config {
     let mut config = Config::default();
     config.game.size = "19".to_string();
-    config.game.komi = 6.5;
-    config.game.rules = "japanese".to_string();
+    // New kata-core defaults: Chinese rules, 7.5 komi (Track 3A).
+    config.game.komi = 7.5;
+    config.game.rules = "chinese".to_string();
     config
 }
 
@@ -389,7 +397,10 @@ fn render_click_open(
         ctx.frame(&mut target, app);
     }
     let r = pick_rect(app);
-    assert!(r.w > 1.0 && r.h > 1.0, "menu trigger rect must be laid out: {r:?}");
+    assert!(
+        r.w > 1.0 && r.h > 1.0,
+        "menu trigger rect must be laid out: {r:?}"
+    );
     let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
     ctx.input.pointer = Some((cx, cy));
     ctx.input.pressed = true;
@@ -517,7 +528,13 @@ fn visual_05b_modal_engine_downloading() {
         is_cn_ip: Some(true),
     });
     app.ui.modals.request(ModalId::Engine);
-    snapshot_scene("05b_modal_engine_downloading.png", &mut app, false, 8.0, 500);
+    snapshot_scene(
+        "05b_modal_engine_downloading.png",
+        &mut app,
+        false,
+        8.0,
+        500,
+    );
 }
 
 #[test]
@@ -563,7 +580,12 @@ fn visual_10_menu_analysis() {
     std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
     let (_mean, stddev, distinct, pixels) =
         render_click_open(&mut app, true, |a| a.ui.analysis_menu_rect);
-    write_png(&output_dir().join("10_menu_analysis.png"), 1360, 860, &pixels);
+    write_png(
+        &output_dir().join("10_menu_analysis.png"),
+        1360,
+        860,
+        &pixels,
+    );
     assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
     assert!(distinct > 1000, "expected rich colors: {distinct}");
 }
@@ -586,7 +608,141 @@ fn visual_11b_menu_main_jp() {
     std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
     let (_mean, stddev, distinct, pixels) =
         render_click_open(&mut app, true, |a| a.ui.file_menu_rect);
-    write_png(&output_dir().join("11b_menu_main_jp.png"), 1360, 860, &pixels);
+    write_png(
+        &output_dir().join("11b_menu_main_jp.png"),
+        1360,
+        860,
+        &pixels,
+    );
     assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
     assert!(distinct > 1000, "expected rich colors: {distinct}");
+}
+
+/// M5-54: contribute dialog with a filled form and a "running" engine state
+/// (locked inputs, live status line). The engine is a stub constructed
+/// against a fake executable in a temp dir — it is never started, so no
+/// subprocess is spawned.
+#[test]
+fn visual_12_modal_contribute() {
+    if !cfg!(unix) {
+        // The fake-executable trick needs the unix exec bit.
+        return;
+    }
+    let mut app = studio_app(build_midgame_controller(), false);
+    // Filled form: set the persisted config (the dialog open path syncs the
+    // draft from it, so the values survive the open).
+    {
+        let c = &mut app.controller.config.contribute;
+        c.username = "example_user".to_string();
+        c.password = "hunter2".to_string();
+        c.maxgames = 8;
+        c.ownership = true;
+        c.savesgf = true;
+        c.savepath = "./dist_sgf/".to_string();
+        c.movespeed = 1.5;
+        c.katago = "/opt/katago/katago".to_string();
+        c.config = "katrain/KataGo/contribute_config.cfg".to_string();
+    }
+    let root = std::env::temp_dir().join(format!("kata-vis-contrib-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&root);
+    let exe = root.join("katago");
+    std::fs::write(&exe, b"#!/bin/sh\n").expect("write stub executable");
+    // The unix exec bit: `PermissionsExt` does not exist on Windows, so the
+    // chmod (and only it) is compiled out — the runtime `cfg!(unix)` gate
+    // above already returns before this point there.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub executable");
+    }
+    let mut cc = app.controller.config.contribute.clone();
+    cc.katago = exe.display().to_string();
+    let engine = kata_engine::contribute::KataGoContributeEngine::new(
+        &cc,
+        &root,
+        std::sync::Arc::new(|_| {}),
+    );
+    if let Ok(engine) = engine {
+        app.controller
+            .contribute
+            .active_games
+            .insert("game-1".to_string(), app.controller.game.clone());
+        app.controller
+            .contribute
+            .active_games
+            .insert("game-2".to_string(), app.controller.game.clone());
+        app.controller
+            .contribute
+            .finished_games
+            .insert("game-0".to_string());
+        app.controller.contribute.engine = Some(engine);
+    }
+    app.ui.modals.request(ModalId::Contribute);
+    snapshot_scene("12_modal_contribute.png", &mut app, false, 8.0, 500);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// M9-12: new game dialog in Setup Position mode. The open-sync resets
+/// `mode` to 0 and dialog state lives in the Context, so the mode switch
+/// must happen between frames of ONE Context (a separate context would
+/// drop the open dialog while the one-shot request is already consumed).
+#[test]
+fn visual_13_modal_new_game_setup() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    app.ui.modals.request(ModalId::NewGame);
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    // Two frames: consume the request, open + lay out the dialog.
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.new_game.mode = 1; // Setup Position
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snapshot = target.snapshot();
+    let (w, h) = (snapshot.width as usize, snapshot.height as usize);
+    assert_eq!((w, h), (1360, 860));
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    let mut count = 0usize;
+    let mut distinct = std::collections::HashSet::new();
+    for y in (0..h).step_by(7) {
+        for x in (0..w).step_by(7) {
+            let p = snapshot.pixels[y * w + x];
+            let lum = 0.299 * ((p >> 16) & 0xff) as f64
+                + 0.587 * ((p >> 8) & 0xff) as f64
+                + 0.114 * (p & 0xff) as f64;
+            sum += lum;
+            sum_sq += lum * lum;
+            count += 1;
+            distinct.insert(p);
+        }
+    }
+    let mean = sum / count as f64;
+    let stddev = (sum_sq / count as f64 - mean * mean).max(0.0).sqrt();
+    write_png(
+        &output_dir().join("13_modal_new_game_setup.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
+    assert!(stddev > 8.0, "13: expected rich variance: {stddev:.1}");
+    assert!(
+        distinct.len() > 500,
+        "13: expected rich colors: {}",
+        distinct.len()
+    );
+    assert!(mean > 20.0 && mean < 235.0, "13: mean luminance {mean:.1}");
+}
+
+/// M9-47: zen level 2 — top bar, playback bar, status bar and studio panel
+/// all hidden, only a centered enlarged board remains.
+#[test]
+fn visual_14_zen_mode() {
+    let mut app = studio_app(build_midgame_controller(), true);
+    app.ui.zen_mode = 2;
+    snapshot_scene("14_zen_mode.png", &mut app, true, 10.0, 800);
 }

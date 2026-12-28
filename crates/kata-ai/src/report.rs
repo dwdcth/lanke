@@ -3,9 +3,9 @@
 //! Game report analytics, ported from `katrain/core/ai.py:111-173`
 //! (`game_report`) and adapted to the frozen `GameReport` structure.
 
-use kata_core::{BoardSize, GameTree};
 use kata_core::analysis::CandidateMove;
 use kata_core::{ADDITIONAL_MOVE_ORDER, Color, Game, NodeId, evaluation_class};
+use kata_core::{BoardSize, GameTree};
 
 use crate::rank::{AI_SCORELOSS_ELO, elo_to_rank, interp1d};
 
@@ -35,14 +35,17 @@ pub struct GameReport {
     pub depth_filter: Option<(usize, usize)>,
 }
 
-/// Main-branch node list starting at the current node (upstream:
-/// `cn.nodes_from_root` + `while cn.children: cn = cn.children[0]`).
+/// Main-branch node list starting at the current node (upstream
+/// `ai.py:112-116`: `cn.nodes_from_root` + `while cn.children:
+/// cn = cn.children[0]`).
 fn mainline_nodes(tree: &GameTree, from: NodeId) -> Vec<NodeId> {
-    // ordered_children: teaching-mode undone branches (auto_undo) sort last
-    // and must not steer the report (upstream walks ordered_children)
+    // upstream walks the RAW first child — insertion order, before any
+    // teaching-mode auto_undo reordering — so a branch that `ordered_children`
+    // would hoist to the front (auto_undo == Some(false)) must not steer the
+    // report away from the actual main line
     let mut nodes = tree.nodes_from_root(from);
     let mut cur = from;
-    while let Some(&first_child) = tree.ordered_children(cur).first() {
+    while let Some(&first_child) = tree.node(cur).children.first() {
         nodes.push(first_child);
         cur = first_child;
     }
@@ -100,12 +103,7 @@ impl PlayerAccumulator {
             0.0
         };
         let mean = self.point_losses.iter().sum::<f64>() / n as f64;
-        let complexity = self
-            .weights
-            .iter()
-            .map(|(cw, _)| *cw)
-            .sum::<f64>()
-            / n as f64;
+        let complexity = self.weights.iter().map(|(cw, _)| *cw).sum::<f64>() / n as f64;
         PlayerReportStats {
             num_moves: n,
             accuracy: Some(100.0 * 0.75f64.powf(wt_loss)),
@@ -238,19 +236,24 @@ pub fn generate_game_report(
             player_acc.cand_losses.push(cand.points_lost);
             player_acc.cand_priors.push(cand.info.prior);
         }
-        if parent_node.analysis.is_complete()
-            && let Some(top) = cands.first()
-            && top.info.move_gtp == mv.to_gtp()
-        {
-            player_acc.top_move_matches += 1;
-        }
-        // AI Top5: the played move among the engine's five best candidates
-        if cands
-            .iter()
-            .take(5)
-            .any(|c| c.info.move_gtp == mv.to_gtp())
-        {
-            player_acc.ai_top5_matches += 1;
+        // upstream ai.py:146-151: both engine-agreement counters are gated on
+        // the PARENT analysis being complete
+        if parent_node.analysis.is_complete() {
+            if let Some(top) = cands.first()
+                && top.info.move_gtp == mv.to_gtp()
+            {
+                player_acc.top_move_matches += 1;
+            }
+            // AI Top5 (upstream `ai_approved_move_count`, ai.py:148-151): the
+            // played move is the engine's #1, or sits within the five best
+            // candidates while losing < 0.5 points (CandidateMove keeps
+            // upstream's sign convention: points_lost >= 0 marks a loss)
+            if cands.iter().any(|c| {
+                c.info.move_gtp == mv.to_gtp()
+                    && (c.info.order == 0 || (c.info.order < 5 && c.points_lost < 0.5))
+            }) {
+                player_acc.ai_top5_matches += 1;
+            }
         }
     }
 
@@ -439,5 +442,119 @@ mod tests {
         // node 2 has no analysis -> skipped; node 1 counted
         assert_eq!(report.black.num_moves, 1);
         assert_eq!(report.white.num_moves, 0);
+    }
+
+    /// B plays a move whose parent candidate has the given order/loss.
+    fn played_move_candidate_game(order: i32, cand_score_lead: f64) -> Game {
+        let mut game = testkit::game(9);
+        let root = game.tree.root;
+        let n1 = testkit::play(&mut game, 3, 3); // B D4 (the played move)
+        testkit::set_analysis(
+            &mut game,
+            root,
+            testkit::root_info(0.0, 0.5, 100),
+            vec![
+                testkit::move_info("E5", 0, 0.0, 0.5, 60, 0.6, None),
+                testkit::move_info("D4", order, cand_score_lead, 0.45, 30, 0.3, None),
+            ],
+        );
+        // the node's own analysis root score feeds tree.points_lost
+        testkit::set_analysis(
+            &mut game,
+            n1,
+            testkit::root_info(cand_score_lead, 0.45, 100),
+            vec![testkit::move_info(
+                "C3",
+                0,
+                cand_score_lead,
+                0.45,
+                50,
+                0.5,
+                None,
+            )],
+        );
+        game.set_current_node(root).expect("jump to root");
+        game
+    }
+
+    #[test]
+    fn top5_requires_low_order_or_top_move() {
+        // order 6 with only 0.3 points lost: cheap, but outside the top 5 ->
+        // upstream ai.py:148-151 does not approve it
+        let game = played_move_candidate_game(6, -0.3);
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.black.ai_top5_matches, 0);
+        assert_eq!(report.black.top_move_matches, 0); // E5 was the engine's #1
+
+        // order 3 with 0.4 points lost: within the top 5 and < 0.5 loss ->
+        // approved even though it is not the top move
+        let game = played_move_candidate_game(3, -0.4);
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.black.ai_top5_matches, 1);
+        assert_eq!(report.black.top_move_matches, 0);
+
+        // order 3 but 0.6 points lost: cheap-enough rank, too costly
+        let game = played_move_candidate_game(3, -0.6);
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.ai_top5_matches, 0);
+    }
+
+    #[test]
+    fn incomplete_parent_analysis_skips_top1_and_top5() {
+        let mut game = two_move_game();
+        let n1 = NodeId(1);
+        // mark white's parent (node 1) analysis as not-completed
+        game.tree.node_mut(n1).analysis.completed = false;
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // black's parent (root) is complete -> both counters advance
+        assert_eq!(report.black.top_move_matches, 1);
+        assert_eq!(report.black.ai_top5_matches, 1);
+        // white's parent never finished -> neither counter advances
+        assert_eq!(report.white.top_move_matches, 0);
+        assert_eq!(report.white.ai_top5_matches, 0);
+    }
+
+    #[test]
+    fn mainline_follows_raw_first_child_not_auto_undo_order() {
+        let mut game = testkit::game(9);
+        let root = game.tree.root;
+        let n1 = testkit::play(&mut game, 4, 4); // B E5 — real main line
+        let n2 = testkit::play(&mut game, 2, 2); // W C3
+        game.set_current_node(root).expect("jump to root");
+        let n3 = testkit::play(&mut game, 3, 3); // B D4 — teaching-mode retry
+        game.tree.node_mut(n3).auto_undo = Some(false);
+        // ordered_children(root) = [n3, n1] (auto_undo == Some(false) sorts
+        // first), but the report must keep walking the raw children[0] == n1
+        // (upstream ai.py:114-115)
+        testkit::set_analysis(
+            &mut game,
+            root,
+            testkit::root_info(0.0, 0.5, 100),
+            vec![testkit::move_info("E5", 0, 0.0, 0.5, 60, 0.6, None)],
+        );
+        testkit::set_analysis(
+            &mut game,
+            n1,
+            testkit::root_info(-0.1, 0.45, 100),
+            vec![testkit::move_info("C3", 0, -0.1, 0.45, 50, 0.5, None)],
+        );
+        testkit::set_analysis(
+            &mut game,
+            n2,
+            testkit::root_info(-0.2, 0.47, 100),
+            vec![testkit::move_info("A1", 0, -0.2, 0.47, 50, 0.9, None)],
+        );
+        game.set_current_node(root).expect("jump to root");
+        let report = generate_game_report(&game, THRESHOLDS, None);
+        // E5 (n1) and C3 (n2) counted; the hoisted D4 branch (n3, analysed
+        // nowhere) contributes nothing
+        assert_eq!(report.black.num_moves, 1);
+        assert_eq!(report.white.num_moves, 1);
+        assert_eq!(report.black.top_move_matches, 1);
+        assert_eq!(report.black.ai_top5_matches, 1);
+        assert_eq!(report.white.top_move_matches, 1);
+        assert_eq!(report.white.ai_top5_matches, 1);
     }
 }

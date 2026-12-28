@@ -15,3 +15,5 @@ half.workspace = true
 rand.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
