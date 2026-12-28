@@ -150,6 +150,7 @@ pub fn extract_mistake_problem(
         solution_tree_sgf: sgf,
         source_note: format!("来自第 {} 手 {} 的实战错题", node.depth, mistake_mv.to_gtp()),
         source_game_gen: Some(game.game_gen),
+        lesson_brief: None,
         srs: SrsCard::default(),
     })
 }

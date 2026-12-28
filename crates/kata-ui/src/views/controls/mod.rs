@@ -443,10 +443,19 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 state.modals.request(ModalId::Joseki);
             }
             if ui
+                .menu_item(tr_ui(lang, "dojo:classroom_menu"))
+                .icon(IconName::Sparkle)
+                .clicked()
+            {
+                state.modals.dojo.topic_filter = 1;
+                state.modals.request(ModalId::Dojo);
+            }
+            if ui
                 .menu_item(tr_ui(lang, "dojo:title"))
                 .icon(IconName::FileText)
                 .clicked()
             {
+                state.modals.dojo.topic_filter = 0;
                 state.modals.request(ModalId::Dojo);
             }
             if ui

@@ -901,3 +901,227 @@ fn ai_turn_suppressed_during_dojo_and_joseki_modes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dojo_import_multi_tree_sgf_and_classroom_lessons_seed_and_solve() {
+    let dir = temp_dir("dojo_p1");
+    let pack = dir.join("pack.sgf");
+    std::fs::write(
+        &pack,
+        "(;GM[1]FF[4]SZ[9]GN[PackOne]AB[ee];B[ed])(;GM[1]FF[4]SZ[9]GN[PackTwo]AB[dd];B[dc])",
+    )
+    .unwrap();
+    let lib_dir = dir.join("lib");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(lib_dir.clone());
+    ctrl.dispatch(UserAction::RefreshDojo);
+    assert_eq!(ctrl.dojo.problems.len(), 40, "6 starters + 18 extended + 16 classroom lessons");
+
+    let lessons: Vec<kata_core::DojoProblem> = ctrl
+        .dojo
+        .problems
+        .iter()
+        .filter(|p| p.topic == kata_core::DojoTopic::Classroom)
+        .cloned()
+        .collect();
+    assert_eq!(lessons.len(), 16);
+    for lesson in lessons {
+        let tree = kata_core::parse_sgf(&lesson.solution_tree_sgf).expect("lesson sgf");
+        let correct_coord = tree
+            .node(tree.root)
+            .children
+            .iter()
+            .find(|&&cid| tree.node(cid).note.contains("【正解】"))
+            .and_then(|&cid| tree.node(cid).primary_move())
+            .and_then(|mv| mv.coords)
+            .expect("correct coord");
+        let (_, verdict) =
+            kata_ai::judge_from_solution_tree(&tree, tree.root, correct_coord).expect("verdict");
+        assert!(
+            matches!(
+                verdict,
+                kata_ai::DojoVerdict::Solved { .. } | kata_ai::DojoVerdict::Ko { .. }
+            ),
+            "lesson {} did not solve/ko with correct coord {correct_coord:?}: {verdict:?}",
+            lesson.id
+        );
+    }
+
+    // Verify all 18 extended Dojo problems judge cleanly as Solved or Ko.
+    let extended: Vec<kata_core::DojoProblem> = ctrl
+        .dojo
+        .problems
+        .iter()
+        .filter(|p| p.id.starts_with("builtin_") && !p.id.starts_with("builtin_ld_01") && !p.id.starts_with("builtin_ld_02") && !p.id.starts_with("builtin_ts_01") && !p.id.starts_with("builtin_ts_02") && !p.id.starts_with("builtin_eg_01") && !p.id.starts_with("builtin_ko_01"))
+        .cloned()
+        .collect();
+    assert_eq!(extended.len(), 18);
+    for prob in extended {
+        let tree = kata_core::parse_sgf(&prob.solution_tree_sgf).expect("ext sgf");
+        let correct_coord = tree
+            .node(tree.root)
+            .children
+            .iter()
+            .find(|&&cid| {
+                let n = &tree.node(cid).note;
+                n.contains("【正解】") || n.contains("【劫】")
+            })
+            .and_then(|&cid| tree.node(cid).primary_move())
+            .and_then(|mv| mv.coords)
+            .expect("ext correct coord");
+        let (_, verdict) =
+            kata_ai::judge_from_solution_tree(&tree, tree.root, correct_coord).expect("verdict");
+        assert!(
+            matches!(
+                verdict,
+                kata_ai::DojoVerdict::Solved { .. } | kata_ai::DojoVerdict::Ko { .. }
+            ),
+            "problem {} did not solve/ko with {correct_coord:?}: {verdict:?}",
+            prob.id
+        );
+    }
+
+    ctrl.dispatch(UserAction::ImportDojoSgf {
+        paths: vec![pack],
+        topic: kata_core::DojoTopic::LifeDeath,
+    });
+    assert_eq!(ctrl.dojo.problems.len(), 42);
+    assert_eq!(
+        ctrl.dojo.active_problem.as_ref().map(|p| p.id.as_str()),
+        Some("pack-001")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn teaching_workflows_classic_pack_master_next_batch_mistakes_and_guided_9x9() {
+    let dir = temp_dir("teaching_wf");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(UserAction::RefreshDojo);
+
+    // 1. Offline public-domain classic pack loads 347 problems.
+    ctrl.dispatch(UserAction::LoadBuiltinClassicPack("xxqj".into()));
+    assert_eq!(ctrl.dojo.problems.len(), 40 + 347);
+    assert_eq!(
+        ctrl.dojo.active_problem.as_ref().map(|p| p.id.as_str()),
+        Some("xxqj-001")
+    );
+
+    // 2. Master & Next rates Classroom lesson 01 as Good and advances to lesson 02.
+    ctrl.dispatch(UserAction::OpenDojoProblem("lesson_01_capture".into()));
+    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+    ctrl.dispatch(UserAction::MasterAndNextDojoProblem);
+    assert_eq!(
+        ctrl.dojo.active_problem.as_ref().map(|p| p.id.as_str()),
+        Some("lesson_02_atari_escape")
+    );
+    let lib = ctrl.dojo_library();
+    assert_eq!(lib.load("lesson_01_capture").unwrap().srs.reps, 1);
+
+    // 3. Batch mistake extraction pulls analyzed blunders >= 2.0 pts into Dojo.
+    ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+    let m1 = ctrl
+        .game
+        .play(Move::play(Color::Black, 3, 3), true)
+        .expect("m1");
+    ctrl.game.tree.set_analysis(
+        m1,
+        &AnalysisResponse {
+            id: "bm1".into(),
+            root_info: Some(RootInfo {
+                current_player: "W".into(),
+                score_lead: 0.0,
+                winrate: 0.5,
+                visits: 100,
+                ..RootInfo::default()
+            }),
+            move_infos: vec![MoveInfo {
+                move_gtp: "Q16".into(),
+                visits: 80,
+                winrate: 0.5,
+                score_lead: 0.0,
+                order: 0,
+                ..MoveInfo::default()
+            }],
+            ..AnalysisResponse::default()
+        },
+        None,
+        false,
+        None,
+        false,
+    );
+    let m2 = ctrl
+        .game
+        .play(Move::play(Color::White, 1, 1), true)
+        .expect("m2");
+    ctrl.game.tree.set_analysis(
+        m2,
+        &AnalysisResponse {
+            id: "bm2".into(),
+            root_info: Some(RootInfo {
+                current_player: "B".into(),
+                score_lead: 5.5,
+                winrate: 0.72,
+                visits: 100,
+                ..RootInfo::default()
+            }),
+            ..AnalysisResponse::default()
+        },
+        None,
+        false,
+        None,
+        false,
+    );
+    let before_count = ctrl.dojo.problems.len();
+    ctrl.dispatch(UserAction::ExtractAllMistakesToDojo);
+    assert_eq!(ctrl.dojo.problems.len(), before_count + 1);
+
+    // 4. Guided 9x9 teaching game keeps persisted `config.ai` untouched.
+    let orig_ai = serde_json::to_value(&ctrl.config.ai).expect("serialize ai config");
+    ctrl.dispatch(UserAction::StartGuidedTeachingGame {
+        board_size: 9,
+        kyu_rank: 15.0,
+    });
+    assert_eq!(ctrl.game.tree.board_size, kata_core::BoardSize::square(9));
+    assert_eq!(ctrl.mode, AppMode::Play);
+    assert!(ctrl.game.player_info(Color::Black).is_being_taught());
+    assert!(ctrl.game.player_info(Color::White).is_ai());
+    assert_eq!(ctrl.rating.campaign_ai_kyu_override, Some(15.0));
+    assert_eq!(
+        serde_json::to_value(&ctrl.config.ai).expect("serialize ai config"),
+        orig_ai
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn records_trash_list_restore_purge_and_empty_roundtrip() {
+    let dir = temp_dir("records_trash_p1");
+    let mut ctrl = isolated_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    ctrl.dispatch(UserAction::SaveCurrentToRecords(Some("g1.sgf".into())));
+    ctrl.dispatch(UserAction::SaveCurrentToRecords(Some("g2.sgf".into())));
+    assert_eq!(ctrl.records.entries.len(), 2);
+    assert!(ctrl.records.trash_entries.is_empty());
+
+    ctrl.dispatch(UserAction::DeleteRecord("g1.sgf".into()));
+    ctrl.dispatch(UserAction::DeleteRecord("g2.sgf".into()));
+    assert!(ctrl.records.entries.is_empty());
+    assert_eq!(ctrl.records.trash_entries.len(), 2);
+
+    ctrl.dispatch(UserAction::RestoreTrashedRecord("g1.sgf".into()));
+    assert_eq!(ctrl.records.entries.len(), 1);
+    assert_eq!(ctrl.records.entries[0].name, "g1.sgf");
+    assert_eq!(ctrl.records.trash_entries.len(), 1);
+
+    ctrl.dispatch(UserAction::PurgeTrashedRecord("g2.sgf".into()));
+    assert!(ctrl.records.trash_entries.is_empty());
+
+    ctrl.dispatch(UserAction::DeleteRecord("g1.sgf".into()));
+    assert_eq!(ctrl.records.trash_entries.len(), 1);
+    ctrl.dispatch(UserAction::EmptyRecordsTrash);
+    assert!(ctrl.records.trash_entries.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

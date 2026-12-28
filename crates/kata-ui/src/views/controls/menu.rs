@@ -256,8 +256,21 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Joseki);
         }
+        if menu_action_row(ui, IconName::Sparkle, &tr_ui(lang, "dojo:classroom_menu"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.dojo.topic_filter = 1;
+            state.modals.request(ModalId::Dojo);
+        }
+        if menu_action_row(ui, IconName::Play, &tr_ui(lang, "dojo:guided_9x9"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            ctrl.dispatch(UserAction::StartGuidedTeachingGame {
+                board_size: 9,
+                kyu_rank: 15.0,
+            });
+        }
         if menu_action_row(ui, IconName::FileText, &tr_ui(lang, "dojo:title"), "") {
             ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.dojo.topic_filter = 0;
             state.modals.request(ModalId::Dojo);
         }
         if menu_action_row(ui, IconName::Award, &tr_ui(lang, "rating:title"), "") {

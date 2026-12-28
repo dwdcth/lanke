@@ -110,6 +110,14 @@ impl AppController {
             self.dojo.last_error = Some(e.to_string());
             return;
         }
+        if let Err(e) = lib.ensure_extended_starters() {
+            self.dojo.last_error = Some(e.to_string());
+            return;
+        }
+        if let Err(e) = lib.ensure_classroom_lessons() {
+            self.dojo.last_error = Some(e.to_string());
+            return;
+        }
         match lib.list() {
             Ok(problems) => {
                 let now = now_unix_ms();
@@ -122,6 +130,178 @@ impl AppController {
                 self.set_status(format!("读取死活道场失败: {e}"));
             }
         }
+    }
+
+    pub(crate) fn import_dojo_sgf(
+        &mut self,
+        paths: &[PathBuf],
+        topic: kata_core::DojoTopic,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let lib = self.dojo_library();
+        let mut total = 0usize;
+        let mut first_id: Option<String> = None;
+        let mut last_err: Option<String> = None;
+        for path in paths {
+            match lib.import_sgf_collection(path, topic) {
+                Ok(items) => {
+                    if first_id.is_none() {
+                        first_id = items.first().map(|p| p.id.clone());
+                    }
+                    total += items.len();
+                }
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                }
+            }
+        }
+        self.refresh_dojo();
+        if let Some(id) = first_id {
+            self.open_dojo_problem(&id);
+        }
+        if let Some(err) = last_err {
+            self.dojo.last_error = Some(err.clone());
+            if total > 0 {
+                self.set_status(format!("已导入 {total} 道题（部分失败：{err}）"));
+            } else {
+                self.set_status(format!("导入题集失败：{err}"));
+            }
+        } else {
+            self.dojo.last_error = None;
+            self.set_status(format!("已导入 {total} 道道场题目"));
+        }
+    }
+
+    pub(crate) fn set_dojo_dir(&mut self, dir: PathBuf) {
+        self.config.dojo.dir = dir.to_string_lossy().into_owned();
+        if self.dojo.dir_override.is_some() {
+            self.dojo.dir_override = Some(dir.clone());
+        }
+        self.persist_config();
+        self.refresh_dojo();
+        self.set_status(format!("已切换道场题库目录：{}", dir.display()));
+    }
+
+    pub(crate) fn load_builtin_classic_pack(&mut self, pack_id: &str) {
+        let Some(pack) = kata_core::BUILTIN_CLASSIC_PACKS
+            .iter()
+            .find(|p| p.id == pack_id)
+        else {
+            self.dojo.last_error = Some(format!("未知内置古谱: {pack_id}"));
+            return;
+        };
+        let lib = self.dojo_library();
+        match lib.load_builtin_classic_pack(pack_id) {
+            Ok(added) => {
+                self.dojo.last_error = None;
+                self.refresh_dojo();
+                let first_id = format!("{}-001", pack.id);
+                if self.dojo.problems.iter().any(|p| p.id == first_id) {
+                    self.open_dojo_problem(&first_id);
+                }
+                if added > 0 {
+                    self.set_status(format!(
+                        "已离线加载古谱《{}》：新增 {added} 题（支持 KataGo 局部 ROI 动态判题）",
+                        pack.short_name
+                    ));
+                } else {
+                    self.set_status(format!("古谱《{}》已在题库中，无需重复加载", pack.short_name));
+                }
+            }
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
+                self.set_status(format!("加载古谱失败：{e}"));
+            }
+        }
+    }
+
+    pub(crate) fn start_due_dojo_review(&mut self) {
+        if self.dojo.problems.is_empty() {
+            self.refresh_dojo();
+        }
+        let now = now_unix_ms();
+        let target_id = self
+            .dojo
+            .problems
+            .iter()
+            .find(|p| p.srs.is_due(now))
+            .or_else(|| self.dojo.problems.first())
+            .map(|p| p.id.clone());
+        if let Some(id) = target_id {
+            self.open_dojo_problem(&id);
+            self.set_dojo_board_mode(true);
+        }
+    }
+
+    pub(crate) fn master_and_next_dojo_problem(&mut self) {
+        let Some(cur_prob) = self.dojo.active_problem.clone() else {
+            return;
+        };
+        self.rate_dojo_problem(ReviewRating::Good);
+        let now = now_unix_ms();
+        let next_id = if cur_prob.topic == kata_core::DojoTopic::Classroom {
+            let mut lessons: Vec<&DojoProblem> = self
+                .dojo
+                .problems
+                .iter()
+                .filter(|p| p.topic == kata_core::DojoTopic::Classroom)
+                .collect();
+            lessons.sort_by(|a, b| a.id.cmp(&b.id));
+            lessons
+                .iter()
+                .position(|p| p.id == cur_prob.id)
+                .map(|i| lessons[(i + 1) % lessons.len()].id.clone())
+        } else {
+            self.dojo
+                .problems
+                .iter()
+                .find(|p| p.id != cur_prob.id && p.srs.is_due(now))
+                .or_else(|| self.dojo.problems.iter().find(|p| p.id != cur_prob.id))
+                .map(|p| p.id.clone())
+        };
+        if let Some(id) = next_id {
+            self.open_dojo_problem(&id);
+            self.dojo.board_mode = true;
+            self.bump_board();
+        }
+    }
+
+    pub(crate) fn extract_all_mistakes_to_dojo(&mut self) {
+        let path = self.game.tree.nodes_from_root(self.game.current);
+        let mut candidates: Vec<(NodeId, f64)> = path
+            .into_iter()
+            .skip(1)
+            .filter_map(|nid| {
+                let loss = self.game.tree.points_lost(nid)?;
+                (loss >= 2.0).then_some((nid, loss))
+            })
+            .collect();
+        if candidates.is_empty() {
+            self.set_status("当前棋局暂无 ≥2.0 目的已分析恶手（请先全盘分析）");
+            return;
+        }
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let lib = self.dojo_library();
+        let mut saved = 0usize;
+        let mut first_id: Option<String> = None;
+        for (idx, (nid, _loss)) in candidates.into_iter().take(5).enumerate() {
+            if let Ok(mut prob) = extract_mistake_problem(&self.game, nid, false, 4, None) {
+                prob.id = format!("{}_{}", prob.id, idx + 1);
+                if lib.save(&prob).is_ok() {
+                    if first_id.is_none() {
+                        first_id = Some(prob.id.clone());
+                    }
+                    saved += 1;
+                }
+            }
+        }
+        self.refresh_dojo();
+        if let Some(id) = first_id {
+            self.open_dojo_problem(&id);
+        }
+        self.set_status(format!("已从本局收集 {saved} 道恶手实战题入道场"));
     }
 
     pub(crate) fn set_dojo_board_mode(&mut self, enabled: bool) {

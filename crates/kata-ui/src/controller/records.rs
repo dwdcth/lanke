@@ -11,6 +11,7 @@ pub struct RecordsControllerState {
     /// `config.records.dir` or `<data_dir>/records`.
     pub dir_override: Option<PathBuf>,
     pub entries: Vec<RecordEntry>,
+    pub trash_entries: Vec<kata_core::TrashedRecordEntry>,
     pub active_name: Option<String>,
     /// `(mainline_sig, nodes.len())` captured when `active_name` was loaded or
     /// full-saved, so in-place `C[]` patching never writes the wrong node after
@@ -37,12 +38,14 @@ impl AppController {
         let lib = self.records_library();
         if !lib.root.exists() {
             self.records.entries.clear();
+            self.records.trash_entries.clear();
             self.records.last_error = None;
             return;
         }
         match lib.list() {
             Ok(entries) => {
                 self.records.entries = entries;
+                self.records.trash_entries = lib.list_trash().unwrap_or_default();
                 self.records.last_error = None;
             }
             Err(e) => {
@@ -197,6 +200,51 @@ impl AppController {
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
                 self.set_status(format!("删除棋谱失败: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn restore_trashed_record(&mut self, name: &str) {
+        let lib = self.records_library();
+        match lib.restore_from_trash(name) {
+            Ok(restored) => {
+                self.records.last_error = None;
+                self.refresh_records();
+                self.set_status(format!("已从回收站恢复：{restored}"));
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(format!("恢复棋谱失败: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn purge_trashed_record(&mut self, name: &str) {
+        let lib = self.records_library();
+        match lib.purge_trash_item(name) {
+            Ok(()) => {
+                self.records.last_error = None;
+                self.refresh_records();
+                self.set_status(format!("已彻底删除：{name}"));
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(format!("彻底删除失败: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn empty_records_trash(&mut self) {
+        let lib = self.records_library();
+        match lib.empty_trash() {
+            Ok(removed) => {
+                self.records.last_error = None;
+                self.refresh_records();
+                self.set_status(format!("已清空回收站（共删除 {removed} 份棋谱）"));
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(format!("清空回收站失败: {e}"));
             }
         }
     }

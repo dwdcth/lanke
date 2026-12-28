@@ -8,13 +8,63 @@ use crate::error::CoreError;
 use crate::sgf::patch::write_file_atomic;
 use crate::types::{BoardSize, Color, Move};
 
-use super::builtin::builtin_starter_problems;
+use super::builtin::{builtin_extended_dojo_problems, builtin_starter_problems};
+use super::curriculum::builtin_classroom_lessons;
 use super::srs::SrsCard;
+
+/// Metadata and embedded SGF payload for a bundled public-domain classical problem book.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinClassicPack {
+    pub id: &'static str,
+    pub title_zh: &'static str,
+    pub short_name: &'static str,
+    pub subtitle_zh: &'static str,
+    pub rank_label: &'static str,
+    pub topic: DojoTopic,
+    pub problem_count: usize,
+    pub sgf: &'static str,
+}
+
+/// Three centuries-old public-domain classical collections (~149 KB, 1,050 bare positions)
+/// paired at runtime with the built-in KataGo ROI dynamic refutation judge.
+pub const BUILTIN_CLASSIC_PACKS: &[BuiltinClassicPack] = &[
+    BuiltinClassicPack {
+        id: "xxqj",
+        title_zh: "《玄玄棋经》（347 题）",
+        short_name: "玄玄棋经",
+        subtitle_zh: "元代严德甫/晏天章 1347 · 公版经典",
+        rank_label: "1D+",
+        topic: DojoTopic::LifeDeath,
+        problem_count: 347,
+        sgf: include_str!("../../assets/dojo/xxqj.sgf"),
+    },
+    BuiltinClassicPack {
+        id: "gokyoshumyo",
+        title_zh: "《碁经众妙》（520 题）",
+        short_name: "碁经众妙",
+        subtitle_zh: "林元美 1812 · 公版死活大全",
+        rank_label: "3K+",
+        topic: DojoTopic::LifeDeath,
+        problem_count: 520,
+        sgf: include_str!("../../assets/dojo/gokyoshumyo.sgf"),
+    },
+    BuiltinClassicPack {
+        id: "hatsuyoron",
+        title_zh: "《围棋发阳论》（183 题）",
+        short_name: "发阳论",
+        subtitle_zh: "井上道节因硕 1713 · 公版高段名著",
+        rank_label: "5D+",
+        topic: DojoTopic::Tesuji,
+        problem_count: 183,
+        sgf: include_str!("../../assets/dojo/hatsuyoron.sgf"),
+    },
+];
 
 /// Topic classification in traditional Chinese Go terminology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DojoTopic {
+    Classroom,
     LifeDeath,
     Tesuji,
     Endgame,
@@ -25,6 +75,7 @@ pub enum DojoTopic {
 impl DojoTopic {
     pub fn label_zh(self) -> &'static str {
         match self {
+            DojoTopic::Classroom => "围棋教室",
             DojoTopic::LifeDeath => "死活题",
             DojoTopic::Tesuji => "手筋题",
             DojoTopic::Endgame => "官子题",
@@ -50,6 +101,9 @@ pub struct DojoProblem {
     pub solution_tree_sgf: String,
     pub source_note: String,
     pub source_game_gen: Option<u64>,
+    /// Optional short pedagogical explanation shown for Classroom lessons.
+    #[serde(default)]
+    pub lesson_brief: Option<String>,
     #[serde(default)]
     pub srs: SrsCard,
 }
@@ -153,6 +207,32 @@ impl DojoLibrary {
         Ok(count)
     }
 
+    /// Seed any missing extended CC0 Dojo problems without overwriting existing SRS progress.
+    pub fn ensure_extended_starters(&self) -> Result<usize, CoreError> {
+        let mut added = 0usize;
+        for prob in builtin_extended_dojo_problems() {
+            let path = self.problem_path(&prob.id)?;
+            if !path.exists() {
+                self.save(&prob)?;
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    /// Seed any missing CC0 Classroom lessons without overwriting existing SRS progress.
+    pub fn ensure_classroom_lessons(&self) -> Result<usize, CoreError> {
+        let mut added = 0usize;
+        for lesson in builtin_classroom_lessons() {
+            let path = self.problem_path(&lesson.id)?;
+            if !path.exists() {
+                self.save(&lesson)?;
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
     pub fn list(&self) -> Result<Vec<DojoProblem>, CoreError> {
         if !self.root.is_dir() {
             return Ok(Vec::new());
@@ -207,46 +287,304 @@ impl DojoLibrary {
             .collect())
     }
 
-    /// Import an external SGF problem file into the dojo library.
-    pub fn import_sgf_pack(&self, path: &Path, topic: DojoTopic) -> Result<DojoProblem, CoreError> {
+    /// Load one embedded public-domain classical collection offline (preserving existing SRS).
+    pub fn load_builtin_classic_pack(&self, pack_id: &str) -> Result<usize, CoreError> {
+        let pack = BUILTIN_CLASSIC_PACKS
+            .iter()
+            .find(|p| p.id == pack_id)
+            .ok_or_else(|| CoreError::Config(format!("unknown classic pack: {pack_id}")))?;
+        let imported = self.import_sgf_str_collection(
+            pack.sgf,
+            pack.id,
+            pack.short_name,
+            pack.topic,
+            pack.rank_label,
+            Some(pack.short_name),
+            true,
+        )?;
+        Ok(imported.len())
+    }
+
+    /// Import one or more problems from an SGF text string, supporting BOTH:
+    /// 1) chained top-level `(;...)(;...)` trees (zz/101weiqi packs), and
+    /// 2) single-root variation collections (`xxqj.sgf` / `gokyoshumyo.sgf` / `hatsuyoron.sgf`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_sgf_str_collection(
+        &self,
+        text: &str,
+        base_stem: &str,
+        source_label: &str,
+        topic: DojoTopic,
+        default_rank: &str,
+        title_prefix: Option<&str>,
+        skip_existing: bool,
+    ) -> Result<Vec<DojoProblem>, CoreError> {
+        const MAX_TREES: usize = 600;
+
+        let trees = crate::sgf::patch::split_root_trees(text);
+        if trees.is_empty() {
+            return Err(CoreError::SgfParse(format!(
+                "no SGF game tree found in {source_label}"
+            )));
+        }
+        let sanitized: String = base_stem
+            .trim_start_matches('.')
+            .replace("..", "_")
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ' ') || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .take(120)
+            .collect();
+        let safe_stem = if sanitized.is_empty() {
+            "imported".to_string()
+        } else {
+            Self::safe_problem_id(&sanitized).unwrap_or_else(|_| "imported".into())
+        };
+
+        // Format 2: single-root variation collection where root is empty and children carry placements.
+        if trees.len() == 1
+            && let Ok(root_tree) = crate::sgf::parse_sgf(trees[0])
+        {
+            let root = root_tree.node(root_tree.root);
+            let is_variation_collection = root.placements.is_empty()
+                && root.children.len() >= 2
+                && root.children.iter().all(|&cid| {
+                    let cn = root_tree.node(cid);
+                    cn.primary_move().is_none() && !cn.placements.is_empty()
+                });
+            if is_variation_collection {
+                let mut imported = Vec::new();
+                for (idx, &cid) in root.children.iter().take(MAX_TREES).enumerate() {
+                    let safe_id = Self::safe_problem_id(&format!("{safe_stem}-{:03}", idx + 1))?;
+                    if skip_existing && self.problem_path(&safe_id)?.exists() {
+                        continue;
+                    }
+                    let cnode = root_tree.node(cid);
+                    let first_player = match cnode.get_property("PL").map(|s| s.to_ascii_uppercase()) {
+                        Some(ref s) if s == "W" => Color::White,
+                        Some(ref s) if s == "B" => Color::Black,
+                        _ => root_tree.next_player(cid),
+                    };
+                    let raw_title = cnode
+                        .get_property("GN")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let first_line = cnode.note.lines().next().unwrap_or("").trim();
+                            (!first_line.is_empty()).then(|| first_line.chars().take(40).collect())
+                        })
+                        .unwrap_or_else(|| format!("#{}", idx + 1));
+                    let title = match title_prefix {
+                        Some(pfx) => format!("{pfx} · {raw_title}"),
+                        None => raw_title,
+                    };
+                    let sgf = synthesize_child_problem_sgf(&root_tree, cid, first_player);
+                    let problem = DojoProblem {
+                        id: safe_id,
+                        title,
+                        topic,
+                        rank_label: cnode
+                            .get_property("BR")
+                            .unwrap_or(default_rank)
+                            .to_string(),
+                        board_size: root_tree.board_size,
+                        first_player,
+                        komi: 0.0,
+                        roi: compute_stone_roi(&cnode.placements, root_tree.board_size),
+                        setup_stones: cnode.placements.clone(),
+                        solution_tree_sgf: sgf,
+                        source_note: source_label.to_string(),
+                        source_game_gen: None,
+                        lesson_brief: None,
+                        srs: SrsCard::default(),
+                    };
+                    self.save(&problem)?;
+                    imported.push(problem);
+                }
+                return Ok(imported);
+            }
+        }
+
+        // Format 1: single or chained top-level `(;...)(;...)` trees.
+        let multi = trees.len() > 1;
+        let mut imported = Vec::new();
+        for (idx, tree_sgf) in trees.into_iter().take(MAX_TREES).enumerate() {
+            let tree = crate::sgf::parse_sgf(tree_sgf)?;
+            let mut safe_id = if multi {
+                format!("{safe_stem}-{:03}", idx + 1)
+            } else {
+                safe_stem.clone()
+            };
+            if skip_existing && self.problem_path(&safe_id)?.exists() {
+                continue;
+            }
+            if !multi && !skip_existing {
+                let mut suffix = 2usize;
+                while self.problem_path(&safe_id)?.exists() {
+                    safe_id = format!("{safe_stem}-{suffix}");
+                    suffix += 1;
+                }
+            }
+            let safe_id = Self::safe_problem_id(&safe_id)?;
+            let root_node = tree.node(tree.root);
+            let title = root_node
+                .get_property("GN")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let first_line = root_node.note.lines().next().unwrap_or("").trim();
+                    (!first_line.is_empty()).then(|| first_line.chars().take(32).collect())
+                })
+                .unwrap_or_else(|| {
+                    if multi {
+                        format!("{safe_stem} #{}", idx + 1)
+                    } else {
+                        safe_id.clone()
+                    }
+                });
+            let problem = DojoProblem {
+                id: safe_id,
+                title,
+                topic,
+                rank_label: root_node
+                    .get_property("BR")
+                    .unwrap_or(default_rank)
+                    .to_string(),
+                board_size: tree.board_size,
+                first_player: tree.next_player(tree.root),
+                komi: tree.komi,
+                roi: compute_stone_roi(&root_node.placements, tree.board_size),
+                setup_stones: root_node.placements.clone(),
+                solution_tree_sgf: tree_sgf.to_string(),
+                source_note: source_label.to_string(),
+                source_game_gen: None,
+                lesson_brief: None,
+                srs: SrsCard::default(),
+            };
+            self.save(&problem)?;
+            imported.push(problem);
+        }
+        Ok(imported)
+    }
+
+    /// Import one or more problems from a single- or multi-tree SGF file.
+    pub fn import_sgf_collection(
+        &self,
+        path: &Path,
+        topic: DojoTopic,
+    ) -> Result<Vec<DojoProblem>, CoreError> {
         let (text, _) = crate::sgf::patch::read_sgf_with_encoding(path)?;
-        let tree = crate::sgf::parse_sgf(&text)?;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("imported")
-            .replace(['/', '\\', ' '], "_");
-        let safe_id = Self::safe_problem_id(&stem)?;
-        let root_node = tree.node(tree.root);
-        let title = root_node
-            .get_property("GN")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&safe_id)
-            .to_string();
-        let problem = DojoProblem {
-            id: safe_id,
-            title,
-            topic,
-            rank_label: root_node
-                .get_property("BR")
-                .unwrap_or("-")
-                .to_string(),
-            board_size: tree.board_size,
-            first_player: tree.next_player(tree.root),
-            komi: tree.komi,
-            roi: None,
-            setup_stones: root_node.placements.clone(),
-            solution_tree_sgf: text,
-            source_note: path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("import")
-                .to_string(),
-            source_game_gen: None,
-            srs: SrsCard::default(),
-        };
-        self.save(&problem)?;
-        Ok(problem)
+            .unwrap_or("imported");
+        let file_label = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("import.sgf");
+        self.import_sgf_str_collection(&text, stem, file_label, topic, "-", None, false)
+    }
+
+    /// Import an external SGF problem file into the dojo library (returning the first tree).
+    pub fn import_sgf_pack(&self, path: &Path, topic: DojoTopic) -> Result<DojoProblem, CoreError> {
+        let mut items = self.import_sgf_collection(path, topic)?;
+        items
+            .drain(..)
+            .next()
+            .ok_or_else(|| CoreError::SgfParse("empty SGF problem pack".into()))
+    }
+}
+
+fn compute_stone_roi(stones: &[Move], size: BoardSize) -> Option<(u8, u8, u8, u8)> {
+    let mut coords = stones.iter().filter_map(|m| m.coords);
+    let first = coords.next()?;
+    let (mut min_x, mut max_x) = (first.x, first.x);
+    let (mut min_y, mut max_y) = (first.y, first.y);
+    for c in coords {
+        min_x = min_x.min(c.x);
+        max_x = max_x.max(c.x);
+        min_y = min_y.min(c.y);
+        max_y = max_y.max(c.y);
+    }
+    Some((
+        min_x.saturating_sub(2),
+        (max_x + 2).min(size.x.saturating_sub(1)),
+        min_y.saturating_sub(2),
+        (max_y + 2).min(size.y.saturating_sub(1)),
+    ))
+}
+
+fn escape_sgf_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\\' || ch == ']' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn synthesize_child_problem_sgf(
+    tree: &crate::tree::GameTree,
+    root_cid: crate::tree::NodeId,
+    first_player: Color,
+) -> String {
+    let size = tree.board_size;
+    let sz_prop = if size.x == size.y {
+        format!("SZ[{}]", size.x)
+    } else {
+        format!("SZ[{}:{}]", size.x, size.y)
+    };
+    let pl_str = if first_player == Color::White { "W" } else { "B" };
+    let mut out = String::from("(;GM[1]FF[4]");
+    out.push_str(&sz_prop);
+    out.push_str("PL[");
+    out.push_str(pl_str);
+    out.push(']');
+    format_node_body(tree, root_cid, true, &mut out);
+    out.push(')');
+    out
+}
+
+fn format_node_body(
+    tree: &crate::tree::GameTree,
+    nid: crate::tree::NodeId,
+    is_synth_root: bool,
+    out: &mut String,
+) {
+    let node = tree.node(nid);
+    if !is_synth_root {
+        out.push(';');
+    }
+    for (k, vals) in &node.properties {
+        if is_synth_root && matches!(k.as_str(), "GM" | "FF" | "SZ" | "PL") {
+            continue;
+        }
+        if vals.is_empty() {
+            continue;
+        }
+        out.push_str(k);
+        for v in vals {
+            out.push('[');
+            out.push_str(&escape_sgf_text(v));
+            out.push(']');
+        }
+    }
+    if node.children.len() == 1 {
+        format_node_body(tree, node.children[0], false, out);
+    } else {
+        for &cid in &node.children {
+            out.push('(');
+            format_node_body(tree, cid, false, out);
+            out.push(')');
+        }
     }
 }

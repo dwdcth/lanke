@@ -1,13 +1,15 @@
 //! Tsumego/Tesuji/Endgame Dojo: problem library, SM-2 scheduler, and mistake extractor.
 
 pub mod builtin;
+pub mod curriculum;
 pub mod extract;
 pub mod problem;
 pub mod srs;
 
-pub use builtin::builtin_starter_problems;
+pub use builtin::{builtin_extended_dojo_problems, builtin_starter_problems};
+pub use curriculum::builtin_classroom_lessons;
 pub use extract::extract_mistake_problem;
-pub use problem::{DojoLibrary, DojoProblem, DojoTopic};
+pub use problem::{BUILTIN_CLASSIC_PACKS, BuiltinClassicPack, DojoLibrary, DojoProblem, DojoTopic};
 pub use srs::{ReviewRating, SrsCard};
 
 #[cfg(test)]
@@ -124,6 +126,121 @@ mod tests {
 
         lib.delete(&first.id).unwrap();
         assert_eq!(lib.list().unwrap().len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classroom_lessons_are_legal_seed_idempotently_and_preserve_srs() {
+        let dir = temp_dir("classroom");
+        let lib = DojoLibrary::new(dir.clone());
+        let lessons = builtin_classroom_lessons();
+        assert_eq!(lessons.len(), 16);
+        for lesson in &lessons {
+            let mut board = crate::board::BoardState::new(lesson.board_size);
+            for mv in &lesson.setup_stones {
+                board
+                    .play_move(*mv, &Ruleset::Chinese, true)
+                    .unwrap_or_else(|e| panic!("illegal setup in {}: {e}", lesson.id));
+            }
+            let tree = crate::sgf::parse_sgf(&lesson.solution_tree_sgf)
+                .unwrap_or_else(|e| panic!("invalid sgf in {}: {e}", lesson.id));
+            let correct_child = tree
+                .node(tree.root)
+                .children
+                .iter()
+                .find(|&&cid| tree.node(cid).note.contains("【正解】"))
+                .unwrap_or_else(|| panic!("missing 【正解】 in {}", lesson.id));
+            let mv = tree
+                .node(*correct_child)
+                .primary_move()
+                .expect("solution move");
+            board
+                .play_move(mv, &Ruleset::Chinese, true)
+                .unwrap_or_else(|e| panic!("illegal solution move in {}: {e}", lesson.id));
+            assert!(lesson.lesson_brief.as_deref().is_some_and(|s| !s.is_empty()));
+        }
+
+        assert_eq!(lib.ensure_classroom_lessons().unwrap(), 16);
+        assert_eq!(lib.ensure_classroom_lessons().unwrap(), 0);
+        let mut l1 = lib.load("lesson_01_capture").unwrap();
+        l1.srs.review(ReviewRating::Good, 5_000);
+        lib.save(&l1).unwrap();
+        assert_eq!(lib.ensure_classroom_lessons().unwrap(), 0);
+        assert_eq!(lib.load("lesson_01_capture").unwrap().srs.reps, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extended_dojo_problems_are_legal_and_seed_idempotently() {
+        let dir = temp_dir("extended_dojo");
+        let lib = DojoLibrary::new(dir.clone());
+        let ext = builtin_extended_dojo_problems();
+        assert_eq!(ext.len(), 18);
+        for prob in &ext {
+            let mut board = crate::board::BoardState::new(prob.board_size);
+            for mv in &prob.setup_stones {
+                board
+                    .play_move(*mv, &Ruleset::Chinese, true)
+                    .unwrap_or_else(|e| panic!("illegal setup in {}: {e}", prob.id));
+            }
+            let tree = crate::sgf::parse_sgf(&prob.solution_tree_sgf)
+                .unwrap_or_else(|e| panic!("invalid sgf in {}: {e}", prob.id));
+            let correct_child = tree
+                .node(tree.root)
+                .children
+                .iter()
+                .find(|&&cid| {
+                    let n = &tree.node(cid).note;
+                    n.contains("【正解】") || n.contains("【劫】")
+                })
+                .unwrap_or_else(|| panic!("missing 【正解】/【劫】 in {}", prob.id));
+            let mv = tree
+                .node(*correct_child)
+                .primary_move()
+                .expect("solution move");
+            board
+                .play_move(mv, &Ruleset::Chinese, true)
+                .unwrap_or_else(|e| panic!("illegal solution move in {}: {e}", prob.id));
+        }
+        assert_eq!(lib.ensure_extended_starters().unwrap(), 18);
+        assert_eq!(lib.ensure_extended_starters().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_classic_packs_load_all_1050_positions_with_roi() {
+        let dir = temp_dir("classic_packs");
+        let lib = DojoLibrary::new(dir.clone());
+        assert_eq!(lib.load_builtin_classic_pack("xxqj").unwrap(), 347);
+        assert_eq!(lib.load_builtin_classic_pack("xxqj").unwrap(), 0);
+        let sample = lib.load("xxqj-001").unwrap();
+        assert!(!sample.setup_stones.is_empty());
+        assert!(sample.roi.is_some());
+        assert!(sample.title.contains("玄玄棋经"));
+        assert_eq!(lib.load_builtin_classic_pack("gokyoshumyo").unwrap(), 520);
+        assert_eq!(lib.load_builtin_classic_pack("hatsuyoron").unwrap(), 183);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_sgf_collection_splits_multi_tree_pack() {
+        let dir = temp_dir("import_pack");
+        let sgf_path = dir.join("my_pack.sgf");
+        std::fs::write(
+            &sgf_path,
+            "(;GM[1]FF[4]SZ[9]GN[第一题]AB[ee];B[ed])(;GM[1]FF[4]SZ[9]GN[第二题]AB[dd];B[dc])(;GM[1]FF[4]SZ[9]C[第三题说明];B[cc])",
+        )
+        .unwrap();
+        let lib = DojoLibrary::new(dir.join("lib"));
+        let imported = lib
+            .import_sgf_collection(&sgf_path, DojoTopic::LifeDeath)
+            .unwrap();
+        assert_eq!(imported.len(), 3);
+        assert_eq!(imported[0].id, "my_pack-001");
+        assert_eq!(imported[0].title, "第一题");
+        assert_eq!(imported[1].title, "第二题");
+        assert_eq!(imported[2].title, "第三题说明");
+        assert_eq!(lib.list().unwrap().len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

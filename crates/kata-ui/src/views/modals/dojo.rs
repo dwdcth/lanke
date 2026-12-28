@@ -15,6 +15,10 @@ use crate::i18n::tr_ui;
 
 use super::DLG_DOJO;
 
+/// Unconditionally polled file-dialog keys for Dojo SGF import and library folder picker.
+pub const FD_DOJO_IMPORT: &str = "dojo-import";
+pub const FD_DOJO_DIR: &str = "dojo-dir";
+
 #[derive(Debug, Clone, Default)]
 pub struct DojoDraft {
     pub topic_filter: usize,
@@ -31,8 +35,21 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
-                    // Toolbar: topic filter, due badge, extract mistake, refresh.
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    // Toolbar: badges + import / folder / board mode / extract / refresh (flows cleanly at 760px).
+                    let lesson_total = ctrl
+                        .dojo
+                        .problems
+                        .iter()
+                        .filter(|p| p.topic == DojoTopic::Classroom)
+                        .count();
+                    let lesson_done = ctrl
+                        .dojo
+                        .problems
+                        .iter()
+                        .filter(|p| p.topic == DojoTopic::Classroom && p.srs.reps > 0)
+                        .count();
+                    let dir_tip = ctrl.dojo_library().root.display().to_string();
+                    ui.flow().w_fill().gap(6).items_center().children(|ui| {
                         let due_text = tr_ui(lang, "dojo:due_badge")
                             .replace("{n}", &ctrl.dojo.due_count.to_string());
                         badge_pill(
@@ -45,7 +62,38 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             },
                             t.foreground,
                         );
-                        ui.spacer();
+                        if lesson_total > 0 {
+                            let prog = tr_ui(lang, "dojo:classroom_progress")
+                                .replace("{done}", &lesson_done.to_string())
+                                .replace("{total}", &lesson_total.to_string());
+                            badge_pill(
+                                ui,
+                                &prog,
+                                if lesson_done == lesson_total {
+                                    t.success
+                                } else {
+                                    t.accent
+                                },
+                                t.foreground,
+                            );
+                        }
+                        if ui
+                            .button(tr_ui(lang, "dojo:import_pack"))
+                            .icon(IconName::FolderOpen)
+                            .small()
+                            .clicked()
+                        {
+                            state.file.dojo_import_request = true;
+                        }
+                        if ui
+                            .button(tr_ui(lang, "dojo:change_dir"))
+                            .icon(IconName::ArrowLeftRight)
+                            .small()
+                            .tooltip(&dir_tip)
+                            .clicked()
+                        {
+                            state.file.dojo_dir_request = true;
+                        }
                         if ui
                             .button(tr_ui(
                                 lang,
@@ -75,6 +123,37 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             ctrl.dispatch(UserAction::ExtractCurrentMistakeToDojo);
                         }
                         if ui
+                            .button(tr_ui(lang, "dojo:review_today"))
+                            .icon(IconName::Play)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::StartDueDojoReview);
+                            if ctrl.dojo.board_mode {
+                                ui.close_dialog(DLG_DOJO);
+                            }
+                        }
+                        if ui
+                            .button(tr_ui(lang, "dojo:extract_all"))
+                            .icon(IconName::Download)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::ExtractAllMistakesToDojo);
+                        }
+                        if ui
+                            .button(tr_ui(lang, "dojo:guided_9x9"))
+                            .icon(IconName::Sparkle)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::StartGuidedTeachingGame {
+                                board_size: 9,
+                                kyu_rank: 15.0,
+                            });
+                            ui.close_dialog(DLG_DOJO);
+                        }
+                        if ui
                             .button(tr_ui(lang, "records:refresh"))
                             .icon(IconName::Refresh)
                             .small()
@@ -84,14 +163,56 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         }
                     });
 
+                    // One-click offline loaders for embedded public-domain classical packs (1,050 positions).
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .p(8)
+                            .gap(4)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(tr_ui(lang, "dojo:classic_packs_title"))
+                            .text_size(11.0)
+                            .font_semibold()
+                            .muted();
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            for pack in kata_core::BUILTIN_CLASSIC_PACKS {
+                                let loaded = ctrl
+                                    .dojo
+                                    .problems
+                                    .iter()
+                                    .any(|p| p.id == format!("{}-001", pack.id));
+                                ui.key(format!("dojo-pack-{}", pack.id), |ui| {
+                                    let btn = ui
+                                        .button(if loaded {
+                                            format!("✓ {}", pack.title_zh)
+                                        } else {
+                                            pack.title_zh.to_string()
+                                        })
+                                        .small()
+                                        .tooltip(pack.subtitle_zh);
+                                    if btn.clicked() {
+                                        ctrl.dispatch(UserAction::LoadBuiltinClassicPack(
+                                            pack.id.to_string(),
+                                        ));
+                                    }
+                                });
+                            }
+                        });
+                    });
+
                     let mut filter = state.modals.dojo.topic_filter;
                     let changed = ui.segmented(&mut filter).small().w_fill().children(|g| {
                         g.item(0, tr_ui(lang, "dojo:filter_all"));
-                        g.item(1, DojoTopic::LifeDeath.label_zh());
-                        g.item(2, DojoTopic::Tesuji.label_zh());
-                        g.item(3, DojoTopic::Endgame.label_zh());
-                        g.item(4, DojoTopic::Ko.label_zh());
-                        g.item(5, DojoTopic::FromMistake.label_zh());
+                        g.item(1, DojoTopic::Classroom.label_zh());
+                        g.item(2, DojoTopic::LifeDeath.label_zh());
+                        g.item(3, DojoTopic::Tesuji.label_zh());
+                        g.item(4, DojoTopic::Endgame.label_zh());
+                        g.item(5, DojoTopic::Ko.label_zh());
+                        g.item(6, DojoTopic::FromMistake.label_zh());
                     });
                     if changed {
                         state.modals.dojo.topic_filter = filter;
@@ -117,31 +238,39 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         ui.text(err).text_sm().text_color(t.danger);
                     }
 
-                    let filtered: Vec<kata_core::DojoProblem> = ctrl
+                    let mut filtered: Vec<kata_core::DojoProblem> = ctrl
                         .dojo
                         .problems
                         .iter()
                         .filter(|p| match state.modals.dojo.topic_filter {
-                            1 => p.topic == DojoTopic::LifeDeath,
-                            2 => p.topic == DojoTopic::Tesuji,
-                            3 => p.topic == DojoTopic::Endgame,
-                            4 => p.topic == DojoTopic::Ko,
-                            5 => p.topic == DojoTopic::FromMistake,
+                            1 => p.topic == DojoTopic::Classroom,
+                            2 => p.topic == DojoTopic::LifeDeath,
+                            3 => p.topic == DojoTopic::Tesuji,
+                            4 => p.topic == DojoTopic::Endgame,
+                            5 => p.topic == DojoTopic::Ko,
+                            6 => p.topic == DojoTopic::FromMistake,
                             _ => true,
                         })
                         .cloned()
                         .collect();
+                    if state.modals.dojo.topic_filter == 1 {
+                        filtered.sort_by(|a, b| a.id.cmp(&b.id));
+                    }
 
                     let mut pending_open: Option<String> = None;
                     let col_title = tr_ui(lang, "dojo:col_title");
                     let col_topic = tr_ui(lang, "dojo:col_topic");
                     let col_rank = tr_ui(lang, "dojo:col_rank");
+                    let col_status = tr_ui(lang, "dojo:col_status");
                     let col_ops = tr_ui(lang, "records:col_ops");
+                    let mastered_label = tr_ui(lang, "dojo:status_mastered");
+                    let pending_label = tr_ui(lang, "dojo:status_due");
                     let columns = [
                         TableColumn::new(&col_title),
-                        TableColumn::new(&col_topic).w(108.0),
-                        TableColumn::new(&col_rank).w(68.0),
-                        TableColumn::new(&col_ops).w(80.0),
+                        TableColumn::new(&col_topic).w(96.0),
+                        TableColumn::new(&col_rank).w(58.0),
+                        TableColumn::new(&col_status).w(76.0),
+                        TableColumn::new(&col_ops).w(72.0),
                     ];
                     let row_h = 34.0;
                     let table_h = ((filtered.len() as f32) * row_h + 36.0).clamp(150.0, 320.0);
@@ -166,6 +295,13 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
                             });
                             row.text(p.rank_label.clone()).text_sm().mono();
+                            row.cell(|ui| {
+                                if p.srs.reps > 0 {
+                                    badge_pill(ui, &mastered_label, t.success, t.foreground);
+                                } else {
+                                    badge_pill(ui, &pending_label, t.warning, t.foreground);
+                                }
+                            });
                             row.cell(|ui| {
                                 ui.key(format!("dojo-o-{}", p.id), |ui| {
                                     if ui.button(&open_label).small().clicked() {
@@ -216,6 +352,24 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 
                             if !prob.source_note.is_empty() {
                                 ui.text(prob.source_note.clone()).text_size(11.0).muted();
+                            }
+                            if let Some(brief) = prob.lesson_brief.clone() {
+                                ui.container(
+                                    Style::column()
+                                        .w_fill()
+                                        .p(8)
+                                        .gap(2)
+                                        .bg(t.accent.alpha(0.10))
+                                        .border(1, t.accent.alpha(0.45))
+                                        .rounded(t.radius_sm),
+                                )
+                                .children(|ui| {
+                                    ui.text(tr_ui(lang, "dojo:lesson_brief_title"))
+                                        .text_size(11.0)
+                                        .font_semibold()
+                                        .text_color(t.accent);
+                                    ui.text(brief).text_sm();
+                                });
                             }
 
                             // Candidate move buttons from the solution tree root/current node.

@@ -4,7 +4,7 @@
 //! `.show(...)` closure and stable `ui.key(...)` wrapping per row. Allows
 //! clearing note fields (no `!draft.is_empty()` guard).
 
-use cpui::{IconName, Style, TableColumn, Ui};
+use cpui::{ButtonVariant, IconName, Style, TableColumn, Ui};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -29,6 +29,7 @@ pub struct RecordsDraft {
     pub note_draft: String,
     pub black_draft: String,
     pub white_draft: String,
+    pub show_trash: bool,
 }
 
 impl RecordsDraft {
@@ -38,6 +39,17 @@ impl RecordsDraft {
         self.note_draft.clear();
         self.black_draft.clear();
         self.white_draft.clear();
+        self.show_trash = false;
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -82,6 +94,164 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 });
 
+                // Segmented view switch: Library vs Trash.
+                let mut tab = usize::from(state.modals.records.show_trash);
+                let lib_label = format!(
+                    "{} ({})",
+                    tr_ui(lang, "records:tab_library"),
+                    ctrl.records.entries.len()
+                );
+                let trash_label = format!(
+                    "{} ({})",
+                    tr_ui(lang, "records:tab_trash"),
+                    ctrl.records.trash_entries.len()
+                );
+                let switched = ui.segmented(&mut tab).small().w_fill().children(|g| {
+                    g.item(0, lib_label);
+                    g.item(1, trash_label);
+                });
+                if switched {
+                    state.modals.records.show_trash = tab == 1;
+                }
+
+                if state.modals.records.show_trash {
+                    if let Some(err) = ctrl.records.last_error.clone() {
+                        ui.container(
+                            Style::row()
+                                .w_fill()
+                                .px(8)
+                                .py(6)
+                                .bg(t.danger.alpha(0.12))
+                                .border(1, t.danger.alpha(0.4))
+                                .rounded(t.radius_sm),
+                        )
+                        .children(|ui| {
+                            ui.text(err).text_sm().text_color(t.danger).truncate();
+                        });
+                    }
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        ui.text(format!(
+                            "{} ({})",
+                            tr_ui(lang, "records:tab_trash"),
+                            ctrl.records.trash_entries.len()
+                        ))
+                        .text_sm()
+                        .muted();
+                        ui.spacer();
+                        if ui
+                            .button(tr_ui(lang, "records:refresh"))
+                            .icon(IconName::Refresh)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::RefreshRecords);
+                        }
+                        if ui
+                            .button(tr_ui(lang, "records:trash_empty_all"))
+                            .icon(IconName::Trash)
+                            .small()
+                            .variant(ButtonVariant::Danger)
+                            .disabled(ctrl.records.trash_entries.is_empty())
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::EmptyRecordsTrash);
+                        }
+                    });
+                    let trash = ctrl.records.trash_entries.clone();
+                    let mut pending_restore: Option<String> = None;
+                    let mut pending_purge: Option<String> = None;
+                    if trash.is_empty() {
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .h(180)
+                                .items_center()
+                                .justify_center()
+                                .gap(6)
+                                .bg(t.muted)
+                                .border(1, t.border)
+                                .rounded(t.radius),
+                        )
+                        .children(|ui| {
+                            ui.icon(IconName::Trash)
+                                .size(28)
+                                .text_color(t.muted_foreground);
+                            ui.text(tr_ui(lang, "records:trash_empty"))
+                                .text_sm()
+                                .muted();
+                        });
+                    } else {
+                        let col_name = tr_ui(lang, "records:col_name");
+                        let col_size = tr_ui(lang, "records:col_size");
+                        let col_tags = tr_ui(lang, "records:col_tags");
+                        let col_ops = tr_ui(lang, "records:col_ops");
+                        let restore_label = tr_ui(lang, "records:trash_restore");
+                        let purge_label = tr_ui(lang, "records:trash_purge");
+                        let badge_review = tr_ui(lang, "records:badge_review");
+                        let badge_coach = tr_ui(lang, "records:badge_coach");
+                        let columns = [
+                            TableColumn::new(&col_name),
+                            TableColumn::new(&col_size).w(88.0),
+                            TableColumn::new(&col_tags).w(128.0),
+                            TableColumn::new(&col_ops).w(160.0),
+                        ];
+                        let row_h = 34.0;
+                        let table_h = ((trash.len() as f32) * row_h + 36.0).clamp(160.0, 420.0);
+                        ui.table(&columns, trash.len())
+                            .h(table_h)
+                            .row_height(row_h)
+                            .show(|row, idx| {
+                                let item = &trash[idx];
+                                row.cell(|ui| {
+                                    ui.key(format!("tr-name-{}", item.name), |ui| {
+                                        ui.text(item.name.clone()).text_sm().mono().truncate();
+                                    });
+                                });
+                                row.text(format_file_size(item.size_bytes))
+                                    .text_sm()
+                                    .mono()
+                                    .muted();
+                                row.cell(|ui| {
+                                    ui.row().gap(4).items_center().children(|ui| {
+                                        if item.has_review {
+                                            badge_pill(ui, &badge_review, t.success, t.foreground);
+                                        }
+                                        if item.has_coach {
+                                            badge_pill(ui, &badge_coach, t.accent, t.foreground);
+                                        }
+                                    });
+                                });
+                                row.cell(|ui| {
+                                    ui.key(format!("tr-ops-{}", item.name), |ui| {
+                                        ui.row().gap(4).items_center().children(|ui| {
+                                            if ui
+                                                .button(&restore_label)
+                                                .small()
+                                                .primary()
+                                                .clicked()
+                                            {
+                                                pending_restore = Some(item.name.clone());
+                                            }
+                                            if ui
+                                                .button(&purge_label)
+                                                .small()
+                                                .variant(ButtonVariant::Danger)
+                                                .clicked()
+                                            {
+                                                pending_purge = Some(item.name.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                            });
+                    }
+                    if let Some(name) = pending_restore {
+                        ctrl.dispatch(UserAction::RestoreTrashedRecord(name));
+                    }
+                    if let Some(name) = pending_purge {
+                        ctrl.dispatch(UserAction::PurgeTrashedRecord(name));
+                    }
+                } else {
                 // Save current game into the local library.
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     ui.text_input(&mut state.modals.records.save_name)
@@ -344,6 +514,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             }
                         });
                     });
+                }
                 }
                 });
 

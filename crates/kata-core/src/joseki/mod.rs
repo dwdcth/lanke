@@ -145,13 +145,17 @@ mod tests {
         let idx = JosekiIndex::with_builtin_starter();
         let size = BoardSize::square(19);
         let catalog = idx.opening_catalog(size);
-        assert_eq!(
-            catalog.len(),
-            8,
-            "expected all 8 built-in starter patterns, got {catalog:?}"
+        assert!(
+            catalog.len() >= 14,
+            "expected >= 14 built-in starter patterns, got {}: {catalog:?}",
+            catalog.len()
         );
         for entry in &catalog {
             assert!(!entry.family.is_empty());
+            assert_ne!(
+                entry.family, "CC0 原创基础定式起步树",
+                "root pack comment must not override opening family: {entry:?}"
+            );
             assert!(!entry.setup_moves.is_empty());
             assert!(entry.continuation_count >= 1, "entry={entry:?}");
             for &(c, _) in &entry.setup_moves {

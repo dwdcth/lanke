@@ -282,6 +282,54 @@ pub fn count_root_trees(text: &str) -> usize {
     count
 }
 
+/// 将包含一个或多个顶层 `(;...)` 博弈树的 SGF 文本拆分为切片列表。
+/// 跳过 `[...]` 属性值内的括号与转义符，保证 `C[(note)]` 不误切树。
+pub fn split_root_trees(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    let mut in_value = false;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_value {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b']' {
+                in_value = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'[' => in_value = true,
+            b'(' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(s) = start.take()
+                {
+                    let slice = text[s..=i].trim();
+                    if !slice.is_empty() {
+                        out.push(slice);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 /// 读取棋谱文件并按以下优先级选定编码：`CA[...]` 声明（仅当无错解码时
 /// 采用）> BOM > 合法 UTF-8 > chardetng 检测。返回解码文本与所用编码。
 pub fn read_sgf_with_encoding(
@@ -647,5 +695,20 @@ mod tests {
         assert!(backup_record_once(&dir.join("missing.sgf")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_root_trees_handles_single_multi_and_bracket_comments() {
+        let single = "(;GM[1]SZ[9]C[note (keep)];B[ee])";
+        assert_eq!(split_root_trees(single), vec![single]);
+        assert_eq!(count_root_trees(single), 1);
+
+        let multi = "  (;GM[1]GN[1];B[aa])\n(;GM[1]GN[2]C[a)b(c\\])];W[bb])  (;GM[1]GN[3])";
+        let parts = split_root_trees(multi);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], "(;GM[1]GN[1];B[aa])");
+        assert_eq!(parts[1], "(;GM[1]GN[2]C[a)b(c\\])];W[bb])");
+        assert_eq!(parts[2], "(;GM[1]GN[3])");
+        assert_eq!(count_root_trees(multi), 3);
     }
 }

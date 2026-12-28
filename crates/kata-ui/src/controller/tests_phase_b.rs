@@ -263,7 +263,7 @@ fn dojo_extract_solve_and_sm2_rating_persist_in_temp_dir() {
     ctrl.dojo.dir_override = Some(dir.clone());
 
     ctrl.dispatch(UserAction::RefreshDojo);
-    assert_eq!(ctrl.dojo.problems.len(), 6);
+    assert_eq!(ctrl.dojo.problems.len(), 40);
 
     // Solve builtin_ld_01_eye_point: answer is bi = (1, 0) on 9x9.
     ctrl.dispatch(UserAction::OpenDojoProblem("builtin_ld_01_eye_point".into()));
@@ -304,7 +304,7 @@ fn dojo_extract_solve_and_sm2_rating_persist_in_temp_dir() {
         .play(Move::play(Color::White, 1, 1), true)
         .expect("m2");
     ctrl.dispatch(UserAction::ExtractCurrentMistakeToDojo);
-    assert_eq!(ctrl.dojo.problems.len(), 7);
+    assert_eq!(ctrl.dojo.problems.len(), 41);
     assert!(ctrl.dojo.active_problem.is_some());
 
     let _ = std::fs::remove_dir_all(&dir);

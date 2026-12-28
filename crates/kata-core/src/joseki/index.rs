@@ -217,7 +217,10 @@ impl JosekiIndex {
         while let Some((nid, cur_quad, stones, inherited_family)) = stack.pop() {
             let node = tree.node(nid);
             let comment = node.note.trim().to_string();
-            let family = if inherited_family.is_empty() && !comment.is_empty() && node.depth <= 2 {
+            let family = if inherited_family.is_empty()
+                && !comment.is_empty()
+                && (1..=2).contains(&node.depth)
+            {
                 comment_headline(&comment)
             } else {
                 inherited_family

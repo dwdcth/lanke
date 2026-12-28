@@ -558,6 +558,19 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::SetDojoBoardMode(enabled) => self.set_dojo_board_mode(enabled),
+            UserAction::ImportDojoSgf { paths, topic } => self.import_dojo_sgf(&paths, topic),
+            UserAction::SetDojoDir(dir) => self.set_dojo_dir(dir),
+            UserAction::LoadBuiltinClassicPack(pack_id) => self.load_builtin_classic_pack(&pack_id),
+            UserAction::StartDueDojoReview => self.start_due_dojo_review(),
+            UserAction::MasterAndNextDojoProblem => self.master_and_next_dojo_problem(),
+            UserAction::ExtractAllMistakesToDojo => self.extract_all_mistakes_to_dojo(),
+            UserAction::StartGuidedTeachingGame {
+                board_size,
+                kyu_rank,
+            } => self.start_guided_teaching_game(board_size, kyu_rank),
+            UserAction::RestoreTrashedRecord(name) => self.restore_trashed_record(&name),
+            UserAction::PurgeTrashedRecord(name) => self.purge_trashed_record(&name),
+            UserAction::EmptyRecordsTrash => self.empty_records_trash(),
             UserAction::AnalyzeJosekiBranches => self.analyze_joseki_branches(),
             UserAction::DownloadJosekiPack(pack_id) => self.request_joseki_pack_download(pack_id),
             UserAction::StartOgsOAuthLogin => self.start_ogs_oauth_login(),
@@ -874,6 +887,29 @@ impl AppController {
             engine.on_new_game();
         }
         self.bump_board();
+    }
+
+    pub(crate) fn start_guided_teaching_game(&mut self, board_size: u8, kyu_rank: f64) {
+        let size = kata_core::BoardSize::square(board_size.clamp(9, 19));
+        let mut game = Game::new(size, 7.5, Ruleset::Chinese, 0);
+        {
+            let black = game.player_info_mut(kata_core::Color::Black);
+            black.player_type = kata_core::PlayerType::Human;
+            black.subtype = "game:teach".to_string();
+        }
+        {
+            let white = game.player_info_mut(kata_core::Color::White);
+            white.player_type = kata_core::PlayerType::Ai;
+            white.subtype = "ai:rank".to_string();
+        }
+        self.config.ui_state.play_overlays.eval = true;
+        self.config.ui_state.play_overlays.hints = true;
+        self.start_game(game, None, AppMode::Play);
+        // Set after `start_game` (which clears campaign overrides) so persisted `config.ai` stays untouched.
+        self.rating.campaign_ai_kyu_override = Some(kyu_rank);
+        self.set_status(format!(
+            "已开启 {board_size} 路教学指导棋（恶手自动撤回，按 H 获取三阶提示）"
+        ));
     }
 
     pub fn load_sgf_file(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {

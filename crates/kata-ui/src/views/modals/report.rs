@@ -160,6 +160,16 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui
+                        .button(tr_ui(lang, "report:collect_mistakes"))
+                        .icon(cpui::IconName::PlusCircle)
+                        .clicked()
+                    {
+                        ctrl.dispatch(crate::actions::UserAction::ExtractAllMistakesToDojo);
+                        ui.close_dialog(DLG_REPORT);
+                        state.modals.dojo.topic_filter = 6;
+                        state.modals.request(super::ModalId::Dojo);
+                    }
+                    if ui
                         .button(tr_ui(lang, "battle_card:open"))
                         .icon(cpui::IconName::FileText)
                         .clicked()

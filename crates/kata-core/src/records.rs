@@ -76,6 +76,16 @@ pub struct RecordEntry {
     pub white: String,
 }
 
+/// 回收站（`root/.trash/`）内的一条棋谱记录。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrashedRecordEntry {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub has_review: bool,
+    pub has_coach: bool,
+}
+
 /// 读回的棋谱文本与它所用的编码（保存时按原编码写回）。
 #[derive(Debug, Clone)]
 pub struct RecordText {
@@ -372,6 +382,129 @@ impl RecordLibrary {
             move_into_trash(&bak, &trash_dir, bak_name)?;
         }
         Ok(trashed)
+    }
+
+    fn trash_path(&self, name: &str) -> Result<PathBuf, CoreError> {
+        let safe = self.safe_record_name(name)?;
+        let trash_dir = self.root.join(".trash");
+        let canon_trash = trash_dir.canonicalize()?;
+        let candidate = trash_dir.join(&safe);
+        let canon = candidate.canonicalize()?;
+        if !canon.starts_with(&canon_trash) {
+            return Err(CoreError::Config(format!(
+                "trash path escapes .trash: {name}"
+            )));
+        }
+        Ok(canon)
+    }
+
+    /// 列出 `.trash/` 中的棋谱（按修改时间倒序）。
+    pub fn list_trash(&self) -> Result<Vec<TrashedRecordEntry>, CoreError> {
+        let trash_dir = self.root.join(".trash");
+        if !trash_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&trash_dir)? {
+            let entry = entry?;
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !is_game_extension(&name) {
+                continue;
+            }
+            if self.safe_record_name(&name).is_err() {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let stem = file_stem_of(&name);
+            out.push(TrashedRecordEntry {
+                name,
+                size_bytes: meta.len(),
+                modified_ms,
+                has_review: trash_dir.join(format!("{stem}.review.json")).is_file(),
+                has_coach: trash_dir.join(format!("{stem}.coach.json")).is_file(),
+            });
+        }
+        out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.cmp(&b.name)));
+        Ok(out)
+    }
+
+    /// 将回收站中的棋谱（及存在的伴随 sidecar / `.bak`）恢复至根目录。
+    /// 若根目录已有同名文件，则在扩展名前附加 `-restored-<unix毫秒>`，绝不覆盖现有棋谱。
+    pub fn restore_from_trash(&self, name: &str) -> Result<String, CoreError> {
+        let src = self.trash_path(name)?;
+        if !src.is_file() {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("trashed record not found: {name}"),
+            )));
+        }
+        std::fs::create_dir_all(&self.root)?;
+        let safe = self.safe_record_name(name)?;
+        let mut target_name = safe.clone();
+        let mut dst = self.game_path(&target_name)?;
+        if dst.exists() {
+            target_name = insert_before_extension(&safe, &format!("-restored-{}", now_unix_ms()));
+            dst = self.game_path(&target_name)?;
+        }
+        std::fs::rename(&src, &dst)?;
+        let trash_dir = self.root.join(".trash");
+        let old_stem = file_stem_of(&safe);
+        let new_stem = file_stem_of(&target_name);
+        for suffix in [".review.json", ".coach.json"] {
+            let csrc = trash_dir.join(format!("{old_stem}{suffix}"));
+            let cdst = self.root.join(format!("{new_stem}{suffix}"));
+            if csrc.is_file() && !cdst.exists() {
+                let _ = std::fs::rename(&csrc, &cdst);
+            }
+        }
+        let bak_src = trash_dir.join(format!("{safe}.bak"));
+        let bak_dst = sibling_bak(&dst);
+        if bak_src.is_file() && !bak_dst.exists() {
+            let _ = std::fs::rename(&bak_src, &bak_dst);
+        }
+        Ok(target_name)
+    }
+
+    /// 彻底删除回收站内的单条棋谱（仅限 `.trash/` 目录内，同步删除伴随 sidecar / `.bak`）。
+    pub fn purge_trash_item(&self, name: &str) -> Result<(), CoreError> {
+        let src = self.trash_path(name)?;
+        let safe = self.safe_record_name(name)?;
+        if src.is_file() {
+            std::fs::remove_file(&src)?;
+        }
+        let trash_dir = self.root.join(".trash");
+        let stem = file_stem_of(&safe);
+        for companion in [
+            format!("{stem}.review.json"),
+            format!("{stem}.coach.json"),
+            format!("{safe}.bak"),
+        ] {
+            let p = trash_dir.join(&companion);
+            if p.is_file() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        Ok(())
+    }
+
+    /// 清空 `.trash/` 内全部棋谱记录，返回已彻底删除的条数。
+    pub fn empty_trash(&self) -> Result<usize, CoreError> {
+        let items = self.list_trash()?;
+        let mut removed = 0usize;
+        for item in items {
+            self.purge_trash_item(&item.name)?;
+            removed += 1;
+        }
+        Ok(removed)
     }
 
     /// 原位改根节点 `GN`（其余字节不动），按原编码写回。
@@ -880,6 +1013,51 @@ mod tests {
         std::fs::write(root.join("visible.sgf"), SAMPLE).unwrap();
         let names: Vec<String> = lib.list().unwrap().into_iter().map(|e| e.name).collect();
         assert_eq!(names, vec!["visible.sgf".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_list_restore_collision_purge_and_empty() {
+        let (lib, root) = temp_library("trash_ops");
+        lib.save("a.sgf", SAMPLE, encoding_rs::UTF_8).unwrap();
+        lib.save_review("a.sgf", &serde_json::json!({"ok": true}))
+            .unwrap();
+        lib.save("b.sgf", SAMPLE, encoding_rs::UTF_8).unwrap();
+        lib.save("c.sgf", SAMPLE, encoding_rs::UTF_8).unwrap();
+
+        lib.trash_delete("a.sgf").unwrap();
+        lib.trash_delete("b.sgf").unwrap();
+        lib.trash_delete("c.sgf").unwrap();
+        assert!(lib.list().unwrap().is_empty());
+
+        let trashed = lib.list_trash().unwrap();
+        assert_eq!(trashed.len(), 3);
+        let a_entry = trashed.iter().find(|e| e.name == "a.sgf").unwrap();
+        assert!(a_entry.has_review);
+        assert!(!a_entry.has_coach);
+
+        // Path traversal rejected.
+        assert!(lib.restore_from_trash("../a.sgf").is_err());
+        assert!(lib.purge_trash_item("../a.sgf").is_err());
+
+        // Restore with collision does NOT overwrite existing file.
+        lib.save("a.sgf", "(;GM[1]GN[active])", encoding_rs::UTF_8)
+            .unwrap();
+        let restored_name = lib.restore_from_trash("a.sgf").unwrap();
+        assert!(restored_name.starts_with("a-restored-"));
+        assert!(root.join(&restored_name).is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.sgf")).unwrap(),
+            "(;GM[1]GN[active])"
+        );
+
+        // Purge single item.
+        lib.purge_trash_item("b.sgf").unwrap();
+        assert_eq!(lib.list_trash().unwrap().len(), 1);
+
+        // Empty remaining trash.
+        assert_eq!(lib.empty_trash().unwrap(), 1);
+        assert!(lib.list_trash().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

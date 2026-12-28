@@ -62,6 +62,9 @@ pub struct FileUiState {
     pub joseki_import_request: bool,
     /// Phase C: one-shot trigger for battle card PNG export.
     pub export_battle_card_request: bool,
+    /// P1-1: one-shot triggers for dojo SGF collection import & directory selection.
+    pub dojo_import_request: bool,
+    pub dojo_dir_request: bool,
 }
 
 impl Default for AppUiState {
@@ -427,6 +430,29 @@ impl KataApp {
             self.controller
                 .dispatch(crate::actions::UserAction::LoadJosekiSgf(p.clone()));
         }
+        // P1-1: unconditional polling for dojo SGF pack import & directory picker.
+        if let Some(paths) = ui.file_dialog_result(modals::dojo::FD_DOJO_IMPORT)
+            && !paths.is_empty()
+        {
+            let topic = match self.ui.modals.dojo.topic_filter {
+                1 => kata_core::DojoTopic::Classroom,
+                3 => kata_core::DojoTopic::Tesuji,
+                4 => kata_core::DojoTopic::Endgame,
+                5 => kata_core::DojoTopic::Ko,
+                6 => kata_core::DojoTopic::FromMistake,
+                _ => kata_core::DojoTopic::LifeDeath,
+            };
+            self.controller.dispatch(crate::actions::UserAction::ImportDojoSgf {
+                paths: paths.to_vec(),
+                topic,
+            });
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::dojo::FD_DOJO_DIR)
+            && let Some(dir) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::SetDojoDir(dir.clone()));
+        }
         // Phase C: unconditional polling for battle card PNG export.
         if let Some(paths) = ui.file_dialog_result(modals::battle_card::FD_EXPORT_BATTLE_CARD)
             && let Some(p) = paths.first()
@@ -495,6 +521,21 @@ impl KataApp {
                 cpui::FileDialog::open_file()
                     .title(crate::i18n::tr_ui(lang, "joseki:import_title"))
                     .filter("SGF", &["sgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.dojo_import_request) {
+            ui.show_file_dialog(
+                modals::dojo::FD_DOJO_IMPORT,
+                cpui::FileDialog::open_files()
+                    .title(crate::i18n::tr_ui(lang, "dojo:import_title"))
+                    .filter("SGF", &["sgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.dojo_dir_request) {
+            ui.show_file_dialog(
+                modals::dojo::FD_DOJO_DIR,
+                cpui::FileDialog::open_folder()
+                    .title(crate::i18n::tr_ui(lang, "dojo:dir_title")),
             );
         }
         if std::mem::take(&mut self.ui.file.export_battle_card_request) {

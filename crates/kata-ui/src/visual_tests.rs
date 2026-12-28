@@ -1047,3 +1047,95 @@ fn visual_28_joseki_explore_board() {
     let mut app = studio_app(ctrl, true);
     snapshot_scene("28_joseki_explore_board.png", &mut app, true, 8.0, 500);
 }
+
+/// P1-2: Records sheet Trash tab showing Restore / Delete / Empty Trash buttons.
+#[test]
+fn visual_29_records_trash() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("kata_rs_vis_trash_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp records dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let lib = ctrl.records_library();
+    let sample = "(;GM[1]FF[4]SZ[19]PB[黑方]PW[白方]GN[复盘对局];B[pd];W[dp])";
+    lib.save("alpha_game.sgf", sample, encoding_rs::UTF_8)
+        .unwrap();
+    lib.save_review("alpha_game.sgf", &serde_json::json!({"ok": true}))
+        .unwrap();
+    lib.save("beta_game.sgf", sample, encoding_rs::UTF_8)
+        .unwrap();
+    lib.save_coach("beta_game.sgf", &serde_json::json!({"cv": 10}))
+        .unwrap();
+    lib.trash_delete("alpha_game.sgf").unwrap();
+    lib.trash_delete("beta_game.sgf").unwrap();
+    ctrl.dispatch(crate::actions::UserAction::RefreshRecords);
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.show_trash = true;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snapshot = target.snapshot();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("29_records_trash.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1-3: Dojo sheet filtered to Go Classroom showing 8 lessons & progress badge.
+#[test]
+fn visual_30_dojo_classroom() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("kata_rs_vis_class_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem(
+        "lesson_01_capture".into(),
+    ));
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.dojo.topic_filter = 1;
+    app.ui.modals.request(ModalId::Dojo);
+    snapshot_scene("30_dojo_classroom.png", &mut app, false, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1-3: Go Classroom lesson projected on main 9×9 board showing the Key Concept callout.
+#[test]
+fn visual_31_classroom_board() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("kata_rs_vis_class_bd_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem(
+        "lesson_01_capture".into(),
+    ));
+    ctrl.dispatch(crate::actions::UserAction::SetDojoBoardMode(true));
+    let mut app = studio_app(ctrl, true);
+    snapshot_scene("31_classroom_board.png", &mut app, true, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}

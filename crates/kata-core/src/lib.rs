@@ -24,7 +24,8 @@ pub use config::{
     RecordsConfig, TimerConfig, TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
 };
 pub use dojo::{
-    DojoLibrary, DojoProblem, DojoTopic, ReviewRating, SrsCard, builtin_starter_problems,
+    BUILTIN_CLASSIC_PACKS, BuiltinClassicPack, DojoLibrary, DojoProblem, DojoTopic, ReviewRating,
+    SrsCard, builtin_classroom_lessons, builtin_extended_dojo_problems, builtin_starter_problems,
     extract_mistake_problem,
 };
 pub use error::CoreError;
@@ -42,15 +43,15 @@ pub use rating::{
     MAX_HISTORY_ENTRIES, PROFILE_SCHEMA_VERSION, PlayerProfile, RatedGameEntry, SkillRadarPoint,
     builtin_campaigns, find_campaign, format_go_rank_en, format_go_rank_zh, rating_to_kyu_rank,
 };
-pub use records::{RecordEntry, RecordLibrary, RecordText};
+pub use records::{RecordEntry, RecordLibrary, RecordText, TrashedRecordEntry};
 pub use sgf::formats::{
     parse_game_file, parse_game_file_with_default_ruleset, parse_gib, parse_ngf,
     parse_ngf_with_default_ruleset, parse_zgf, parse_zgf_with_default_ruleset,
 };
 pub use sgf::patch::{
     EncodedWrite, SgfNodeSpan, backup_record_once, count_root_trees, index_sgf_nodes,
-    patch_comment_at_node, patch_root_property, read_sgf_with_encoding, write_file_atomic,
-    write_sgf_preserving_encoding,
+    patch_comment_at_node, patch_root_property, read_sgf_with_encoding, split_root_trees,
+    write_file_atomic, write_sgf_preserving_encoding,
 };
 pub use sgf::{
     SgfMark, SgfSaveOptions, decode_sgf_bytes, parse_sgf, parse_sgf_with_default_ruleset,

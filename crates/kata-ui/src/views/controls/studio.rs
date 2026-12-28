@@ -232,6 +232,24 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         if !prob.source_note.is_empty() {
             ui.text(prob.source_note.clone()).text_size(11.0).muted();
         }
+        if let Some(brief) = prob.lesson_brief.clone() {
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .p(8)
+                    .gap(2)
+                    .bg(t.accent.alpha(0.10))
+                    .border(1, t.accent.alpha(0.45))
+                    .rounded(t.radius_sm),
+            )
+            .children(|ui| {
+                ui.text(tr_ui(lang, "dojo:lesson_brief_title"))
+                    .text_size(11.0)
+                    .font_semibold()
+                    .text_color(t.accent);
+                ui.text(brief).text_sm();
+            });
+        }
         ui.text(tr_ui(lang, "dojo:board_click_hint"))
             .text_sm()
             .text_color(t.accent);
@@ -281,6 +299,19 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         .children(|ui| {
             badge_pill(ui, &badge, col, t.foreground);
             ui.text(note).text_sm();
+            if matches!(
+                ctrl.dojo.last_verdict,
+                Some(kata_ai::DojoVerdict::Solved { .. })
+            ) && ui
+                .button(tr_ui(lang, "dojo:master_and_next"))
+                .icon(IconName::Play)
+                .small()
+                .primary()
+                .clicked()
+            {
+                state.dojo_hint_problem = None;
+                ctrl.dispatch(UserAction::MasterAndNextDojoProblem);
+            }
         });
     }
 
