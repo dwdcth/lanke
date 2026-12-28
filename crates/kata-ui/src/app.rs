@@ -35,6 +35,9 @@ pub struct AppUiState {
     pub note_node: Option<kata_core::NodeId>,
     /// Selected row of the candidates table (clickable move list).
     pub candidate_selected: Option<usize>,
+    /// Trigger button rects cached for headless menu visual tests.
+    pub file_menu_rect: Rect,
+    pub analysis_menu_rect: Rect,
 }
 
 #[derive(Default)]
@@ -64,6 +67,8 @@ impl AppUiState {
             note_draft: String::new(),
             note_node: None,
             candidate_selected: None,
+            file_menu_rect: Rect::default(),
+            analysis_menu_rect: Rect::default(),
         }
     }
 

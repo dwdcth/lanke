@@ -199,21 +199,28 @@ pub fn handle(
     {
         ctrl.dispatch(UserAction::LoadSgfContent(text));
     }
-    // F2 Teacher, F3 AI, F5 Timer, F6 New Game. F7/F8 both reach the
-    // engine/general settings dialog (our Engine modal covers both).
+    // F-keys aligned 1:1 with upstream KaTrain (`gui.kv`):
+    // F2 Full-game analysis, F3 Performance report, F5 Timer & sound,
+    // F6 Teacher, F7 AI, F8 General & engine, F10 Tsumego frame.
     if ui.key_pressed(Key::F2) {
-        state.modals.request(ModalId::Teacher);
+        state.modals.request(ModalId::Reanalyze);
     }
     if ui.key_pressed(Key::F3) {
-        state.modals.request(ModalId::Ai);
+        state.modals.request(ModalId::Report);
     }
     if ui.key_pressed(Key::F5) {
         state.modals.request(ModalId::Timer);
     }
     if ui.key_pressed(Key::F6) {
-        state.modals.request(ModalId::NewGame);
+        state.modals.request(ModalId::Teacher);
     }
-    if ui.key_pressed(Key::F7) || ui.key_pressed(Key::F8) {
+    if ui.key_pressed(Key::F7) {
+        state.modals.request(ModalId::Ai);
+    }
+    if ui.key_pressed(Key::F8) {
         state.modals.request(ModalId::Engine);
+    }
+    if ui.key_pressed(Key::F10) {
+        state.modals.request(ModalId::Tsumego);
     }
 }

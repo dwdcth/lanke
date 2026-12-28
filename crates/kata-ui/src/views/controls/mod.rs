@@ -7,13 +7,13 @@
 pub mod playback;
 pub mod studio;
 
-use cpui::{Color, Style, Ui};
+use cpui::{ButtonVariant, Color, IconName, Key, Shortcut, Style, Ui};
 use kata_core::{AppMode, Lang};
 
 use crate::actions::{ExtraAnalysisKind, OverlayKind, UserAction};
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::cpui_compat::{badge_pill, pill_button};
+use crate::cpui_compat::badge_pill;
 use crate::i18n::tr;
 use crate::theme::{BOARD_THEMES, BoardTheme};
 use crate::views::modals::ModalId;
@@ -44,7 +44,7 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             1usize
         };
         let changed = ui.segmented(&mut mode).small().children(|group| {
-            group.item(0, tr(lang, "对弈", "Play"));
+            group.item(0, tr(lang, "下棋", "Play"));
             group.item(1, tr(lang, "分析", "Analyze"));
         });
         if changed {
@@ -62,32 +62,38 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     });
 }
 
-/// `[≡ 文件 ▾]` compact dropdown replacing the old full-width menu bar
-/// (P0-5: no more 250px empty rectangle).
+/// Left main menu (`菜单`) matching upstream KaTrain's navigation drawer
+/// items with vector icons, section labels, checkboxes, and F5-F8 shortcuts.
 fn file_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     let btn = ui
-        .button(tr(lang, "≡ 文件", "≡ File"))
+        .button(tr(lang, "菜单", "Menu"))
+        .icon(IconName::Menu)
         .small()
         .ghost()
         .response();
+    state.file_menu_rect = btn.rect();
     ui.dropdown_menu(&btn).children(|ui| {
+        ui.menu_label(tr(lang, "对局与棋谱", "Game & SGF"));
         if ui
             .menu_item(tr(lang, "新对局", "New game"))
-            .shortcut(cpui::Shortcut::command('n'))
+            .icon(IconName::FilePlus)
+            .shortcut(Shortcut::command('n'))
             .clicked()
         {
             state.modals.request(ModalId::NewGame);
         }
         if ui
-            .menu_item(tr(lang, "打开 SGF…", "Open SGF…"))
-            .shortcut(cpui::Shortcut::command('o'))
+            .menu_item(tr(lang, "加载对局…", "Load game…"))
+            .icon(IconName::FolderOpen)
+            .shortcut(Shortcut::command('l'))
             .clicked()
         {
             state.file.open_request = true;
         }
         if ui
-            .menu_item(tr(lang, "保存", "Save"))
-            .shortcut(cpui::Shortcut::command('s'))
+            .menu_item(tr(lang, "保存对局", "Save game"))
+            .icon(IconName::Save)
+            .shortcut(Shortcut::command('s'))
             .clicked()
         {
             match ctrl.game.sgf_filename.clone() {
@@ -97,183 +103,284 @@ fn file_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, 
         }
         if ui
             .menu_item(tr(lang, "另存为…", "Save as…"))
-            .shortcut(cpui::Shortcut::command('d'))
+            .icon(IconName::Download)
+            .shortcut(Shortcut::command('d'))
             .clicked()
         {
             state.file.save_request = true;
         }
-        ui.menu_separator();
         if ui
             .menu_item(tr(lang, "复制 SGF", "Copy SGF"))
-            .shortcut(cpui::Shortcut::command('c'))
+            .icon(IconName::Copy)
+            .shortcut(Shortcut::command('c'))
             .clicked()
         {
             ui.copy_text(ctrl.sgf_string());
         }
         if ui
-            .menu_item(tr(lang, "从剪贴板粘贴 SGF", "Paste SGF"))
-            .shortcut(cpui::Shortcut::command('v'))
+            .menu_item(tr(lang, "粘贴 SGF", "Paste SGF"))
+            .icon(IconName::Clipboard)
+            .shortcut(Shortcut::command('v'))
             .clicked()
             && let Some(text) = ui.clipboard_text()
         {
             ctrl.dispatch(UserAction::LoadSgfContent(text));
         }
         ui.menu_separator();
+        ui.menu_label(tr(lang, "设置", "Settings"));
         if ui
-            .menu_item(tr(lang, "引擎设置", "Engine settings"))
-            .shortcut(cpui::Shortcut::new(cpui::Key::F8))
-            .clicked()
-        {
-            state.modals.request(ModalId::Engine);
-        }
-        if ui
-            .menu_item(tr(lang, "AI 设置", "AI settings"))
-            .shortcut(cpui::Shortcut::new(cpui::Key::F3))
-            .clicked()
-        {
-            state.modals.request(ModalId::Ai);
-        }
-        if ui
-            .menu_item(tr(lang, "教学设置", "Teacher settings"))
-            .shortcut(cpui::Shortcut::new(cpui::Key::F2))
-            .clicked()
-        {
-            state.modals.request(ModalId::Teacher);
-        }
-        if ui
-            .menu_item(tr(lang, "计时与音效", "Timer & sound"))
-            .shortcut(cpui::Shortcut::new(cpui::Key::F5))
+            .menu_item(tr(lang, "用时与音效设置", "Timer & sound"))
+            .icon(IconName::Timer)
+            .shortcut(Shortcut::new(Key::F5))
             .clicked()
         {
             state.modals.request(ModalId::Timer);
         }
         if ui
-            .menu_item(tr(lang, "重新分析", "Re-analyze game"))
+            .menu_item(tr(lang, "指导棋设置", "Teaching settings"))
+            .icon(IconName::Award)
+            .shortcut(Shortcut::new(Key::F6))
             .clicked()
         {
-            state.modals.request(ModalId::Reanalyze);
+            state.modals.request(ModalId::Teacher);
         }
         if ui
-            .menu_item(tr(lang, "对局报告", "Game report"))
+            .menu_item(tr(lang, "AI 设置", "AI settings"))
+            .icon(IconName::Cpu)
+            .shortcut(Shortcut::new(Key::F7))
             .clicked()
         {
-            state.modals.request(ModalId::Report);
+            state.modals.request(ModalId::Ai);
         }
         if ui
-            .menu_item(tr(lang, "死活题框架", "Tsumego frame"))
+            .menu_item(tr(lang, "通用和引擎设置", "General & engine"))
+            .icon(IconName::Settings)
+            .shortcut(Shortcut::new(Key::F8))
             .clicked()
         {
-            state.modals.request(ModalId::Tsumego);
+            state.modals.request(ModalId::Engine);
+        }
+        ui.menu_separator();
+        ui.menu_label(tr(lang, "偏好", "Preferences"));
+        let sound_on = ctrl.config.general.stone_sound;
+        if ui
+            .menu_item(tr(lang, "下棋落子音效", "Stone sound"))
+            .icon(if sound_on {
+                IconName::VolumeHigh
+            } else {
+                IconName::VolumeOff
+            })
+            .checked(sound_on)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ToggleStoneSound);
+        }
+        let dark_on = ctrl.config.ui_state.dark_mode;
+        if ui
+            .menu_item(tr(lang, "深色模式", "Dark mode"))
+            .icon(if dark_on {
+                IconName::Moon
+            } else {
+                IconName::Sun
+            })
+            .checked(dark_on)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ToggleDarkMode);
         }
     });
 }
 
-/// The 5 quick board overlay toggles of the analysis screenshot.
+/// The 5 checkbox board overlay toggles matching upstream `gui.kv:857-881`.
 fn overlay_quick_toggles(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
     let overlays = match ctrl.mode {
         AppMode::Play => ctrl.config.ui_state.play_overlays.clone(),
         AppMode::Analyze => ctrl.config.ui_state.analyze_overlays.clone(),
     };
-    ui.flow().gap(3).children(|ui| {
-        if pill_button(
-            ui,
-            &tr(lang, "子节点", "Next moves"),
-            overlays.show_children,
-            &tr(lang, "显示下一手候选 (Q)", "Show candidate next moves (Q)"),
-        ) {
+    ui.row().gap(10).items_center().children(|ui| {
+        let mut children = overlays.show_children;
+        ui.checkbox(&mut children, tr(lang, "下一手", "Next moves"))
+            .tooltip(tr(lang, "显示下一手候选 (Q)", "Show next moves (Q)"));
+        if children != overlays.show_children {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Children));
         }
-        if pill_button(
-            ui,
-            &tr(lang, "评价", "Show dots"),
-            overlays.eval,
-            &tr(lang, "在棋子上显示失误标记 (W)", "Mistake dots on stones (W)"),
-        ) {
+
+        let mut eval = overlays.eval;
+        ui.checkbox(&mut eval, tr(lang, "显示选点", "Show dots"))
+            .tooltip(tr(lang, "在棋子上显示失误评价点 (W)", "Show evaluation dots (W)"));
+        if eval != overlays.eval {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
         }
-        if pill_button(
-            ui,
-            &tr(lang, "提示", "Top moves"),
-            overlays.hints,
-            &tr(lang, "显示 AI 候选气泡 (E)", "AI top-move bubbles (E)"),
-        ) {
+
+        let mut hints = overlays.hints;
+        ui.checkbox(&mut hints, tr(lang, "最佳选点", "Top moves"))
+            .disabled(overlays.policy)
+            .tooltip(tr(lang, "显示 AI 候选气泡 (E)", "Show AI top moves (E)"));
+        if hints != overlays.hints {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Hints));
         }
-        if pill_button(
-            ui,
-            &tr(lang, "直觉", "Policy"),
-            overlays.policy,
-            &tr(lang, "显示策略热图 (R)", "Policy heatmap (R)"),
-        ) {
+
+        let mut policy = overlays.policy;
+        ui.checkbox(&mut policy, tr(lang, "直觉选点", "Policy"))
+            .tooltip(tr(lang, "显示直觉策略热图 (R)", "Policy heatmap (R)"));
+        if policy != overlays.policy {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Policy));
         }
-        if pill_button(
-            ui,
-            &tr(lang, "领地", "Territory"),
-            overlays.ownership,
-            &tr(lang, "显示领地归属 (T)", "Expected territory (T)"),
-        ) {
+
+        let mut ownership = overlays.ownership;
+        ui.checkbox(&mut ownership, tr(lang, "形势判断", "Territory"))
+            .tooltip(tr(lang, "显示领地归属 (T)", "Expected territory (T)"));
+        if ownership != overlays.ownership {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Ownership));
         }
     });
 }
 
-/// `[分析选项 ▾]` dropdown: Extra / Equalize / Sweep / Alt / ROI / Insert /
-/// Reset / Re-analyze / Report / Tsumego.
-fn analysis_options_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
+/// `[⋮ 分析选项]` dropdown 1:1 with upstream KaTrain v1.21.0
+/// (`gui.kv:773-841`): vector icons + clean labels + right-aligned shortcuts.
+fn analysis_options_menu(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: Lang,
+) {
     let btn = ui
-        .button(tr(lang, "分析选项 ▾", "Analysis options ▾"))
+        .button(tr(lang, "分析选项", "Analysis options"))
+        .icon(IconName::More)
         .small()
-        .ghost()
+        .variant(ButtonVariant::Secondary)
         .response();
+    state.analysis_menu_rect = btn.rect();
     ui.dropdown_menu(&btn).children(|ui| {
-        if ui.menu_item(tr(lang, "追加分析 (A)", "Extra analysis (A)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "深度分析", "Deeper analysis"))
+            .icon(IconName::ZoomIn)
+            .shortcut(Shortcut::new('a'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
         }
-        if ui.menu_item(tr(lang, "均衡分析 (S)", "Equalize (S)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "选点平均", "Equalize visits"))
+            .icon(IconName::Compare)
+            .shortcut(Shortcut::new('s'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Equalize));
         }
-        if ui.menu_item(tr(lang, "扫描分析 (D)", "Sweep (D)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "快速全盘分析", "Fast sweep"))
+            .icon(IconName::Move)
+            .shortcut(Shortcut::new('d'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Sweep));
         }
-        if ui.menu_item(tr(lang, "替代着法 (F)", "Find alternatives (F)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "寻找其他走法", "Find alternatives"))
+            .icon(IconName::GitFork)
+            .shortcut(Shortcut::new('f'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
         }
-        if ui.menu_item(tr(lang, "框选区域 (G)", "Select region (G)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "选择局部", "Select region"))
+            .icon(IconName::Crop)
+            .shortcut(Shortcut::new('g'))
+            .clicked()
+        {
             ctrl.selecting_roi = !ctrl.selecting_roi;
             ctrl.bump_board();
         }
-        if ui.menu_item(tr(lang, "插入模式 (I)", "Insert mode (I)")).clicked() {
-            ctrl.dispatch(UserAction::ToggleInsertMode);
-        }
-        if ui.menu_item(tr(lang, "重置当前分析 (Ctrl+H)", "Reset analysis (Ctrl+H)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "重设分析", "Reset analysis"))
+            .icon(IconName::RotateCcw)
+            .shortcut(Shortcut::command('h'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));
         }
-        ui.menu_separator();
-        if ui.menu_item(tr(lang, "自弈到底 (L)", "Selfplay to end (L)")).clicked() {
+        if ui
+            .menu_item(tr(lang, "嵌入", "Insert moves"))
+            .icon(IconName::PlusCircle)
+            .shortcut(Shortcut::new('i'))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ToggleInsertMode);
+        }
+        if ui
+            .menu_item(tr(lang, "自动下完", "Fast playout to end"))
+            .icon(IconName::Flag)
+            .shortcut(Shortcut::new('l'))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::SelfplayToEnd);
         }
-        if ui.menu_item(tr(lang, "停止分析 (Esc)", "Stop analysis (Esc)")).clicked() {
-            ctrl.dispatch(UserAction::StopAnalysis);
-        }
         ui.menu_separator();
-        if ui.menu_item(tr(lang, "整局重新分析…", "Re-analyze game…")).clicked() {
+        if ui
+            .menu_item(tr(lang, "深入全盘分析", "Full game analysis"))
+            .icon(IconName::FileSearch)
+            .shortcut(Shortcut::new(Key::F2))
+            .clicked()
+        {
             state.modals.request(ModalId::Reanalyze);
         }
-        if ui.menu_item(tr(lang, "对局报告…", "Game report…")).clicked() {
+        if ui
+            .menu_item(tr(lang, "表现报告", "Performance report"))
+            .icon(IconName::Diagram)
+            .shortcut(Shortcut::new(Key::F3))
+            .clicked()
+        {
             state.modals.request(ModalId::Report);
         }
-        if ui.menu_item(tr(lang, "死活题框架…", "Tsumego frame…")).clicked() {
+        if ui
+            .menu_item(tr(lang, "死活题外框", "Tsumego frame"))
+            .icon(IconName::Table)
+            .shortcut(Shortcut::new(Key::F10))
+            .clicked()
+        {
             state.modals.request(ModalId::Tsumego);
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(tr(lang, "开启/关闭持续分析", "Continuous analysis"))
+            .icon(if ctrl.pondering {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .shortcut(Shortcut::new(Key::Space))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::TogglePonder);
+        }
+        if ui
+            .menu_item(tr(lang, "AI支招", "Force AI move"))
+            .icon(IconName::Cpu)
+            .shortcut(Shortcut::new(Key::Enter))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::RequestAiMove);
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(tr(lang, "停止分析", "Stop analysis"))
+            .icon(IconName::Stop)
+            .shortcut(Shortcut::new(Key::Escape))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::StopAnalysis);
         }
     });
 }
 
-/// Compact right-side settings cluster: engine / theme / language / dark mode.
+/// Compact right-side settings cluster: engine / sound / theme / language / dark mode.
 fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
-    ui.flow().gap(3).children(|ui| {
+    ui.row().gap(3).items_center().children(|ui| {
         if ui
             .button(tr(lang, "引擎", "Engine"))
+            .icon(IconName::Settings)
             .small()
             .ghost()
             .tooltip("F8")
@@ -281,17 +388,29 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         {
             state.modals.request(ModalId::Engine);
         }
-        if pill_button(
-            ui,
-            &tr(lang, "落子音", "Sound"),
-            ctrl.config.general.stone_sound,
-            &tr(lang, "开关下棋落子与提子音效", "Toggle stone placement sound"),
-        ) {
+        let sound_on = ctrl.config.general.stone_sound;
+        let mut snd_btn = ui
+            .button("")
+            .icon(if sound_on {
+                IconName::VolumeHigh
+            } else {
+                IconName::VolumeOff
+            })
+            .small()
+            .ghost();
+        if sound_on {
+            snd_btn = snd_btn.variant(ButtonVariant::Secondary);
+        }
+        if snd_btn
+            .tooltip(tr(lang, "开关下棋落子与提子音效", "Toggle stone placement sound"))
+            .clicked()
+        {
             ctrl.dispatch(UserAction::ToggleStoneSound);
         }
         // Cycle the board visual theme.
         if ui
-            .button(tr(lang, "主题", "Theme"))
+            .button("")
+            .icon(IconName::Palette)
             .small()
             .ghost()
             .tooltip(tr(lang, "切换棋盘主题", "Cycle board theme"))
@@ -329,10 +448,11 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ctrl.bump_board();
         }
         if ui
-            .button(if ctrl.config.ui_state.dark_mode {
-                "☀"
+            .button("")
+            .icon(if ctrl.config.ui_state.dark_mode {
+                IconName::Sun
             } else {
-                "☾"
+                IconName::Moon
             })
             .small()
             .ghost()

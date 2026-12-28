@@ -376,6 +376,66 @@ fn render(app: &mut KataApp, dark: bool) -> (f64, f64, usize, Vec<u32>) {
     )
 }
 
+/// Render two layout frames, click the button returned by `pick_rect`, and
+/// let the opened menu stabilize (icon-column reservation runs a relayout pass).
+fn render_click_open(
+    app: &mut KataApp,
+    dark: bool,
+    pick_rect: impl FnOnce(&KataApp) -> cpui::Rect,
+) -> (f64, f64, usize, Vec<u32>) {
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(dark, 0x0F766E));
+    for _ in 0..2 {
+        ctx.frame(&mut target, app);
+    }
+    let r = pick_rect(app);
+    assert!(r.w > 1.0 && r.h > 1.0, "menu trigger rect must be laid out: {r:?}");
+    let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    ctx.input.pointer = Some((cx, cy));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.input.released = false;
+    ctx.frame(&mut target, app);
+
+    ctx.input.pressed = false;
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut target, app);
+
+    ctx.input.released = false;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for _ in 0..3 {
+        ctx.frame(&mut target, app);
+    }
+
+    let snapshot = target.snapshot();
+    let (w, h) = (snapshot.width as usize, snapshot.height as usize);
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    let mut count = 0usize;
+    let mut distinct = std::collections::HashSet::new();
+    for y in (0..h).step_by(7) {
+        for x in (0..w).step_by(7) {
+            let p = snapshot.pixels[y * w + x];
+            let lum = 0.299 * ((p >> 16) & 0xff) as f64
+                + 0.587 * ((p >> 8) & 0xff) as f64
+                + 0.114 * (p & 0xff) as f64;
+            sum += lum;
+            sum_sq += lum * lum;
+            count += 1;
+            distinct.insert(p);
+        }
+    }
+    let mean = sum / count as f64;
+    let variance = (sum_sq / count as f64 - mean * mean).max(0.0);
+    (
+        mean,
+        variance.sqrt(),
+        distinct.len(),
+        snapshot.pixels.clone(),
+    )
+}
+
 fn studio_app(controller: AppController, dark: bool) -> KataApp {
     let mut app = KataApp::new(Config::default(), None);
     app.controller = controller;
@@ -489,4 +549,26 @@ fn visual_09_modal_teacher() {
     let mut app = studio_app(build_midgame_controller(), false);
     app.ui.modals.request(ModalId::Teacher);
     snapshot_scene("09_modal_teacher.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_10_menu_analysis() {
+    let mut app = studio_app(build_midgame_controller(), true);
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let (_mean, stddev, distinct, pixels) =
+        render_click_open(&mut app, true, |a| a.ui.analysis_menu_rect);
+    write_png(&output_dir().join("10_menu_analysis.png"), 1360, 860, &pixels);
+    assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
+    assert!(distinct > 1000, "expected rich colors: {distinct}");
+}
+
+#[test]
+fn visual_11_menu_main() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let (_mean, stddev, distinct, pixels) =
+        render_click_open(&mut app, false, |a| a.ui.file_menu_rect);
+    write_png(&output_dir().join("11_menu_main.png"), 1360, 860, &pixels);
+    assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
+    assert!(distinct > 1000, "expected rich colors: {distinct}");
 }
