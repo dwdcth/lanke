@@ -264,6 +264,7 @@ impl KataApp {
 
         let opts = kata_engine::download::DownloadOptions {
             target_dir,
+            model_id: dl.selected_model_id.clone(),
             include_human_model,
             overwrite: false,
         };

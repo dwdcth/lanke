@@ -15,7 +15,9 @@ use std::sync::atomic::AtomicBool;
 use cpui::Ui;
 use kata_ai::{ParamKind, ParamSpec};
 use kata_core::TopMoveDisplay;
-use kata_engine::download::{DownloadPhase, DownloadProgress};
+use kata_engine::download::{
+    DEFAULT_MODEL_ID, DownloadPhase, DownloadProgress, MODEL_CATALOG, model_asset_by_id,
+};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -98,9 +100,10 @@ impl TeacherDraft {
 
 /// One-click KataGo downloader UI state (kept outside `EngineDraft` so
 /// cancelling form edits never discards an active background download).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DownloadUiState {
     pub running: bool,
+    pub selected_model_id: String,
     pub include_human_model: bool,
     pub start_requested: bool,
     pub cancel_requested: bool,
@@ -108,6 +111,22 @@ pub struct DownloadUiState {
     pub progress: Option<DownloadProgress>,
     pub last_error: Option<String>,
     pub last_summary: Option<String>,
+}
+
+impl Default for DownloadUiState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            selected_model_id: DEFAULT_MODEL_ID.to_string(),
+            include_human_model: false,
+            start_requested: false,
+            cancel_requested: false,
+            cancel_flag: None,
+            progress: None,
+            last_error: None,
+            last_summary: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -480,7 +499,23 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         .text_size(11.0)
                         .muted()
                         .truncate();
+                    let selected_asset =
+                        model_asset_by_id(&dl.selected_model_id).unwrap_or(&MODEL_CATALOG[0]);
+                    let selected_model_exists = kata_engine::local::katrain_data_dir()
+                        .join(selected_asset.filename)
+                        .is_file();
+                    let model_options: Vec<(String, String)> = MODEL_CATALOG
+                        .iter()
+                        .map(|m| (m.id.to_string(), m.label.to_string()))
+                        .collect();
                     let need_install = !kg_status.1 || !model_status.1;
+                    let cta_label = if need_install {
+                        "一键下载并应用"
+                    } else if !selected_model_exists {
+                        "下载所选模型"
+                    } else {
+                        "检查/补全下载"
+                    };
                     ui.container(
                         cpui::Style::column()
                             .w_fill()
@@ -492,19 +527,28 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     )
                     .children(|ui| {
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text("主模型").text_sm().w(44.0);
+                            let mut selected = dl.selected_model_id.clone();
+                            ui.select(&mut selected, &model_options)
+                                .w_fill()
+                                .disabled(dl.running);
+                            dl.selected_model_id = selected;
+                        });
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
                             let mut include_human = dl.include_human_model;
-                            ui.checkbox(&mut include_human, "含人类模型 (b18)");
+                            ui.checkbox(&mut include_human, "含人类模型 (b18)")
+                                .disabled(dl.running);
                             dl.include_human_model = include_human;
                             ui.spacer();
                             if dl.running {
                                 if ui.button("取消下载").small().clicked() {
                                     dl.cancel_requested = true;
                                 }
-                            } else if need_install {
-                                if ui.button("一键下载 KataGo + 模型").primary().small().clicked() {
+                            } else if need_install || !selected_model_exists {
+                                if ui.button(cta_label).primary().small().clicked() {
                                     dl.start_requested = true;
                                 }
-                            } else if ui.button("检查/补全下载").small().clicked() {
+                            } else if ui.button(cta_label).small().clicked() {
                                 dl.start_requested = true;
                             }
                         });

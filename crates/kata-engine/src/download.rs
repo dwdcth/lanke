@@ -29,15 +29,80 @@ pub const GITHUB_MIRROR_ENV: &str = "KATAGO_GITHUB_MIRROR";
 /// fallback outside CN).
 pub const DEFAULT_GITHUB_MIRRORS: &[&str] = &["https://gh-proxy.com", "https://ghproxy.net"];
 
+/// Default model ID in [`MODEL_CATALOG`].
+pub const DEFAULT_MODEL_ID: &str = "b10c384";
+
 /// Default small transformer model (same architecture bundled by KaTrain, ~37 MB).
 pub const DEFAULT_MODEL_FILENAME: &str = "b10c384h6nbttflrs.bin.gz";
 pub const DEFAULT_MODEL_URL: &str =
     "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b10c384h6nbttflrs.bin.gz";
 
-/// Optional Human SL model (~37 MB+ depending on release; KataGo v1.15.0).
+/// Optional Human SL model (~95 MB; KataGo v1.15.0).
 pub const HUMAN_SL_MODEL_FILENAME: &str = "b18c384nbt-humanv0.bin.gz";
 pub const HUMAN_SL_MODEL_URL: &str =
     "https://github.com/lightvector/KataGo/releases/download/v1.15.0/b18c384nbt-humanv0.bin.gz";
+
+/// Selectable main neural network model descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelAsset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub filename: &'static str,
+    pub url: &'static str,
+    pub size_mb: u32,
+    pub uses_github_mirror: bool,
+}
+
+/// Verified multi-tier KataGo model catalog (aligned with upstream KaTrain
+/// `gui/popups.py` and `lightvector/KataGo` v1.17.1 release assets).
+pub const MODEL_CATALOG: &[ModelAsset] = &[
+    ModelAsset {
+        id: "b10c384",
+        label: "b10c384 轻量快速 (~37 MB, 默认)",
+        filename: "b10c384h6nbttflrs.bin.gz",
+        url: "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b10c384h6nbttflrs.bin.gz",
+        size_mb: 37,
+        uses_github_mirror: true,
+    },
+    ModelAsset {
+        id: "b10c512",
+        label: "b10c512 均衡推荐 (~90 MB)",
+        filename: "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz",
+        url: "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz",
+        size_mb: 90,
+        uses_github_mirror: true,
+    },
+    ModelAsset {
+        id: "b11c768",
+        label: "b11c768 高棋力 (~202 MB)",
+        filename: "b11c768h12nbt3tflrs-fson-silu.bin.gz",
+        url: "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b11c768h12nbt3tflrs-fson-silu.bin.gz",
+        size_mb: 202,
+        uses_github_mirror: true,
+    },
+    ModelAsset {
+        id: "b18c384nbt",
+        label: "kata1-b18c384nbt 经典18b (~93 MB, 直连)",
+        filename: "kata1-b18c384nbt-s9996604416-d4316597426.bin.gz",
+        url: "https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-b18c384nbt-s9996604416-d4316597426.bin.gz",
+        size_mb: 93,
+        uses_github_mirror: false,
+    },
+];
+
+/// Look up a model asset by ID, falling back to [`default_model_asset`] when empty.
+pub fn model_asset_by_id(id: &str) -> Option<&'static ModelAsset> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Some(default_model_asset());
+    }
+    MODEL_CATALOG.iter().find(|m| m.id == trimmed)
+}
+
+/// Default model asset (`b10c384`).
+pub fn default_model_asset() -> &'static ModelAsset {
+    &MODEL_CATALOG[0]
+}
 
 /// Default config filename written locally (zero download required).
 pub const DEFAULT_CONFIG_FILENAME: &str = "analysis_config.cfg";
@@ -199,6 +264,8 @@ pub struct DownloadProgress {
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
     pub target_dir: PathBuf,
+    /// Model ID from [`MODEL_CATALOG`] (empty selects [`DEFAULT_MODEL_ID`]).
+    pub model_id: String,
     pub include_human_model: bool,
     pub overwrite: bool,
 }
@@ -246,8 +313,16 @@ pub fn read_mirror_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Build ordered candidate download URLs for a GitHub asset URL.
+/// Whether `raw_url` points at GitHub and can be proxied by GitHub mirrors.
+fn is_github_url(raw_url: &str) -> bool {
+    raw_url.starts_with("https://github.com/")
+        || raw_url.starts_with("https://raw.githubusercontent.com/")
+}
+
+/// Build ordered candidate download URLs for an asset URL.
 ///
+/// Non-GitHub URLs (e.g. `media.katagotraining.org`) always download directly.
+/// For GitHub URLs:
 /// * `custom_mirror` = `Some("none" | "direct" | "off")` -> direct only.
 /// * `custom_mirror` = `Some("https://example.com")` -> `[mirror/raw, raw]`.
 /// * `is_cn = true` -> `[gh-proxy.com/raw, ghproxy.net/raw, raw]`.
@@ -257,6 +332,9 @@ pub fn github_candidate_urls(
     is_cn: bool,
     custom_mirror: Option<&str>,
 ) -> Vec<String> {
+    if !is_github_url(raw_url) {
+        return vec![raw_url.to_string()];
+    }
     if let Some(mirror) = custom_mirror.map(str::trim).filter(|m| !m.is_empty()) {
         if matches!(
             mirror.to_ascii_lowercase().as_str(),
@@ -286,7 +364,11 @@ pub fn github_candidate_urls(
 /// Friendly display label describing whether a candidate URL is direct or a mirror.
 pub fn mirror_label(candidate_url: &str, raw_url: &str) -> String {
     if candidate_url == raw_url {
-        return "GitHub 直连".to_string();
+        return if is_github_url(raw_url) {
+            "GitHub 直连".to_string()
+        } else {
+            "官方直连".to_string()
+        };
     }
     let prefix = candidate_url
         .strip_suffix(raw_url)
@@ -656,6 +738,9 @@ where
             std::env::consts::ARCH
         ))
     })?;
+    let model_asset = model_asset_by_id(&opts.model_id).ok_or_else(|| {
+        EngineError::InvalidConfig(format!("未知的模型选项: {}", opts.model_id))
+    })?;
 
     fs::create_dir_all(&opts.target_dir).map_err(|e| {
         EngineError::Transport(format!(
@@ -762,18 +847,19 @@ where
         }
     }
 
-    // 2. Default transformer model (b10c384)
-    let model_path = opts.target_dir.join(DEFAULT_MODEL_FILENAME);
+    // 2. Selected main neural network model
+    let model_path = opts.target_dir.join(model_asset.filename);
     if opts.overwrite || !is_existing_model(&model_path) {
+        let item_label = format!("主模型 ({})", model_asset.id);
         mirror_used = download_to_path(
-            DEFAULT_MODEL_URL,
+            model_asset.url,
             &model_path,
             is_cn,
             custom_mirror.as_deref(),
             cancel,
             |downloaded, total, mirror| {
                 on_progress(DownloadProgress {
-                    item: "默认模型 (b10c384)".to_string(),
+                    item: item_label.clone(),
                     step_index: 2,
                     step_total,
                     downloaded,
@@ -931,6 +1017,24 @@ mod tests {
             mirror_label("https://custom.local:8443/proxy/https://github.com/a/b", raw),
             "custom.local:8443"
         );
+        let non_gh = "https://media.katagotraining.org/uploaded/networks/models/kata1/m.bin.gz";
+        assert_eq!(mirror_label(non_gh, non_gh), "官方直连");
+        assert_eq!(github_candidate_urls(non_gh, true, None), vec![non_gh.to_string()]);
+        assert_eq!(
+            github_candidate_urls(non_gh, true, Some("https://mirror.example.com")),
+            vec![non_gh.to_string()]
+        );
+    }
+
+    #[test]
+    fn model_catalog_contains_expected_tiers() {
+        assert!(MODEL_CATALOG.len() >= 4);
+        assert_eq!(default_model_asset().id, DEFAULT_MODEL_ID);
+        assert_eq!(model_asset_by_id("").unwrap().id, DEFAULT_MODEL_ID);
+        assert_eq!(model_asset_by_id("b10c512").unwrap().size_mb, 90);
+        assert_eq!(model_asset_by_id("b11c768").unwrap().size_mb, 202);
+        assert!(!model_asset_by_id("b18c384nbt").unwrap().uses_github_mirror);
+        assert!(model_asset_by_id("nonexistent").is_none());
     }
 
     #[test]
