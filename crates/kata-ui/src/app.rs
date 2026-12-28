@@ -336,12 +336,31 @@ impl KataApp {
         if let Some(paths) = ui.file_dialog_result(FD_SGF_OPEN).map(|p| p.to_vec())
             && let Some(path) = paths.first()
         {
-            self.controller
-                .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
-                    path: path.clone(),
-                    fast_analysis: self.controller.config.general.load_fast_analysis,
-                    rewind: self.controller.config.general.load_sgf_rewind,
-                });
+            let fast_analysis = self.controller.config.general.load_fast_analysis;
+            let rewind = self.controller.config.general.load_sgf_rewind;
+            let has_moves = !self
+                .controller
+                .game
+                .tree
+                .node(self.controller.game.tree.root)
+                .children
+                .is_empty();
+            if !self.controller.is_ogs_analysis_blocked() && has_moves {
+                self.ui.modals.pending_confirm =
+                    Some(modals::tree_zoom::ConfirmAction::LoadSgfWithMoves {
+                        path: path.clone(),
+                        fast_analysis,
+                        rewind,
+                    });
+                self.ui.modals.request(modals::ModalId::Confirm);
+            } else {
+                self.controller
+                    .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
+                        path: path.clone(),
+                        fast_analysis,
+                        rewind,
+                    });
+            }
         }
         if let Some(paths) = ui.file_dialog_result(FD_SGF_SAVE).map(|p| p.to_vec())
             && let Some(path) = paths.first()

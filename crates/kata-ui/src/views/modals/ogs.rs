@@ -10,7 +10,7 @@ use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
 use crate::cpui_compat::badge_pill;
-use crate::i18n::tr_ui;
+use crate::i18n::{tr_key, tr_ui};
 
 use super::DLG_OGS;
 
@@ -188,7 +188,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                         .truncate();
                                         ui.spacer();
                                         if ui
-                                            .button(tr_ui(lang, "ogs:enter_locked"))
+                                            .button(tr_key(lang, "Black"))
                                             .small()
                                             .disabled(locked)
                                             .clicked()
@@ -197,6 +197,18 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                                 game_id: g.id,
                                                 player_color: GoColor::Black,
                                                 opponent_name: g.white_player.clone(),
+                                            });
+                                        }
+                                        if ui
+                                            .button(tr_key(lang, "White"))
+                                            .small()
+                                            .disabled(locked)
+                                            .clicked()
+                                        {
+                                            ctrl.dispatch(UserAction::EnterOgsActiveGame {
+                                                game_id: g.id,
+                                                player_color: GoColor::White,
+                                                opponent_name: g.black_player.clone(),
                                             });
                                         }
                                     });
@@ -246,7 +258,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 ctrl.dispatch(UserAction::EnterOgsActiveGame {
                                     game_id: id,
                                     player_color: GoColor::Black,
-                                    opponent_name: "OGS Opponent".into(),
+                                    opponent_name: format!("OGS #{id}"),
                                 });
                             }
                         });

@@ -157,10 +157,11 @@ impl AppController {
         }
     }
 
-    fn collect_mainline_move_nodes(&self) -> Vec<NodeId> {
+    pub(crate) fn collect_mainline_move_nodes(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut cur = self.game.tree.root;
-        while let Some(&next) = self.game.tree.ordered_children(cur).first() {
+        // P2-4: match `kata_core::mainline_sig` (`children[0]`) even when teaching undo branches exist.
+        while let Some(&next) = self.game.tree.node(cur).children.first() {
             out.push(next);
             cur = next;
         }

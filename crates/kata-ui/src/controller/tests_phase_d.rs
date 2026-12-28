@@ -745,3 +745,21 @@ fn review_p2_10_oauth_epoch_drops_stale_token() {
     assert!(ctrl.has_ogs_auth());
     assert_eq!(ctrl.ogs.session_token(), Some("fresh-secret"));
 }
+
+#[test]
+fn review_p2_4_collect_mainline_matches_children_zero_not_ordered() {
+    let mut ctrl = isolated_controller();
+    let _ = ctrl.game.play(Move::play(Color::Black, 3, 3), true);
+    let m1 = ctrl.game.current;
+    let _ = ctrl.game.play(Move::play(Color::White, 15, 15), true);
+    let main_m2 = ctrl.game.current;
+    // Create a teaching-undo branch (`auto_undo` stays on branch 0, alt child is index 1).
+    let _ = ctrl.game.set_current_node(m1);
+    let _ = ctrl.game.play(Move::play(Color::White, 3, 15), true);
+    let alt_m2 = ctrl.game.current;
+    ctrl.game.tree.node_mut(main_m2).auto_undo = Some(true);
+    ctrl.game.tree.node_mut(alt_m2).auto_undo = Some(false);
+    // `ordered_children` may reorder alt before main_m2, while `mainline_sig` always follows `children[0]`.
+    let collected = ctrl.collect_mainline_move_nodes();
+    assert_eq!(collected, vec![m1, main_m2]);
+}

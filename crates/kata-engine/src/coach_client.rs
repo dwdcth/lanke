@@ -388,10 +388,9 @@ where
         }
     }
     if !done {
-        on_chunk(CoachChunk {
-            delta: String::new(),
-            done: true,
-        });
+        return Err(EngineError::Transport(
+            "流式响应提前中断（未收到结束标记）".into(),
+        ));
     }
     Ok(full)
 }
@@ -1537,5 +1536,38 @@ mod tests {
         let models = probe.list_models().expect("list_models ok");
         assert_eq!(models, vec!["LoGos-7B".to_string(), "qwen2.5-7b".to_string()]);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_sse_errors_on_premature_eof_without_terminal_marker() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind eof");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _head = read_http_request(&mut stream);
+            let sse = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Connection: close\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n",
+            );
+            stream.write_all(sse.as_bytes()).expect("write truncated sse");
+            stream.flush().expect("flush");
+        });
+
+        let client = OpenAiCompatClient {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: None,
+            api_model: "logos-7b-test".into(),
+            api_mode: CoachApiMode::ChatCompletions,
+            assistant_prefill: false,
+        };
+        let req = CoachRequest::new("sys", "user");
+        let res = client.stream_completion(&req, &AtomicBool::new(false), &mut |_| {});
+        assert!(
+            matches!(res, Err(EngineError::Transport(_))),
+            "expected Transport error on truncated SSE, got {res:?}"
+        );
+        server.join().expect("server thread");
     }
 }

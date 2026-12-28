@@ -180,8 +180,15 @@ pub fn handle(
     if ui.shortcut_pressed(Shortcut::new('c')) {
         ctrl.dispatch(UserAction::ToggleCollapseBranch(ctrl.game.current));
     }
-    if command && ui.key_pressed(Key::Delete) {
-        ctrl.dispatch(UserAction::DeleteBranch(ctrl.game.current));
+    if command && ui.key_pressed(Key::Delete) && ctrl.game.current != ctrl.game.tree.root {
+        let node = ctrl.game.current;
+        let subtree_count = crate::views::modals::tree_zoom::subtree_node_count(ctrl, node);
+        state.modals.pending_confirm =
+            Some(crate::views::modals::tree_zoom::ConfirmAction::DeleteBranch {
+                node,
+                subtree_count,
+            });
+        state.modals.request(ModalId::Confirm);
     }
 
     // --- Analysis & game ------------------------------------------------------

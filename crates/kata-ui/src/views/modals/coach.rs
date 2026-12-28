@@ -172,6 +172,18 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     &mut state.modals.coach.api_assistant_prefill,
                                     tr_ui(lang, "coach:assistant_prefill"),
                                 );
+                                if state.modals.coach.api_assistant_prefill
+                                    && state
+                                        .modals
+                                        .coach
+                                        .api_base_url
+                                        .to_ascii_lowercase()
+                                        .contains("api.openai.com")
+                                {
+                                    ui.text("提示：continue_final_message 为 vLLM/SGLang 扩展，官方 api.openai.com 会返回 400")
+                                        .text_sm()
+                                        .text_color(t.warning);
+                                }
                             }
                             ui.switch(
                                 &mut state.modals.coach.allow_lan_http,
