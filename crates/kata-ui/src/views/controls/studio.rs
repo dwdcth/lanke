@@ -99,11 +99,12 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6))
         .children(|ui| {
             ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
-                // 1. Side-by-side player cards.
-                ui.row().w_fill().gap(6).children(|ui| {
-                    player_card(ui, ctrl, state, kata_core::Color::Black);
-                    player_card(ui, ctrl, state, kata_core::Color::White);
-                });
+                // 1. Side-by-side player cards (equal 2-column grid, stretched height).
+                ui.container(Style::grid_cols(2).gap(6).items_stretch())
+                    .children(|ui| {
+                        player_card(ui, ctrl, state, kata_core::Color::Black);
+                        player_card(ui, ctrl, state, kata_core::Color::White);
+                    });
                 // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
                 if let Some(cmp) = crate::view_model::DraftComparisonView::build(ctrl) {
                     draft_comparison_bar(ui, ctrl, &cmp);
@@ -203,6 +204,8 @@ fn player_card(
     let active = ctrl.game.next_player() == color;
     let card = Style::column()
         .w_fill()
+        .h_fill()
+        .min_w(0.0)
         .p(6)
         .gap(4)
         .bg(if active {
@@ -334,7 +337,7 @@ fn player_card(
                 };
                 let mut selected = current_key.clone();
                 ui.key(format!("player-ai-{}", color.as_str()), |ui| {
-                    ui.select(&mut selected, &options).w_fill();
+                    ui.select(&mut selected, &options).small().w_fill();
                 });
                 if selected != current_key {
                     ctrl.config.ui_state.ai_strategy = selected.clone();
@@ -347,6 +350,8 @@ fn player_card(
                 }
             }
         }
+        // Push clock row to bottom so both cards align flush when one shows the AI selector.
+        ui.spacer();
         // Clock + pause control (M9-43/M9-48: pause button by the timer,
         // upstream theme.py:228 / __main__.py:784-785).
         let clock = &ctrl.clocks[color.index()];
