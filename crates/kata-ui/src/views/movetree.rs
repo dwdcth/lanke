@@ -8,7 +8,7 @@ use kata_core::NodeId;
 
 use crate::actions::UserAction;
 use crate::controller::AppController;
-use crate::i18n::tr_key;
+use crate::i18n::{tr_key, tr_ui};
 use crate::view_model::MoveTreeViewModel;
 
 /// Stone / spacing geometry (logical px).
@@ -131,6 +131,14 @@ pub fn declare(
                     ctrl.dispatch(UserAction::DeleteBranch(node));
                     state.menu_node = None;
                 }
+                if ctrl.last_deleted_branch.is_some()
+                    && ui
+                        .menu_item(format!("{} (Ctrl+Shift+Z)", tr_ui(lang, "tree:undo_delete")))
+                        .clicked()
+                {
+                    ctrl.dispatch(UserAction::UndoDeleteBranch);
+                    state.menu_node = None;
+                }
             });
         }
         // Auto-scroll the strip to the current node once laid out.
@@ -157,12 +165,14 @@ fn hit(dots: &[NodeDot], x: f32, y: f32) -> Option<NodeDot> {
 
 fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_>) {
     let t = p.theme();
-    let (accent, fg, muted, muted_fg, danger) = (
+    let (accent, fg, muted, muted_fg, danger, success, warning) = (
         t.accent,
         t.foreground,
         t.muted,
         t.muted_foreground,
         t.danger,
+        t.success,
+        t.warning,
     );
     let (w, h) = p.size();
     p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, muted);
@@ -264,6 +274,20 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
                 .line_to(dx - 3.0, dy)
                 .close();
             p.fill_path(&path, cpui::FillRule::NonZero, accent.alpha(0.8));
+        }
+        // Phase A: subtle annotation badge (!! / ! / ?! / ? / ??) at top-right.
+        if let Some(ann) = node.annotation {
+            let sym = ann.symbol();
+            if !sym.is_empty() {
+                let badge_col = match ann {
+                    kata_ai::MoveAnnotation::Brilliant | kata_ai::MoveAnnotation::Good => success,
+                    kata_ai::MoveAnnotation::Inaccuracy => warning,
+                    kata_ai::MoveAnnotation::Mistake | kata_ai::MoveAnnotation::Blunder => danger,
+                    kata_ai::MoveAnnotation::Normal => muted_fg,
+                };
+                let badge_font = Font::ui(8.0).bold();
+                p.text(badge_font, (dot.x + s * 0.35, dot.y - s - 2.0), sym, badge_col);
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ mod parser;
 mod serializer;
 
 pub mod formats;
+pub mod patch;
 
 use crate::error::CoreError;
 use crate::i18n::Lang;

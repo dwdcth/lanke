@@ -479,12 +479,17 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                     let changed = ui.segmented(&mut tab).small().children(|group| {
                         group.item(0, tr_key(lang, "tab:info"));
                         group.item(1, tr_ui(lang, "candidates"));
-                        group.item(2, tr_key(lang, "tab:notes"));
+                        group.item(2, tr_ui(lang, "coach:tab"));
+                        group.item(3, tr_key(lang, "tab:notes"));
                     });
                     if changed {
                         state.set_info_tab_index(tab);
                     }
-                    ui.checkbox(&mut new_details, tr_key(lang, "tab:info-details"));
+                    if tab == 0 {
+                        ui.checkbox(&mut new_details, tr_key(lang, "tab:info-details"));
+                    } else {
+                        ui.spacer();
+                    }
                 } else {
                     ui.text(tr_key(lang, "closedlabel:info&notes"))
                         .text_sm()
@@ -503,7 +508,8 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             if open {
                 match tab {
                     1 => candidates_tab(ui, ctrl, state),
-                    2 => note_tab(ui, ctrl, state),
+                    2 => coach_tab(ui, ctrl, state),
+                    3 => note_tab(ui, ctrl, state),
                     _ => info_tab(ui, ctrl, state, new_details),
                 }
             }
@@ -715,6 +721,115 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
     }
 }
 
+fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    ui.column().w_fill().gap(6).children(|ui| {
+        ui.flow().gap(4).children(|ui| {
+            if ui
+                .button(tr_ui(lang, "coach:explain_move"))
+                .icon(IconName::Sparkle)
+                .small()
+                .primary()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainCurrentMove);
+            }
+            if ui
+                .button(tr_ui(lang, "coach:explain_picks"))
+                .icon(IconName::MessageSquare)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainTopPicks);
+            }
+            if ui
+                .button(tr_ui(lang, "coach:stop"))
+                .icon(IconName::Stop)
+                .small()
+                .disabled(!ctrl.coach.running)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::CancelCoach);
+            }
+            if ui
+                .button(tr_ui(lang, "settings"))
+                .icon(IconName::Settings)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                state.modals.request(crate::views::modals::ModalId::CoachSettings);
+            }
+        });
+
+        if !ctrl.coach.title.is_empty() {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text(ctrl.coach.title.clone()).text_sm().font_semibold();
+                if let Some(grade) = ctrl.coach.verdict {
+                    let color = match grade {
+                        kata_ai::VerdictGrade::Great | kata_ai::VerdictGrade::Good => t.success,
+                        kata_ai::VerdictGrade::Ok => t.muted_foreground,
+                        kata_ai::VerdictGrade::Inaccuracy => t.warning,
+                        kata_ai::VerdictGrade::Mistake | kata_ai::VerdictGrade::Blunder => t.danger,
+                    };
+                    badge_pill(ui, grade.label_zh(), color, t.foreground);
+                }
+            });
+        }
+        if !ctrl.coach.verdict_text.is_empty() {
+            ui.text(ctrl.coach.verdict_text.clone()).text_sm();
+        }
+        if let Some(facts) = ctrl.coach.facts.clone() {
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .p(6)
+                    .gap(2)
+                    .bg(t.muted)
+                    .border(1, t.border)
+                    .rounded(t.radius_sm),
+            )
+            .children(|ui| {
+                ui.text(tr_ui(lang, "coach:facts_title"))
+                    .text_size(11.0)
+                    .font_semibold()
+                    .muted();
+                ui.text(format!(
+                    "{}: {} ({})",
+                    tr_ui(lang, "coach:facts_pos"),
+                    facts.position_kind.label_zh(),
+                    facts.gtp
+                ))
+                .text_sm();
+                ui.text(format!(
+                    "{}: {}",
+                    tr_ui(lang, "coach:facts_touch"),
+                    facts.touch_facts.describe_zh()
+                ))
+                .text_sm();
+                ui.text(format!(
+                    "{}: {}",
+                    tr_ui(lang, "coach:facts_corners"),
+                    facts.corner_facts.describe_zh()
+                ))
+                .text_sm()
+                .muted();
+            });
+        }
+        if let Some(err) = ctrl.coach.last_error.clone() {
+            ui.text(err).text_sm().text_color(t.danger);
+        }
+        ui.scroll().w_fill().max_h(160.0).children(|ui| {
+            if !ctrl.coach.display_text.is_empty() {
+                ui.text(ctrl.coach.display_text.clone()).text_sm();
+            } else if ctrl.coach.title.is_empty() {
+                ui.text(tr_ui(lang, "coach:empty_hint")).text_sm().muted();
+            }
+        });
+    });
+}
+
 fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
     // Sync the draft when the current node changes.
@@ -722,10 +837,22 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
         state.note_node = Some(ctrl.game.current);
         state.note_draft = ctrl.current_note();
     }
-    ui.column().gap(4).children(|ui| {
+    ui.column().w_fill().gap(4).children(|ui| {
         ui.textarea(&mut state.note_draft)
             .h(96.0)
             .placeholder(tr_key(lang, "SGF Notes Hint"));
+        if ctrl.records.active_name.is_some() {
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui
+                    .button(tr_ui(lang, "note:save_inplace"))
+                    .icon(IconName::Save)
+                    .small()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::SaveCommentAtCurrent(state.note_draft.clone()));
+                }
+            });
+        }
     });
     // Auto-save on change (P1-10 ⑤). Clearing the note is a change too —
     // without the emptiness guard an emptied draft could never save.

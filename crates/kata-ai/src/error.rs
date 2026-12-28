@@ -12,6 +12,8 @@ pub enum AiError {
     HumanPolicyUnavailable,
     #[error("invalid AI settings: {0}")]
     InvalidSettings(String),
+    #[error("coach pipeline busy")]
+    CoachBusy,
     #[error("core error: {0}")]
     Core(#[from] kata_core::CoreError),
 }

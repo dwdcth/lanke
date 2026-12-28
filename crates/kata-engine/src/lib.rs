@@ -1,6 +1,8 @@
 pub mod client;
+pub mod coach_client;
 pub mod contribute;
 pub mod debug_log;
+pub mod diagnostics;
 pub mod download;
 pub mod error;
 pub mod events;
@@ -10,8 +12,12 @@ pub mod protocol;
 pub mod remote;
 pub mod traits;
 pub mod transport;
+pub mod updater;
 
 pub use client::AnalysisClient;
+pub use coach_client::{
+    CoachChunk, CoachRequest, CoachTransport, LocalLlamaProcess, OpenAiCompatClient, redact_secrets,
+};
 pub use contribute::{
     CONTRIBUTE_CREDENTIALS_FILENAME, CONTRIBUTE_DEFAULT_MAX_GAMES, CONTRIBUTE_GIVE_UP_AFTER,
     CONTRIBUTE_SHOW_RESULT_TIME, ContributeEvent, ContributeEventSink, ContributeGameInfo,
@@ -19,7 +25,14 @@ pub use contribute::{
     classify_contribute_stderr, contribute_credentials_path, parse_contribute_game,
     sanitize_contribute_command, write_contribute_credentials,
 };
-pub use download::{RemoteModelInfo, fetch_katagotraining_models, parse_katagotraining_response};
+pub use diagnostics::{
+    GpuDevice, GpuVendor, WeightVersionError, classify_weight_version_error, detect_system_gpus,
+    probe_katago_backend, probe_llama_devices,
+};
+pub use download::{
+    COACH_MODEL_CATALOG, CoachModelEntry, RemoteModelInfo, coach_model_by_id,
+    coach_model_candidate_urls, fetch_katagotraining_models, parse_katagotraining_response,
+};
 pub use error::EngineError;
 pub use events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
 pub use local::{
@@ -30,6 +43,7 @@ pub use protocol::{AnalysisQuery, AvoidMoves, QueryId, QueryOptions, build_analy
 pub use remote::WebSocketTransport;
 pub use traits::AnalysisEngine;
 pub use transport::{EngineTransport, TransportEvent};
+pub use updater::{ReleaseCheckResult, check_latest_release, parse_release_json, version_is_newer};
 
 use kata_core::{EngineBackend, EngineConfig};
 use std::sync::Arc;

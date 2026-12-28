@@ -11,9 +11,9 @@ use std::sync::mpsc;
 use kata_ai::AiMoveDecision;
 use kata_core::{AppMode, Color, Coord, Move, NodeId, PlayerType, Ruleset};
 use kata_engine::EngineEvent;
-use kata_engine::contribute::{ContributeEvent, ContributeGameInfo};
 #[cfg(unix)]
 use kata_engine::contribute::KataGoContributeEngine;
+use kata_engine::contribute::{ContributeEvent, ContributeGameInfo};
 
 use super::tests::*;
 use crate::actions::{ExtraAnalysisKind, UserAction};

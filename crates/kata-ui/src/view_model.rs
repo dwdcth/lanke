@@ -730,6 +730,8 @@ pub struct TreeNodeView {
     pub auto_undo: Option<bool>,
     pub collapsed_shortcut: bool,
     pub shortcut_target: bool,
+    /// Optional move annotation (`!!` / `!` / `?!` / `?` / `??`) derived by `kata_ai::annotate_game`.
+    pub annotation: Option<kata_ai::MoveAnnotation>,
 }
 
 #[derive(Debug, Clone)]
@@ -744,6 +746,12 @@ impl MoveTreeViewModel {
     pub fn build(ctrl: &AppController) -> Self {
         let tree = &ctrl.game.tree;
         let current_path: Vec<NodeId> = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+        let annotation_map: std::collections::HashMap<NodeId, kata_ai::MoveAnnotation> =
+            kata_ai::annotate_game(tree, &kata_ai::AnnotationThresholds::default())
+                .into_iter()
+                .filter(|a| a.annotation != kata_ai::MoveAnnotation::Normal)
+                .map(|a| (a.node_id, a.annotation))
+                .collect();
         let mut nodes = Vec::with_capacity(tree.nodes.len());
         let mut next_free_row: usize = 0;
         // Iterative DFS: (node, row, is-mainline). The first (main) child
@@ -778,6 +786,7 @@ impl MoveTreeViewModel {
                 auto_undo: node.auto_undo,
                 collapsed_shortcut: node.shortcut_from.is_some(),
                 shortcut_target: !node.shortcuts_to.is_empty(),
+                annotation: annotation_map.get(&nid).copied(),
             });
             let children = tree.ordered_children(nid);
             // Push in reverse so the main (first) child is processed first.
@@ -829,6 +838,11 @@ pub struct InfoViewModel {
     pub status: String,
     /// Formatted analysis detail (`Game::format_comment_lang`).
     pub detail_comment: String,
+    // --- Phase A additions ---
+    pub in_draft: bool,
+    pub can_undo_delete_branch: bool,
+    pub eval_settled: bool,
+    pub current_annotation: Option<kata_ai::MoveAnnotation>,
 }
 
 impl InfoViewModel {
@@ -880,12 +894,19 @@ impl InfoViewModel {
             },
             ctrl.config.general.parsed_lang(),
         );
+        let visits = analysis.root_visits();
+        let current_annotation =
+            kata_ai::annotate_game(&game.tree, &kata_ai::AnnotationThresholds::default())
+                .into_iter()
+                .find(|a| a.node_id == game.current)
+                .map(|a| a.annotation)
+                .filter(|&a| a != kata_ai::MoveAnnotation::Normal);
         Self {
             move_number: node.depth,
             next_player: next,
             score_lead: analysis.score(),
             winrate: analysis.winrate(),
-            visits: analysis.root_visits(),
+            visits,
             queries_remaining: ctrl.queries_remaining,
             engine_busy: busy,
             candidates,
@@ -893,6 +914,10 @@ impl InfoViewModel {
             ai_thoughts: node.ai_thoughts.clone(),
             status: ctrl.status_message.clone(),
             detail_comment,
+            in_draft: game.is_in_draft(),
+            can_undo_delete_branch: ctrl.last_deleted_branch.is_some(),
+            eval_settled: ctrl.is_eval_settled(visits),
+            current_annotation,
         }
     }
 }

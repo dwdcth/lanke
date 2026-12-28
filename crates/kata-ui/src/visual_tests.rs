@@ -746,3 +746,62 @@ fn visual_14_zen_mode() {
     app.ui.zen_mode = 2;
     snapshot_scene("14_zen_mode.png", &mut app, true, 10.0, 800);
 }
+
+/// Phase A: studio panel Coach tab showing offline verified geometric facts
+/// and verdict without requiring any running LLM backend.
+#[test]
+fn visual_15_coach_tab() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::ExplainCurrentMove);
+    let mut app = studio_app(ctrl, true);
+    app.ui.set_info_tab_index(2); // Coach tab
+    snapshot_scene("15_coach_tab.png", &mut app, true, 10.0, 800);
+}
+
+/// Phase A: RecordLibrary right-side `ui.sheet` with sample records in a
+/// temp dir (zero `~/.katrain` touches) and review/coach badges.
+#[test]
+fn visual_16_sheet_records() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("kata_rs_vis_records_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp records dir");
+    let _ = std::fs::write(
+        dir.join("古谱名局_当湖十局.sgf"),
+        "(;GM[1]FF[4]SZ[19]RU[ancient-area]KM[0]PB[范西屏]PW[施襄夏]GN[当湖十局选段];B[pd];W[dp])",
+    );
+    let _ = std::fs::write(
+        dir.join("AlphaGo_vs_Lee_G4.sgf"),
+        "(;GM[1]FF[4]SZ[19]RU[chinese]KM[7.5]PB[AlphaGo]PW[Lee Sedol]GN[神之一手复盘];B[pd];W[dp])",
+    );
+    let _ = std::fs::write(dir.join("AlphaGo_vs_Lee_G4.review.json"), "{}");
+    let _ = std::fs::write(dir.join("AlphaGo_vs_Lee_G4.coach.json"), r#"{"cv":10}"#);
+
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Records);
+    snapshot_scene("16_sheet_records.png", &mut app, false, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase A: Coach & Diagnostics modal (LocalLlama backend showing CC BY-NC 4.0
+/// notice, LoGos-7B catalog, diagnostics lines, update status & pinned footer).
+#[test]
+fn visual_17_modal_coach_diag() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.coach.backend = kata_core::CoachBackend::LocalLlama;
+    ctrl.config.coach.llama_server_path = "/usr/local/bin/llama-server".into();
+    ctrl.config.coach.model_path = "/models/LoGos-7B-Dyn-4.8bpw.gguf".into();
+    ctrl.coach.compat_lines = vec![
+        "GPU: Nvidia RTX 2080 Ti (22528 MB)".into(),
+        "KataGo: KataGo v1.16.0 OpenCL".into(),
+        "llama-server: CUDA0: RTX 2080 Ti".into(),
+    ];
+    ctrl.coach.update_status = Some("已是最新版本（v0.1.0）".into());
+    let mut app = studio_app(ctrl, true);
+    app.ui.modals.request(ModalId::CoachSettings);
+    snapshot_scene("17_modal_coach_diag.png", &mut app, true, 8.0, 500);
+}

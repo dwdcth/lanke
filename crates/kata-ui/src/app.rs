@@ -48,6 +48,10 @@ pub struct FileUiState {
     pub open_request: bool,
     /// One-shot trigger for the "save SGF as" system file dialog.
     pub save_request: bool,
+    /// Phase A: one-shot triggers for records import & coach binary/model browsers.
+    pub import_records_request: bool,
+    pub llama_server_request: bool,
+    pub coach_model_request: bool,
 }
 
 impl Default for AppUiState {
@@ -84,6 +88,10 @@ impl AppUiState {
     }
 }
 
+type CachedLlama = Arc<
+    std::sync::Mutex<Option<(String, String, u16, Arc<kata_engine::LocalLlamaProcess>)>>,
+>;
+
 pub struct KataApp {
     pub controller: AppController,
     tx: std::sync::mpsc::Sender<AppMsg>,
@@ -94,6 +102,10 @@ pub struct KataApp {
     /// its own mpsc channel plus a direct wake instead of a new AppMsg).
     waker: Option<cpui::Waker>,
     fetch_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
+    /// Lazily started local `llama-server` process reused across coach queries.
+    coach_llama: CachedLlama,
+    /// Signals in-flight coach workers to shut down newly spawned servers on exit.
+    coach_shutdown: Arc<std::sync::atomic::AtomicBool>,
     pub ui: AppUiState,
     /// Board view model snapshot computed in `ui` for `paint`.
     board_vm: BoardViewModel,
@@ -124,6 +136,8 @@ impl KataApp {
             bus: None,
             waker: None,
             fetch_rx: None,
+            coach_llama: Arc::new(std::sync::Mutex::new(None)),
+            coach_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ui: AppUiState::new(),
             board_vm,
             start_sgf,
@@ -196,16 +210,56 @@ impl KataApp {
             engine.config_path = p.display().to_string();
             engine.config_autofilled = true;
         }
+        // Phase A: unconditional polling for records import & coach browsers.
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_RECORDS_IMPORT)
+            && !paths.is_empty()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ImportRecords(paths.to_vec()));
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::coach::FD_LLAMA_SERVER)
+            && let Some(p) = paths.first()
+        {
+            self.ui.modals.coach.llama_server_path = p.display().to_string();
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::coach::FD_COACH_MODEL)
+            && let Some(p) = paths.first()
+        {
+            self.ui.modals.coach.model_path = p.display().to_string();
+        }
 
         // One-shot triggers for opening the dialogs.
         let lang = self.controller.config.general.parsed_lang();
         if std::mem::take(&mut self.ui.file.open_request) {
-            // M9-26: the open filter accepts all three replay formats.
+            // M9-26 / Phase A: accept .sgf / .ngf / .gib / .zgf replays.
             ui.show_file_dialog(
                 FD_SGF_OPEN,
                 cpui::FileDialog::open_file()
                     .title(crate::i18n::tr_ui(lang, "sgf_open_title"))
-                    .filter("SGF/NGF/GIB", &["sgf", "ngf", "gib"]),
+                    .filter("SGF/NGF/GIB/ZGF", &["sgf", "ngf", "gib", "zgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.import_records_request) {
+            ui.show_file_dialog(
+                modals::records::FD_RECORDS_IMPORT,
+                cpui::FileDialog::open_files()
+                    .title(crate::i18n::tr_ui(lang, "records:import_title"))
+                    .filter("SGF/NGF/GIB/ZGF", &["sgf", "ngf", "gib", "zgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.llama_server_request) {
+            ui.show_file_dialog(
+                modals::coach::FD_LLAMA_SERVER,
+                cpui::FileDialog::open_file()
+                    .title(crate::i18n::tr_ui(lang, "coach:llama_select_title")),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.coach_model_request) {
+            ui.show_file_dialog(
+                modals::coach::FD_COACH_MODEL,
+                cpui::FileDialog::open_file()
+                    .title(crate::i18n::tr_ui(lang, "coach:model_select_title"))
+                    .filter("GGUF", &["gguf"]),
             );
         }
         if std::mem::take(&mut self.ui.file.save_request) {
@@ -224,12 +278,13 @@ impl KataApp {
             ui.show_file_dialog(FD_SGF_SAVE, dialog);
         }
 
-        // M9-26: drag & drop loading accepts .sgf / .ngf / .gib replays.
+        // M9-26 / Phase A: drag & drop loading accepts .sgf / .ngf / .gib / .zgf.
         for path in ui.dropped_files().to_vec() {
             if path.extension().is_some_and(|e| {
                 e.eq_ignore_ascii_case("sgf")
                     || e.eq_ignore_ascii_case("ngf")
                     || e.eq_ignore_ascii_case("gib")
+                    || e.eq_ignore_ascii_case("zgf")
             }) {
                 self.controller
                     .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
@@ -296,9 +351,14 @@ impl KataApp {
         let contribute_active = self.controller.contribute_status().is_some();
         if timer_active || self.controller.animating_pv.is_some() {
             ui.request_repaint_after(Duration::from_millis(80));
-        } else if contribute_active || !self.controller.contribute.active_games.is_empty() {
-            // M5-52: contribute needs a steady frame cadence (also while
-            // buffered games remain after the engine died).
+        } else if contribute_active
+            || !self.controller.contribute.active_games.is_empty()
+            || self.controller.coach.running
+            || self.controller.coach.compat_running
+            || self.controller.coach.update_running
+        {
+            // M5-52 / Phase A: steady frame cadence for contribute, coach stream,
+            // diagnostics & manual update checks.
             ui.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -349,8 +409,7 @@ impl KataApp {
                 let res =
                     kata_engine::download::install_katago_bundle(&opts, &cancel, move |progress| {
                         progress_bus.send(AppMsg::DownloadProgress(progress))
-                    })
-                    .map_err(|e| e.to_string());
+                    });
                 bus.send(AppMsg::DownloadFinished(res));
             });
         if let Err(e) = spawned {
@@ -419,6 +478,319 @@ impl KataApp {
                 self.fetch_rx = None;
                 self.ui.modals.settings.download.fetch_running = false;
             }
+        }
+    }
+
+    /// Non-blocking eviction of any cached `LocalLlamaProcess` (never stalls UI thread).
+    fn evict_cached_llama_nonblocking(&self) {
+        let evicted = self
+            .coach_llama
+            .try_lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some((_, _, _, proc)) = evicted {
+            proc.shutdown();
+        }
+    }
+
+    fn evict_cached_llama_if_mismatch(&self) {
+        let cfg = &self.controller.config.coach;
+        if cfg.backend != kata_core::CoachBackend::LocalLlama {
+            self.evict_cached_llama_nonblocking();
+            return;
+        }
+        let evicted = self.coach_llama.try_lock().ok().and_then(|mut guard| {
+            let mismatch = guard.as_ref().is_some_and(|(s, m, p, _)| {
+                s != &cfg.llama_server_path || m != &cfg.model_path || *p != cfg.port
+            });
+            if mismatch { guard.take() } else { None }
+        });
+        if let Some((_, _, _, proc)) = evicted {
+            proc.shutdown();
+        }
+    }
+
+    fn poll_coach_jobs(&mut self) {
+        self.evict_cached_llama_if_mismatch();
+        let Some(job) = self.controller.coach.pending_job.take() else {
+            return;
+        };
+        let Some(bus) = self.bus.clone() else {
+            self.controller
+                .on_coach_chunk(crate::controller::CoachChunkUpdate {
+                    game_gen: job.game_gen,
+                    job_epoch: job.job_epoch,
+                    node_id: job.node_id,
+                    delta: String::new(),
+                    done: true,
+                    error: Some("UI 消息总线未就绪".into()),
+                    expected_coord: job.expected_coord,
+                    prefill: job.prefill,
+                });
+            return;
+        };
+        let cached_llama = Arc::clone(&self.coach_llama);
+        let coach_shutdown = Arc::clone(&self.coach_shutdown);
+        let fallback_game_gen = job.game_gen;
+        let fallback_job_epoch = job.job_epoch;
+        let fallback_node_id = job.node_id;
+        let fallback_coord = job.expected_coord.clone();
+        let fallback_prefill = job.prefill.clone();
+        let spawned = std::thread::Builder::new()
+            .name("coach-worker".into())
+            .spawn(move || {
+                use kata_engine::CoachTransport;
+                use std::sync::atomic::Ordering;
+                let stream_bus = bus.clone();
+                let exp_coord = job.expected_coord.clone();
+                let prefill = job.prefill.clone();
+                let exp_coord_done = job.expected_coord;
+                let prefill_done = job.prefill;
+                let res: Result<String, kata_engine::EngineError> = match job.config.backend {
+                    kata_core::CoachBackend::Disabled => Ok(String::new()),
+                    kata_core::CoachBackend::LocalLlama => {
+                        let key = (
+                            job.config.llama_server_path.clone(),
+                            job.config.model_path.clone(),
+                            job.config.port,
+                        );
+                        // Lock briefly to reuse/evict, then RELEASE before slow `start()`
+                        // (which polls `/health` for up to 180s).
+                        let (existing, stale) = {
+                            let mut guard =
+                                cached_llama.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some((s, m, p, proc)) = guard.as_ref()
+                                && s == &key.0
+                                && m == &key.1
+                                && *p == key.2
+                            {
+                                (Some(Arc::clone(proc)), None)
+                            } else {
+                                (None, guard.take())
+                            }
+                        };
+                        if let Some((_, _, _, old_proc)) = stale {
+                            old_proc.shutdown();
+                        }
+                        let proc_res = match existing {
+                            Some(proc) => Ok(proc),
+                            None => kata_engine::LocalLlamaProcess::start(&job.config).and_then(
+                                |proc| {
+                                    let arc = Arc::new(proc);
+                                    if coach_shutdown.load(Ordering::Acquire)
+                                        || job.cancel.load(Ordering::Acquire)
+                                    {
+                                        arc.shutdown();
+                                        return Err(kata_engine::EngineError::Cancelled);
+                                    }
+                                    let mut guard = cached_llama
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if coach_shutdown.load(Ordering::Acquire) {
+                                        drop(guard);
+                                        arc.shutdown();
+                                        return Err(kata_engine::EngineError::Cancelled);
+                                    }
+                                    if let Some((_, _, _, prev)) = guard.replace((
+                                        key.0,
+                                        key.1,
+                                        key.2,
+                                        Arc::clone(&arc),
+                                    )) {
+                                        drop(guard);
+                                        prev.shutdown();
+                                    }
+                                    Ok(arc)
+                                },
+                            ),
+                        };
+                        match proc_res {
+                            Ok(proc) => proc.stream_completion(
+                                &job.request,
+                                &job.cancel,
+                                &mut |chunk| {
+                                    if !chunk.delta.is_empty() {
+                                        stream_bus.send(AppMsg::CoachChunk {
+                                            game_gen: job.game_gen,
+                                            job_epoch: job.job_epoch,
+                                            node_id: job.node_id,
+                                            delta: chunk.delta,
+                                            done: false,
+                                            error: None,
+                                            expected_coord: exp_coord.clone(),
+                                            prefill: prefill.clone(),
+                                        });
+                                    }
+                                },
+                            ),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    kata_core::CoachBackend::OpenAiCompat => {
+                        match kata_engine::OpenAiCompatClient::new(&job.config) {
+                            Ok(client) => client.stream_completion(
+                                &job.request,
+                                &job.cancel,
+                                &mut |chunk| {
+                                    if !chunk.delta.is_empty() {
+                                        stream_bus.send(AppMsg::CoachChunk {
+                                            game_gen: job.game_gen,
+                                            job_epoch: job.job_epoch,
+                                            node_id: job.node_id,
+                                            delta: chunk.delta,
+                                            done: false,
+                                            error: None,
+                                            expected_coord: exp_coord.clone(),
+                                            prefill: prefill.clone(),
+                                        });
+                                    }
+                                },
+                            ),
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                match res {
+                    Ok(_) => bus.send(AppMsg::CoachChunk {
+                        game_gen: job.game_gen,
+                        job_epoch: job.job_epoch,
+                        node_id: job.node_id,
+                        delta: String::new(),
+                        done: true,
+                        error: None,
+                        expected_coord: exp_coord_done,
+                        prefill: prefill_done,
+                    }),
+                    Err(kata_engine::EngineError::Cancelled) => {}
+                    Err(e) => bus.send(AppMsg::CoachChunk {
+                        game_gen: job.game_gen,
+                        job_epoch: job.job_epoch,
+                        node_id: job.node_id,
+                        delta: String::new(),
+                        done: true,
+                        error: Some(kata_engine::redact_secrets(&e.to_string())),
+                        expected_coord: exp_coord_done,
+                        prefill: prefill_done,
+                    }),
+                }
+            });
+        if let Err(e) = spawned {
+            self.controller
+                .on_coach_chunk(crate::controller::CoachChunkUpdate {
+                    game_gen: fallback_game_gen,
+                    job_epoch: fallback_job_epoch,
+                    node_id: fallback_node_id,
+                    delta: String::new(),
+                    done: true,
+                    error: Some(e.to_string()),
+                    expected_coord: fallback_coord,
+                    prefill: fallback_prefill,
+                });
+        }
+    }
+
+    fn poll_compat_check(&mut self) {
+        if !std::mem::take(&mut self.controller.coach.compat_requested)
+            || self.controller.coach.compat_running
+        {
+            return;
+        }
+        let Some(bus) = self.bus.clone() else {
+            return;
+        };
+        let lang = self.controller.config.general.parsed_lang();
+        let katago_cfg = self.controller.config.engine.katago.clone();
+        let llama_cfg = self.controller.config.coach.llama_server_path.clone();
+        self.controller.coach.compat_running = true;
+        let spawned = std::thread::Builder::new()
+            .name("compat-check".into())
+            .spawn(move || {
+                let mut lines = Vec::new();
+                let gpus = kata_engine::detect_system_gpus();
+                if gpus.is_empty() {
+                    lines.push(crate::i18n::tr_ui(lang, "diag:no_gpu"));
+                } else {
+                    for gpu in gpus {
+                        lines.push(format!(
+                            "GPU: {:?} {} [{}]",
+                            gpu.vendor, gpu.name, gpu.backend_hint
+                        ));
+                    }
+                }
+                if let Ok(exe) = kata_engine::local::find_katago(&katago_cfg) {
+                    match kata_engine::probe_katago_backend(&exe) {
+                        Ok(info) => {
+                            let one_line = info.lines().next().unwrap_or(&info);
+                            lines.push(
+                                crate::i18n::tr_ui(lang, "diag:katago_ok")
+                                    .replace("{info}", one_line),
+                            );
+                        }
+                        Err(e) => lines.push(
+                            crate::i18n::tr_ui(lang, "diag:katago_err")
+                                .replace("{err}", &e.to_string()),
+                        ),
+                    }
+                }
+                let llama_trimmed = llama_cfg.trim();
+                if !llama_trimmed.is_empty() {
+                    let exe = PathBuf::from(kata_engine::local::expand_home(llama_trimmed));
+                    match kata_engine::probe_llama_devices(&exe) {
+                        Ok(devs) => {
+                            let summary = if devs.is_empty() {
+                                "-".to_string()
+                            } else {
+                                devs.join(" | ")
+                            };
+                            lines.push(
+                                crate::i18n::tr_ui(lang, "diag:llama_ok")
+                                    .replace("{info}", &summary),
+                            );
+                        }
+                        Err(e) => lines.push(
+                            crate::i18n::tr_ui(lang, "diag:llama_err")
+                                .replace("{err}", &e.to_string()),
+                        ),
+                    }
+                }
+                bus.send(AppMsg::CompatCheckFinished(lines));
+            });
+        if spawned.is_err() {
+            self.controller.coach.compat_running = false;
+        }
+    }
+
+    fn poll_update_check(&mut self) {
+        if !std::mem::take(&mut self.controller.coach.update_requested)
+            || self.controller.coach.update_running
+        {
+            return;
+        }
+        let Some(bus) = self.bus.clone() else {
+            return;
+        };
+        self.controller.coach.update_running = true;
+        let current = env!("CARGO_PKG_VERSION");
+        let repo = self
+            .controller
+            .config
+            .general
+            .extra
+            .get("update_repo")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("hanhuo-org/kata_rs")
+            .to_string();
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let res = kata_engine::check_latest_release(current, &repo)
+                    .map_err(|e| e.to_string());
+                bus.send(AppMsg::UpdateCheckFinished(res));
+            });
+        if spawned.is_err() {
+            self.controller.coach.update_running = false;
         }
     }
 }
@@ -503,19 +875,68 @@ impl App for KataApp {
                             self.controller.status_message = summary;
                         }
                         Err(err) => {
-                            if err == "下载已取消" {
+                            if matches!(err, kata_engine::EngineError::Cancelled) {
                                 dl.last_error = None;
                                 dl.last_summary = Some(crate::i18n::tr_ui(lang, "dl:cancelled"));
                                 self.controller.status_message =
                                     crate::i18n::tr_ui(lang, "dl:cancelled-status");
                             } else {
+                                let msg = err.to_string();
                                 dl.last_summary = None;
-                                dl.last_error = Some(err.clone());
+                                dl.last_error = Some(msg.clone());
                                 self.controller.status_message =
-                                    crate::i18n::tr_ui(lang, "dl:failed").replace("{err}", &err);
+                                    crate::i18n::tr_ui(lang, "dl:failed").replace("{err}", &msg);
                             }
                         }
                     }
+                }
+                AppMsg::CoachChunk {
+                    game_gen,
+                    job_epoch,
+                    node_id,
+                    delta,
+                    done,
+                    error,
+                    expected_coord,
+                    prefill,
+                } => {
+                    self.controller
+                        .on_coach_chunk(crate::controller::CoachChunkUpdate {
+                            game_gen,
+                            job_epoch,
+                            node_id,
+                            delta,
+                            done,
+                            error,
+                            expected_coord,
+                            prefill,
+                        });
+                }
+                AppMsg::CompatCheckFinished(lines) => {
+                    self.controller.coach.compat_running = false;
+                    self.controller.coach.compat_lines = lines;
+                }
+                AppMsg::UpdateCheckFinished(res) => {
+                    let lang = self.controller.config.general.parsed_lang();
+                    self.controller.coach.update_running = false;
+                    let cur = env!("CARGO_PKG_VERSION");
+                    if res.is_ok() {
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        self.controller.config.general.last_update_check_ms = now_ms;
+                        self.controller.persist_config();
+                    }
+                    self.controller.coach.update_status = Some(match res {
+                        Ok(info) if info.has_update => crate::i18n::tr_ui(lang, "update:available")
+                            .replace("{latest}", &info.latest_version)
+                            .replace("{cur}", cur),
+                        Ok(_) => {
+                            crate::i18n::tr_ui(lang, "update:up_to_date").replace("{cur}", cur)
+                        }
+                        Err(err) => crate::i18n::tr_ui(lang, "update:failed").replace("{err}", &err),
+                    });
                 }
             }
         }
@@ -643,6 +1064,9 @@ impl App for KataApp {
         self.sidebar_w = sidebar_w;
         self.poll_download_requests();
         self.poll_fetch_list_requests();
+        self.poll_coach_jobs();
+        self.poll_compat_check();
+        self.poll_update_check();
         self.controller.end_deferred_frame();
         self.flush_pending_sounds();
     }
@@ -672,6 +1096,14 @@ impl App for KataApp {
             engine.shutdown();
         }
         self.controller.engine = None;
+        self.coach_shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(cancel) = self.controller.coach.cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.controller.coach.running = false;
+        self.controller.coach.pending_job = None;
+        self.evict_cached_llama_nonblocking();
         true
     }
 

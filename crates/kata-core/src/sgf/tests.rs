@@ -862,3 +862,57 @@ fn decode_sgf_bytes_prefers_ca_label_over_detection() {
     let tree = parse_sgf(&text).unwrap();
     assert_eq!(tree.node(tree.root).get_property("PB"), Some("黑棋"));
 }
+
+#[test]
+fn parse_zgf_accepts_sgf_text_with_defaults() {
+    use crate::sgf::formats::parse_zgf;
+    use crate::sgf::formats::parse_zgf_with_default_ruleset;
+
+    let zgf = "(;GM[1]FF[4]SZ[19]KM[0.0];B[pd];W[dp])";
+    let tree = parse_zgf(zgf).unwrap();
+    assert_eq!(tree.board_size, BoardSize::square(19));
+    // no RU in the record: the product default (Chinese) is written back
+    assert!(matches!(tree.ruleset, Ruleset::Chinese));
+    assert_eq!(
+        tree.node(tree.root).children.len(),
+        1,
+        "main line starts at the root"
+    );
+    // caller-supplied default ruleset inherits instead
+    let tree = parse_zgf_with_default_ruleset(zgf, Ruleset::Japanese).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::Japanese));
+    // leading whitespace is tolerated (trimmed before the '(' check)
+    let tree = parse_zgf("   \n(;GM[1];B[dd])").unwrap();
+    assert!(tree.node(tree.root).children.len() == 1);
+}
+
+#[test]
+fn parse_zgf_rejects_garbage() {
+    use crate::sgf::formats::parse_zgf;
+
+    for garbage in ["hello world", "", "GM[1];B[dd]", " (;", ";B[dd])"] {
+        assert!(parse_zgf(garbage).is_err(), "{garbage:?} must be rejected");
+    }
+}
+
+#[test]
+fn parse_game_file_routes_zgf_extension() {
+    use crate::sgf::formats::parse_game_file;
+
+    let dir = std::env::temp_dir().join(format!("kata-core-zgf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("zen.zgf");
+    std::fs::write(
+        &path,
+        b"(;GM[1]FF[4]SZ[19]RU[ancient-area]KM[0];B[pd];W[dp])",
+    )
+    .unwrap();
+    let tree = parse_game_file(&path).unwrap();
+    assert!(matches!(tree.ruleset, Ruleset::AncientArea));
+    assert_eq!(tree.komi, 0.0);
+    // 垃圾内容走 .zgf 路由同样报错
+    std::fs::write(&path, b"not a zgf at all").unwrap();
+    assert!(parse_game_file(&path).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

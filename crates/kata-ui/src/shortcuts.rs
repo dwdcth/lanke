@@ -153,6 +153,21 @@ pub fn handle(
     if ui.shortcut_pressed(Shortcut::new('n').shift()) {
         ctrl.dispatch(UserAction::PrevMistake);
     }
+    // Phase A: [ / ] jump to previous / next blunder turning point.
+    if ui.shortcut_pressed(Shortcut::new('[')) {
+        ctrl.dispatch(UserAction::PrevBlunder);
+    }
+    if ui.shortcut_pressed(Shortcut::new(']')) {
+        ctrl.dispatch(UserAction::NextBlunder);
+    }
+    // Phase A: Ctrl+Shift+Z restores the most recently deleted branch.
+    if ui.shortcut_pressed(Shortcut::command('z').shift()) {
+        ctrl.dispatch(UserAction::UndoDeleteBranch);
+    }
+    // Phase A: Shift+T toggles isolated Draft (试下推演) mode.
+    if ui.shortcut_pressed(Shortcut::new('t').shift()) {
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+    }
     // PageUp: make the current node mainline.
     if ui.key_pressed(Key::PageUp) {
         ctrl.dispatch(UserAction::MakeMainline(ctrl.game.current));

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use kata_ai::{AiMovePlan, AiRegistry, format_rank_label};
 use kata_core::types::GTP_COLS;
 use kata_core::{
-    AnalysisData, AnalysisResponse, BoardSize, Color, Config, Coord, EngineConfig, Game, GameTree,
-    Lang, Move, MoveInfo, NodeId, PlayerType, RootInfo, Ruleset, SgfSaveOptions,
-    format_visits, parse_sgf, serialize_sgf,
+    AnalysisData, AnalysisResponse, BoardSize, BranchTrash, Color, Config, Coord, EngineConfig,
+    Game, GameTree, Lang, Move, MoveInfo, NodeId, PlayerType, RecordLibrary, RootInfo, Ruleset,
+    SgfSaveOptions, format_visits, parse_sgf, serialize_sgf,
 };
 use kata_engine::{
     AnalysisEngine, EngineError, EngineEvent, EngineStatus, ProtocolCapabilities, QueryId,
@@ -59,6 +59,10 @@ pub struct McpConfig {
     pub sync_sgf_path: Option<PathBuf>,
     /// Optional RNG seed for deterministic AI move selection in tests.
     pub rng_seed: Option<u64>,
+    /// Optional root directory of the local record library (`records_*` tools).
+    /// Resolution order when `None`: `config.records.dir` (if non-empty), then
+    /// `~/.katrain/records`.
+    pub records_root: Option<PathBuf>,
 }
 
 impl Default for McpConfig {
@@ -69,6 +73,7 @@ impl Default for McpConfig {
             analysis_timeout: DEFAULT_ANALYSIS_TIMEOUT,
             sync_sgf_path: None,
             rng_seed: None,
+            records_root: None,
         }
     }
 }
@@ -78,6 +83,12 @@ pub struct McpGameSession {
     pub games: BTreeMap<String, Game>,
     pub active_game_id: String,
     pub ai_registry: AiRegistry,
+    /// Local record library backing the `records_*` tools and the
+    /// `kata://records/index` resource. `RecordLibrary::new` performs zero IO.
+    pub records: RecordLibrary,
+    /// Most recent undoable branch deletion of the active slot (single undo
+    /// slot for `branch_action`'s `undo_delete_branch`).
+    pub last_trash: Option<BranchTrash>,
     engine: Option<Arc<dyn AnalysisEngine>>,
     events_rx: Option<mpsc::Receiver<EngineEvent>>,
     analysis_timeout: Duration,
@@ -125,11 +136,23 @@ impl McpGameSession {
             None => StdRng::from_entropy(),
         };
 
+        // Record library root: explicit override > configured dir > user home.
+        let records_root = mcp_cfg
+            .records_root
+            .or_else(|| {
+                let dir = config.records.dir.trim();
+                (!dir.is_empty()).then(|| PathBuf::from(dir))
+            })
+            .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("records")))
+            .unwrap_or_else(|| PathBuf::from(".katrain/records"));
+
         Ok(Self {
             config,
             games,
             active_game_id: "default".to_string(),
             ai_registry: AiRegistry::with_builtin_strategies(),
+            records: RecordLibrary::new(records_root),
+            last_trash: None,
             engine,
             events_rx,
             analysis_timeout: mcp_cfg.analysis_timeout,
@@ -151,6 +174,14 @@ impl McpGameSession {
 
     pub fn has_engine(&self) -> bool {
         self.engine.is_some()
+    }
+
+    /// Tell the attached engine (if any) a brand-new game was loaded — the
+    /// external mirror of the internal call inside `load_sgf_into`.
+    pub fn notify_engine_new_game(&self) {
+        if let Some(eng) = &self.engine {
+            eng.on_new_game();
+        }
     }
 
     pub fn engine_status(&self) -> Option<EngineStatus> {
@@ -447,13 +478,8 @@ impl McpGameSession {
                 let ai_req_id = self.next_ai_req;
                 self.next_ai_req += 1;
                 // Do NOT overwrite node's regular analysis with PDA/antiMirror/1-visit AI query.
-                let resp = self.run_analysis_blocking(
-                    Some(&gid),
-                    node_id,
-                    opts,
-                    false,
-                    Some(ai_req_id),
-                )?;
+                let resp =
+                    self.run_analysis_blocking(Some(&gid), node_id, opts, false, Some(ai_req_id))?;
                 let standalone = analysis_data_from_response(&resp);
                 let game = self
                     .games
@@ -769,8 +795,7 @@ impl AnalysisEngine for HeuristicMockEngine {
                 let dx = x.min(size.x - 1 - x) as f64;
                 let dy = y.min(size.y - 1 - y) as f64;
                 let target_line = if size.x >= 13 { 3.0 } else { 2.0 };
-                let line_score =
-                    1.0 / (1.0 + (dx - target_line).abs() + (dy - target_line).abs());
+                let line_score = 1.0 / (1.0 + (dx - target_line).abs() + (dy - target_line).abs());
                 let tie = ((x as usize * 31 + y as usize * 17) % 97) as f64 * 1e-4;
                 scored.push((line_score + tie, mv));
             }
@@ -779,7 +804,11 @@ impl AnalysisEngine for HeuristicMockEngine {
 
         let total_sq = size.len();
         let mut policy = vec![-1.0_f32; total_sq + 1];
-        let weight_sum: f64 = scored.iter().map(|(s, _)| s.max(1e-4)).sum::<f64>().max(1.0);
+        let weight_sum: f64 = scored
+            .iter()
+            .map(|(s, _)| s.max(1e-4))
+            .sum::<f64>()
+            .max(1.0);
         for &(score, mv) in &scored {
             if let Some(c) = mv.coords {
                 let idx = (size.y - 1 - c.y) as usize * size.x as usize + c.x as usize;
@@ -800,8 +829,8 @@ impl AnalysisEngine for HeuristicMockEngine {
             })
             .collect();
 
-        let root_score = (board.prisoners_white as f64 - board.prisoners_black as f64)
-            - tree.komi * 0.2;
+        let root_score =
+            (board.prisoners_white as f64 - board.prisoners_black as f64) - tree.komi * 0.2;
         let root_wr = (0.5 + root_score * 0.02).clamp(0.05, 0.95);
 
         let mut move_infos = Vec::new();

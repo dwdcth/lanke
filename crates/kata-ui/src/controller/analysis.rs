@@ -289,7 +289,9 @@ impl AppController {
             opts.priority = -1_000_000; // PRIORITY literal (game.py:637)
             opts.time_limit = false;
             opts.report_every = None;
-            self.request_node_analysis(node, opts);
+            if self.request_node_analysis(node, opts) {
+                self.force_overwrite_nodes.insert(node);
+            }
         }
         match move_range {
             Some((a, b)) => self.set_status(format!("区间分析 {a}-{b}: {visits} 计算量")),
@@ -614,6 +616,11 @@ impl AppController {
         {
             return;
         }
+        // Bounds guard: `exit_draft` / tree replacements can shrink `nodes`
+        // while an older query is still in flight.
+        if node_id.0 >= self.game.tree.nodes.len() {
+            return;
+        }
         // A pending-AI query result feeds ONLY the strategy selection: it must
         // never overwrite `node.analysis` (P0-6).
         let pending_ai = ai_request_id.is_some_and(|id| {
@@ -623,14 +630,27 @@ impl AppController {
         });
         if !pending_ai {
             let additional_moves = find_alternatives;
-            self.game.tree.set_analysis(
-                node_id,
-                &response,
-                refine_move,
-                additional_moves,
-                region_of_interest,
-                partial,
-            );
+            // Never let a lower-visit non-refine/ROI/alternatives result
+            // clobber a higher-visit node analysis, EXCEPT when an explicit
+            // `reanalyze_game` request queued this node.
+            let incoming_visits = response.root_info.as_ref().map_or(0, |r| r.visits);
+            let existing_visits = self.game.tree.node(node_id).analysis.root_visits();
+            let forced = !partial && self.force_overwrite_nodes.remove(&node_id);
+            let skip_stale_low_visits = !forced
+                && !additional_moves
+                && refine_move.is_none()
+                && region_of_interest.is_none()
+                && existing_visits > incoming_visits;
+            if !skip_stale_low_visits {
+                self.game.tree.set_analysis(
+                    node_id,
+                    &response,
+                    refine_move,
+                    additional_moves,
+                    region_of_interest,
+                    partial,
+                );
+            }
             if !partial {
                 self.update_visit_rate(node_id);
             }

@@ -13,7 +13,13 @@ use crate::actions::UserAction;
 
 mod actions;
 mod analysis;
+mod coach;
 mod contribute;
+mod draft;
+mod records;
+
+pub use coach::{CoachChunkUpdate, CoachControllerState, PendingCoachJob};
+pub use records::RecordsControllerState;
 
 /// Error report for the engine-recovery dialog.
 #[derive(Debug, Clone)]
@@ -151,6 +157,16 @@ pub struct AppController {
     /// M5-45: data dir backing the contribute engine (`~/.katrain` in
     /// production); tests inject a temp directory.
     pub contribute_data_dir: Option<std::path::PathBuf>,
+    // --- Phase A (RapaceGo + Zen fusion) ---
+    /// Most recently deleted branch token (undoable if `tree_gen` still matches).
+    pub last_deleted_branch: Option<kata_core::BranchTrash>,
+    /// Local RecordLibrary state (injectable `dir_override` for tests).
+    pub records: RecordsControllerState,
+    /// Coach (讲棋) facts, verdict, streaming text & diagnostics/update triggers.
+    pub coach: CoachControllerState,
+    /// Nodes queued by an explicit `reanalyze_game` request, allowed to overwrite
+    /// higher-visit existing analyses once when their final result arrives.
+    pub(crate) force_overwrite_nodes: std::collections::HashSet<NodeId>,
 }
 
 impl AppController {
@@ -204,8 +220,20 @@ impl AppController {
             setup_position: None,
             contribute: contribute::ContributeControllerState::default(),
             contribute_data_dir: None,
+            last_deleted_branch: None,
+            records: RecordsControllerState::default(),
+            coach: CoachControllerState::default(),
+            force_overwrite_nodes: std::collections::HashSet::new(),
             config,
         }
+    }
+
+    /// True when `visits` meets the configured convergence floor
+    /// (`settled_visit_ratio * max_visits`, RapaceGo `evalSettled`).
+    pub fn is_eval_settled(&self, visits: u64) -> bool {
+        let ratio = self.config.engine.settled_visit_ratio.clamp(0.1, 1.0);
+        let floor = ((self.config.engine.max_visits as f64) * ratio).ceil() as u64;
+        visits >= floor.max(1)
     }
 
     /// Enable config persistence to `path` (called once by the app shell;
@@ -512,6 +540,8 @@ pub(crate) fn apply_player_info(
 mod tests;
 #[cfg(test)]
 mod tests_nav;
+#[cfg(test)]
+mod tests_phase_a;
 #[cfg(test)]
 mod tests_track4;
 #[cfg(test)]

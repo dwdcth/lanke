@@ -544,3 +544,92 @@ fn prune_branch_rejects_dangling_parent_path() {
     assert_eq!(tree.node(tree.root).children, vec![n1]);
     assert_eq!(tree.node(n1).children, vec![n2]);
 }
+
+#[test]
+fn mainline_sig_is_stable_and_move_sensitive() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3));
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15));
+    tree.play_child(n2, Move::pass(Color::Black));
+
+    let sig = mainline_sig(&tree);
+    assert_eq!(sig.len(), 16);
+    assert!(
+        sig.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    // 同树稳定
+    assert_eq!(mainline_sig(&tree), sig);
+    // 序列化-再解析的等价树同签名（序列化沿主线首选子）
+    let text = crate::sgf::serialize_sgf(&tree, &crate::sgf::SgfSaveOptions::default());
+    let reparsed = crate::sgf::parse_sgf(&text).unwrap();
+    assert_eq!(mainline_sig(&reparsed), sig);
+
+    // 变一手即变：同一棵树上换掉主线第二手
+    let mut other = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let m1 = other.play_child(other.root, Move::play(Color::Black, 3, 3));
+    other.play_child(m1, Move::play(Color::White, 3, 15));
+    assert_ne!(mainline_sig(&other), sig);
+
+    // 盘子大小参与签名
+    let mut small = GameTree::new(BoardSize::square(9), 6.5, Ruleset::Japanese);
+    let s1 = small.play_child(small.root, Move::play(Color::Black, 3, 3));
+    small.play_child(s1, Move::play(Color::White, 15 % 9, 15 % 9));
+    assert_ne!(mainline_sig(&small), sig);
+}
+
+#[test]
+fn mainline_sig_covers_passes_and_first_children() {
+    let mut tree = GameTree::new(BoardSize::square(9), 0.0, Ruleset::Chinese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 2, 2));
+    tree.play_child(n1, Move::pass(Color::White));
+    // 支线不参与签名：主线同前则签名同
+    let sig_with_branch = {
+        let mut t2 = tree.clone();
+        let b1 = t2.play_child(t2.root, Move::play(Color::Black, 6, 6));
+        t2.play_child(b1, Move::play(Color::White, 2, 6));
+        mainline_sig(&t2)
+    };
+    assert_eq!(mainline_sig(&tree), sig_with_branch);
+    // 主线换 pass 为实着 → 签名变
+    let mut t3 = GameTree::new(BoardSize::square(9), 0.0, Ruleset::Chinese);
+    let m1 = t3.play_child(t3.root, Move::play(Color::Black, 2, 2));
+    t3.play_child(m1, Move::play(Color::White, 6, 6));
+    assert_ne!(mainline_sig(&t3), sig_with_branch);
+}
+
+#[test]
+fn is_prefix_of_mainline_and_divergence() {
+    let mut tree = GameTree::new(BoardSize::square(19), 6.5, Ruleset::Japanese);
+    let n1 = tree.play_child(tree.root, Move::play(Color::Black, 3, 3)); // 主线
+    let n2 = tree.play_child(n1, Move::play(Color::White, 15, 15)); // 主线
+    let v1 = tree.play_child(n1, Move::play(Color::White, 3, 15)); // 支线
+    let v2 = tree.play_child(v1, Move::play(Color::Black, 5, 5)); // 支线深处
+    tree.play_child(n2, Move::pass(Color::Black)); // 主线延伸
+
+    assert!(tree.is_prefix_of_mainline(tree.root));
+    assert!(tree.is_prefix_of_mainline(n1));
+    assert!(tree.is_prefix_of_mainline(n2));
+    assert!(!tree.is_prefix_of_mainline(v1));
+    assert!(!tree.is_prefix_of_mainline(v2));
+    assert!(!tree.is_prefix_of_mainline(NodeId(999)));
+
+    // 主线节点：全程在线 → None；支线：第一个离线节点即 v1（depth 2）
+    assert_eq!(tree.mainline_divergence_at(n2), None);
+    assert_eq!(tree.mainline_divergence_at(tree.root), None);
+    assert_eq!(tree.mainline_divergence_at(v1), Some(2));
+    assert_eq!(
+        tree.mainline_divergence_at(v2),
+        Some(2),
+        "首个离线节点才是分叉点"
+    );
+    assert_eq!(tree.mainline_divergence_at(NodeId(999)), None);
+
+    // 不可达（父指针悬空）：返回 false / None
+    let mut orphan = GameNode::new(NodeId(tree.nodes.len()), Some(NodeId(999)), 1);
+    orphan.moves.push(Move::play(Color::Black, 1, 1));
+    tree.nodes.push(orphan);
+    let orphan_id = NodeId(tree.nodes.len() - 1);
+    assert!(!tree.is_prefix_of_mainline(orphan_id));
+    assert_eq!(tree.mainline_divergence_at(orphan_id), None);
+}

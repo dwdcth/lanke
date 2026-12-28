@@ -37,68 +37,126 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 depth_filter,
             );
             let thresholds = &report.thresholds;
+            let annotations = kata_ai::annotate_game(
+                &ctrl.game.tree,
+                &kata_ai::AnnotationThresholds::default(),
+            );
+            let radar_b =
+                kata_ai::compute_skill_radar(&report, kata_core::Color::Black, &annotations);
+            let radar_w =
+                kata_ai::compute_skill_radar(&report, kata_core::Color::White, &annotations);
             // M9-19: tier dots follow the trainer eval palette so the
             // red-green colourblind theme recolors them too.
             let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
-            ui.scroll().w_fill().max_h(500.0).gap(8).children(|ui| {
-                ui.row().gap(12).w_fill().children(|ui| {
-                    report_player_card(ui, ctrl, &report.black, kata_core::Color::Black);
-                    report_player_card(ui, ctrl, &report.white, kata_core::Color::White);
-                });
-                // Depth tabs: 全部 / 布局 / 中盘 / 收官.
-                let mut tab = state.modals.report.depth_tab;
-                let changed = ui.segmented(&mut tab).small().w_fill().children(|group| {
-                    group.item(0, tr_key(lang, "Entire Game"));
-                    group.item(1, tr_key(lang, "Opening"));
-                    group.item(2, tr_key(lang, "Midgame"));
-                    group.item(3, tr_key(lang, "Endgame"));
-                });
-                if changed {
-                    state.modals.report.depth_tab = tab;
-                }
-                ui.text(tr_ui(lang, "mistakes_by_loss"))
-                    .text_sm()
-                    .font_semibold();
-                ui.column().gap(3).children(|ui| {
-                    // `mistake_buckets` ASCEND in severity ([0] = best …
-                    // [n-1] = worst): display rows worst-first by reading the
-                    // bucket at `len - 1 - i`, so `≥ 12.0` blunders and
-                    // `< 0.5` good moves align with their real counts (P0-7).
-                    for i in 0..thresholds.len() {
-                        let bucket = thresholds.len() - 1 - i;
-                        let black = report
-                            .black
-                            .mistake_buckets
-                            .get(bucket)
-                            .copied()
-                            .unwrap_or(0);
-                        let white = report
-                            .white
-                            .mistake_buckets
-                            .get(bucket)
-                            .copied()
-                            .unwrap_or(0);
-                        let label = if i == 0 {
-                            format!("≥ {:.1} {}", thresholds[0], tr_ui(lang, "pts_unit"))
-                        } else {
-                            format!("{:.1}–{:.1}", thresholds[i], thresholds[i - 1])
-                        };
-                        let dot_color = crate::theme::eval_class_color_themed(i, colourblind);
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.canvas(10, 10).pointer_events_none().paint(move |p| {
-                                p.circle((5.0, 5.0), 3.4, 1.6, dot_color);
-                            });
-                            ui.text(label)
-                                .text_sm()
-                                .w(if lang.is_cjk() { 150.0 } else { 170.0 });
-                            ui.text(format!("{} {black}", tr_key(lang, "short color B")))
-                                .text_sm()
-                                .w(70.0);
-                            ui.text(format!("{} {white}", tr_key(lang, "short color W")))
-                                .text_sm()
-                                .w(70.0);
-                        });
+            ui.column().w_fill().gap(8).children(|ui| {
+                ui.scroll().w_fill().max_h(500.0).gap(8).children(|ui| {
+                    ui.row().gap(12).w_fill().children(|ui| {
+                        report_player_card(ui, ctrl, &report.black, kata_core::Color::Black);
+                        report_player_card(ui, ctrl, &report.white, kata_core::Color::White);
+                    });
+                    // Depth tabs: 全部 / 布局 / 中盘 / 官子.
+                    let mut tab = state.modals.report.depth_tab;
+                    let changed = ui.segmented(&mut tab).small().w_fill().children(|group| {
+                        group.item(0, tr_key(lang, "Entire Game"));
+                        group.item(1, tr_key(lang, "Opening"));
+                        group.item(2, tr_key(lang, "Midgame"));
+                        group.item(3, tr_key(lang, "Endgame"));
+                    });
+                    if changed {
+                        state.modals.report.depth_tab = tab;
                     }
+                    // Phase A: 5-axis skill radar summary (always full game).
+                    let t = ui.theme();
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "radar:title"))
+                            .text_sm()
+                            .font_semibold();
+                        ui.text(format!("({})", tr_key(lang, "Entire Game")))
+                            .text_size(11.0)
+                            .muted();
+                    });
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .p(8)
+                            .gap(3)
+                            .bg(t.muted)
+                            .rounded(t.radius),
+                    )
+                    .children(|ui| {
+                        let axes = [
+                            ("radar:opening", radar_b.opening, radar_w.opening),
+                            ("radar:fighting", radar_b.fighting, radar_w.fighting),
+                            ("radar:whole_board", radar_b.whole_board, radar_w.whole_board),
+                            ("radar:endgame", radar_b.endgame, radar_w.endgame),
+                            ("radar:stability", radar_b.stability, radar_w.stability),
+                        ];
+                        for (key, b, w) in axes {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(tr_ui(lang, key)).text_sm().w(110.0);
+                                ui.text(format!(
+                                    "{} {:5.1}",
+                                    tr_key(lang, "short color B"),
+                                    b
+                                ))
+                                .text_sm()
+                                .mono()
+                                .w(90.0);
+                                ui.text(format!(
+                                    "{} {:5.1}",
+                                    tr_key(lang, "short color W"),
+                                    w
+                                ))
+                                .text_sm()
+                                .mono()
+                                .w(90.0);
+                            });
+                        }
+                    });
+                    ui.text(tr_ui(lang, "mistakes_by_loss"))
+                        .text_sm()
+                        .font_semibold();
+                    ui.column().gap(3).children(|ui| {
+                        // `mistake_buckets` ASCEND in severity ([0] = best …
+                        // [n-1] = worst): display rows worst-first by reading the
+                        // bucket at `len - 1 - i`, so `≥ 12.0` blunders and
+                        // `< 0.5` good moves align with their real counts (P0-7).
+                        for i in 0..thresholds.len() {
+                            let bucket = thresholds.len() - 1 - i;
+                            let black = report
+                                .black
+                                .mistake_buckets
+                                .get(bucket)
+                                .copied()
+                                .unwrap_or(0);
+                            let white = report
+                                .white
+                                .mistake_buckets
+                                .get(bucket)
+                                .copied()
+                                .unwrap_or(0);
+                            let label = if i == 0 {
+                                format!("≥ {:.1} {}", thresholds[0], tr_ui(lang, "pts_unit"))
+                            } else {
+                                format!("{:.1}–{:.1}", thresholds[i], thresholds[i - 1])
+                            };
+                            let dot_color = crate::theme::eval_class_color_themed(i, colourblind);
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.canvas(10, 10).pointer_events_none().paint(move |p| {
+                                    p.circle((5.0, 5.0), 3.4, 1.6, dot_color);
+                                });
+                                ui.text(label)
+                                    .text_sm()
+                                    .w(if lang.is_cjk() { 150.0 } else { 170.0 });
+                                ui.text(format!("{} {black}", tr_key(lang, "short color B")))
+                                    .text_sm()
+                                    .w(70.0);
+                                ui.text(format!("{} {white}", tr_key(lang, "short color W")))
+                                    .text_sm()
+                                    .w(70.0);
+                            });
+                        }
+                    });
                 });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {

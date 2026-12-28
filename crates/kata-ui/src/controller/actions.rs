@@ -164,16 +164,7 @@ impl AppController {
                 self.game.tree.make_mainline(id);
                 self.bump_board();
             }
-            UserAction::DeleteBranch(id) => {
-                // `Game::delete_branch` (kata-core) fixes `current` up when the
-                // deleted branch contains it — including shortcut subtrees —
-                // and drops the stale board snapshots with the subtree; refresh
-                // the board afterwards like the old inline path did.
-                let _ = self.game.delete_branch(id);
-                self.teaching_loss_grid = None;
-                self.setup_position = None;
-                self.bump_board();
-            }
+            UserAction::DeleteBranch(id) => self.delete_branch_undoable(id),
             UserAction::RequestAiMove => {
                 self.request_ai_move(self.game.current);
             }
@@ -334,6 +325,60 @@ impl AppController {
             UserAction::StartContribute => self.start_contribute(),
             UserAction::StopContribute => self.stop_contribute(),
             UserAction::ToggleContributePause => self.toggle_contribute_pause(),
+            // --- Phase A (RapaceGo + Zen fusion) ---
+            UserAction::UnloadEngine => {
+                self.teardown_engine();
+                self.set_status("已卸载 KataGo 引擎，显存已释放");
+                self.bump_board();
+            }
+            UserAction::RefreshEngine => {
+                self.set_status("急救刷新：正在重建引擎并恢复分析…");
+                self.teardown_engine();
+                if self.ensure_engine() {
+                    self.set_status("引擎已刷新恢复");
+                    self.analyze_current(false);
+                }
+                self.bump_board();
+            }
+            UserAction::RequestTerminalScore => {
+                self.ensure_engine();
+                let node = self.game.current;
+                let mut opts = self.base_options(false);
+                opts.visits = Some(2000);
+                opts.priority = kata_core::PRIORITY_EXTRA_ANALYSIS;
+                if self.request_node_analysis(node, opts) {
+                    self.set_status("正在进行 2000 探索终局数子结算…");
+                }
+            }
+            UserAction::ToggleDraftMode => self.toggle_draft_mode(),
+            UserAction::UndoDeleteBranch => self.undo_delete_branch(),
+            UserAction::PrevBlunder => self.jump_blunder(false),
+            UserAction::NextBlunder => self.jump_blunder(true),
+            UserAction::RefreshRecords => self.refresh_records(),
+            UserAction::OpenRecord(name) => self.open_record(&name),
+            UserAction::SaveCurrentToRecords(name) => self.save_current_to_records(name),
+            UserAction::ImportRecords(paths) => self.import_records(&paths),
+            UserAction::RenameRecord { old_name, new_name } => {
+                self.rename_record(&old_name, &new_name);
+            }
+            UserAction::DeleteRecord(name) => self.delete_record(&name),
+            UserAction::SetRecordNote { name, note } => self.set_record_note(&name, &note),
+            UserAction::SetRecordPlayers { name, black, white } => {
+                self.set_record_players(&name, &black, &white);
+            }
+            UserAction::SaveCommentAtCurrent(comment) => self.save_comment_at_current(comment),
+            UserAction::ExplainCurrentMove => self.explain_current_move(),
+            UserAction::ExplainTopPicks => self.explain_top_picks(),
+            UserAction::CancelCoach => {
+                self.cancel_coach();
+                self.set_status("已停止讲棋生成");
+            }
+            UserAction::UpdateCoachConfig(cfg) => {
+                self.cancel_coach();
+                self.config.coach = cfg;
+                self.persist_config();
+                self.set_status("讲棋配置已保存");
+            }
         }
     }
 
@@ -527,16 +572,43 @@ impl AppController {
     }
 
     fn new_game(&mut self, params: NewGameParams) {
+        self.cancel_coach();
         self.config.game.size = params.board_size.to_sgf();
-        self.config.game.komi = params.komi;
-        self.config.game.handicap = params.handicap;
+        let is_ancient = matches!(params.ruleset, Ruleset::AncientArea);
+        let komi = if is_ancient { 0.0 } else { params.komi };
+        let handicap = if is_ancient { 0 } else { params.handicap };
+        self.config.game.komi = komi;
+        self.config.game.handicap = handicap;
         self.config.game.rules = params.ruleset.as_canonical_str();
-        let mut game = Game::new(
-            params.board_size,
-            params.komi,
-            params.ruleset,
-            params.handicap,
-        );
+        let mut game = Game::new(params.board_size, komi, params.ruleset, handicap);
+        if is_ancient {
+            // Ming/Qing ancient rules (座子制): Black NE/SW, White NW/SE,
+            // White to play first, komi 0.0 (verified against RapaceGo app.js).
+            let seats = kata_core::seat_stones(params.board_size);
+            let root = game.tree.root;
+            let size = game.tree.board_size;
+            {
+                let root_node = game.tree.node_mut(root);
+                root_node.placements = seats.clone();
+                for mv in &seats {
+                    let key = if mv.player == kata_core::Color::Black {
+                        "AB"
+                    } else {
+                        "AW"
+                    };
+                    root_node
+                        .properties
+                        .entry(key.to_string())
+                        .or_default()
+                        .push(mv.to_sgf(size));
+                }
+                root_node.set_property("PL", "W");
+            }
+            let mut rebuilt = kata_core::BoardState::new(size);
+            let _ = rebuilt.rebuild_from_path(&game.tree, root);
+            game.board = rebuilt;
+            game.invalidate_board_cache();
+        }
         apply_player_info(
             &mut game,
             kata_core::Color::Black,
@@ -580,10 +652,14 @@ impl AppController {
         self.rotation = 0;
         self.hover_coord = None;
         self.clear_pending_ai();
+        // Reset in-flight coach state when replacing the active game.
+        self.cancel_coach();
+        // Reset the turn timer / setup / teaching overlays.
         self.turn_start = None;
         self.move_start_elapsed = 0.0;
         self.teaching_loss_grid = None;
         self.setup_position = None;
+        self.force_overwrite_nodes.clear();
         self.game = game;
         self.game.sgf_filename = sgf_filename;
         if let Some(engine) = &self.engine {
@@ -643,6 +719,10 @@ impl AppController {
     fn after_sgf_load(&mut self) {
         let fast = self.config.general.load_fast_analysis;
         let rewind = self.config.general.load_sgf_rewind;
+        self.after_sgf_load_impl(fast, rewind);
+    }
+
+    pub(crate) fn after_sgf_load_impl_pub(&mut self, fast: bool, rewind: bool) {
         self.after_sgf_load_impl(fast, rewind);
     }
 
@@ -989,6 +1069,10 @@ impl AppController {
         self.clear_pending_ai();
         self.queries_remaining = 0;
         self.setup_position = None;
+        self.force_overwrite_nodes.clear();
+        self.animating_pv = None;
+        self.pv_index = 0;
+        self.teaching_loss_grid = None;
         self.engine_status = EngineStatus::Stopped;
     }
 }

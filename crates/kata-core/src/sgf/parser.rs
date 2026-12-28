@@ -340,10 +340,11 @@ fn apply_source_quirks(root: &mut RawNode, ruleset: &Ruleset) {
 
 /// Komi used when a record carries no usable `KM`: handicap games (HA >= 2)
 /// get 0.5, otherwise Chinese-rules games (and the product default) get 7.5
-/// and Japanese/Korean games 6.5.
+/// and Japanese/Korean games 6.5. Ancient (座子制) records carry no komi.
 fn missing_komi_fallback(ruleset: &Ruleset) -> f64 {
     match ruleset {
         Ruleset::Japanese | Ruleset::Korean => 6.5,
+        Ruleset::AncientArea => 0.0,
         Ruleset::Chinese
         | Ruleset::Aga
         | Ruleset::TrompTaylor

@@ -448,6 +448,19 @@ pub(super) static EXTRA_MESSAGES: &[ExtraEntry] = &[
         jp: "プロ棋譜年",
         tr: "Pro yılı",
     },
+    ExtraEntry {
+        key: "ancient-area",
+        en: "Ancient Chinese (Seat Stones)",
+        de: "Antike chinesische Regeln",
+        fr: "Règles chinoises anciennes",
+        ua: "Давні китайські правила",
+        ru: "Древние китайские правила",
+        cn: "明清古谱（座子）",
+        tw: "明清古譜（座子）",
+        ko: "고대 중국 규칙",
+        jp: "明清古譜ルール",
+        tr: "Eski Çin kuralları",
+    },
 ];
 
 pub(super) fn lookup(lang: Lang, key: &str) -> Option<&'static str> {

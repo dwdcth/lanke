@@ -645,6 +645,119 @@ impl GameTree {
             Err(_) => false,
         }
     }
+
+    /// `node` 是否在主线上（其根路径为主线前缀）。主线沿**原始**
+    /// `children[0]` 链下行（与 report 的 mainline 定义一致，先于任何
+    /// auto_undo 重排）。越界/不可达返回 false。
+    pub fn is_prefix_of_mainline(&self, node: NodeId) -> bool {
+        if node.0 >= self.nodes.len() {
+            return false;
+        }
+        let mut cur = self.root;
+        if cur == node {
+            return true;
+        }
+        while let Some(&first) = self.node(cur).children.first() {
+            if first == node {
+                return true;
+            }
+            cur = first;
+        }
+        false
+    }
+
+    /// 沿 `node` 的根路径自上而下找第一个不在主线上的节点，返回其深度
+    /// （距根的步数）；`node` 全程在主线上返回 `None`。越界、父指针
+    /// 悬空（跳出节点表）、不在根下或父指针不构成真实子边（不可达）都
+    /// 返回 `None`。
+    pub fn mainline_divergence_at(&self, node: NodeId) -> Option<usize> {
+        if node.0 >= self.nodes.len() {
+            return None;
+        }
+        // 逐段向上收集根路径：悬空的 parent 直接判不可达（不索引越界）
+        let mut path = vec![node];
+        let mut cur = node;
+        while let Some(parent) = self.node(cur).parent {
+            if parent.0 >= self.nodes.len() {
+                return None;
+            }
+            path.push(parent);
+            cur = parent;
+        }
+        path.reverse();
+        if path.first() != Some(&self.root) {
+            return None;
+        }
+        if !path
+            .windows(2)
+            .all(|w| self.node(w[0]).children.contains(&w[1]))
+        {
+            return None;
+        }
+        let mut main_cur = self.root;
+        for (depth, &nid) in path.iter().enumerate().skip(1) {
+            match self.node(main_cur).children.first() {
+                Some(&first) if first == nid => main_cur = first,
+                _ => return Some(depth),
+            }
+        }
+        None
+    }
+}
+
+/// 可恢复的分支删除快照（`Game::delete_branch_undoable` 的产出，
+/// `Game::restore_branch` 的输入）。`tree_gen` 是删除前的树代号；
+/// 恢复要求当前树代号恰为 `tree_gen + 1`（中间发生过任何其他结构性
+/// 变更或换了 `Game` 实例都会拒绝）。
+#[derive(Debug, Clone)]
+pub struct BranchTrash {
+    pub tree_gen: u64,
+    pub tree_snapshot: GameTree,
+    pub parent: NodeId,
+    /// 删除时 `detach` 节点在 `parent.children` 里的原下标。
+    pub child_index: usize,
+    pub branch_root: NodeId,
+    pub current_before: NodeId,
+}
+
+/// 主线签名的 FNV-1a 哈希辅助。
+fn fnv1a_feed(state: &mut u64, bytes: &[u8]) {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    if *state == 0 {
+        *state = FNV_OFFSET;
+    }
+    for &b in bytes {
+        *state ^= u64::from(b);
+        *state = state.wrapping_mul(FNV_PRIME);
+    }
+}
+
+/// 主线的稳定签名：FNV-1a 64 位，输入 = (board_size.x, board_size.y) 加
+/// 主线（root 沿**原始 `children[0]`** 链，与 report.rs 的 mainline 定义
+/// 一致）每手的 (player 字节, x, y)，pass 用 (255, 255)。输出 16 位
+/// 零填充小写 hex；同树稳定，变一手即变。
+pub fn mainline_sig(tree: &GameTree) -> String {
+    let mut hash: u64 = 0;
+    fnv1a_feed(&mut hash, &[tree.board_size.x, tree.board_size.y]);
+    let mut cur = tree.root;
+    loop {
+        for mv in &tree.node(cur).moves {
+            let player_byte = match mv.player {
+                Color::Black => b'B',
+                Color::White => b'W',
+            };
+            match mv.coords {
+                Some(c) => fnv1a_feed(&mut hash, &[player_byte, c.x, c.y]),
+                None => fnv1a_feed(&mut hash, &[player_byte, 255, 255]),
+            }
+        }
+        match tree.node(cur).children.first() {
+            Some(&next) => cur = next,
+            None => break,
+        }
+    }
+    format!("{hash:016x}")
 }
 
 /// Build the `MoveInfo` shape upstream creates with

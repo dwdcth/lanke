@@ -1614,6 +1614,8 @@ dependencies = [
 name = "kata-mcp"
 version = "0.1.0"
 dependencies = [
+ "dirs",
+ "encoding_rs",
  "kata-ai",
  "kata-core",
  "kata-engine",
@@ -1628,6 +1630,7 @@ name = "kata-ui"
 version = "0.1.0"
 dependencies = [
  "cpui",
+ "encoding_rs",
  "kata-ai",
  "kata-core",
  "kata-engine",

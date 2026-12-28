@@ -916,3 +916,145 @@ fn generate_filename_control_chars_length_cap_and_fallbacks() {
     game.player_info_mut(Color::White).name = "???".to_string();
     assert!(game.generate_filename().contains(" vs White "));
 }
+
+#[test]
+fn delete_branch_undoable_restores_equivalent_tree() {
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    game.play(w(16, 16), false).unwrap();
+    game.play(b(3, 3), false).unwrap();
+    // 回到 n1 走出支线
+    game.set_current_node(n1).unwrap();
+    let n4 = game.play(w(3, 15), false).unwrap();
+    let before_sgf = crate::sgf::serialize_sgf(&game.tree, &Default::default());
+    // 删除只解除挂接、不回收 Vec 槽位，等价性以可达节点数衡量
+    let before_reachable = game.tree.nodes_in_tree().len();
+    let gen_before_delete = game.tree_gen;
+
+    let trash = game.delete_branch_undoable(n4).expect("branch trash");
+    assert_eq!(trash.branch_root, n4);
+    assert_eq!(trash.current_before, n4);
+    assert_eq!(trash.parent, n1);
+    assert_eq!(trash.tree_gen, gen_before_delete);
+    assert_eq!(
+        game.tree.nodes_in_tree().len(),
+        before_reachable - 1,
+        "subtree pruned"
+    );
+    assert_eq!(game.current, n1, "current moved to the parent");
+    assert!(
+        !game
+            .tree
+            .node(n1)
+            .children
+            .iter()
+            .any(|&c| game.tree.node(c).primary_move() == Some(w(3, 15)))
+    );
+
+    let restored_root = game.restore_branch(trash).expect("restore");
+    assert_eq!(restored_root, n4);
+    assert_eq!(game.current, n4);
+    assert_eq!(game.tree.nodes_in_tree().len(), before_reachable);
+    assert_eq!(
+        crate::sgf::serialize_sgf(&game.tree, &Default::default()),
+        before_sgf,
+        "tree is equivalent after restore"
+    );
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 15)),
+        Some(Color::White)
+    );
+    assert_eq!(game.tree_gen, gen_before_delete + 2);
+
+    // root / 越界与 delete_branch 一致返回 None
+    assert!(game.delete_branch_undoable(game.tree.root).is_none());
+    assert!(game.delete_branch_undoable(NodeId(9999)).is_none());
+}
+
+#[test]
+fn restore_branch_rejects_stale_trash() {
+    // 删除后又走了一手 → tree_gen 不再是 +1 → Err
+    let mut game = game19();
+    let n1 = game.play(b(4, 4), false).unwrap();
+    let n2 = game.play(w(16, 16), false).unwrap();
+    let trash = game.delete_branch_undoable(n2).unwrap();
+    let n1b = game.current;
+    assert_eq!(n1b, n1);
+    game.play(w(3, 15), false).unwrap();
+    let err = game.restore_branch(trash).unwrap_err();
+    assert!(err.to_string().contains("tree generation mismatch"));
+}
+
+#[test]
+fn restore_branch_rejects_cross_game_trash() {
+    let mut a = game19();
+    let n1 = a.play(b(4, 4), false).unwrap();
+    let _n2 = a.play(w(16, 16), false).unwrap();
+    a.play(b(3, 3), false).unwrap();
+    let trash = a
+        .delete_branch_undoable(NodeId(a.tree.nodes.len() - 1))
+        .unwrap();
+
+    // B 是另一局：tree_gen 对不上（0 != 2+1）→ 拒绝
+    let mut b_game = game19();
+    assert_ne!(b_game.game_gen, a.game_gen);
+    assert!(b_game.restore_branch(trash).is_err());
+    let _ = n1;
+}
+
+#[test]
+fn draft_mode_roundtrip_is_pollution_free() {
+    let mut game = game19();
+    game.play(b(4, 4), false).unwrap();
+    game.play(w(16, 16), false).unwrap();
+    let before_sgf = crate::sgf::serialize_sgf(&game.tree, &Default::default());
+    let before_nodes = game.tree.nodes.len();
+    let before_current = game.current;
+    let before_stones = game.board.stones();
+    let gen_before = game.game_gen;
+    let tree_gen_before = game.tree_gen;
+
+    game.enter_draft().unwrap();
+    assert!(game.is_in_draft());
+    // 双重 enter / exit
+    assert!(game.enter_draft().is_err());
+
+    // 试下期间正常落子导航（改的是草稿树）
+    game.play(b(3, 3), false).unwrap();
+    game.play(w(3, 15), false).unwrap();
+    game.play(b(9, 9), false).unwrap();
+    assert_eq!(game.tree.nodes.len(), before_nodes + 3);
+
+    game.exit_draft().unwrap();
+    assert!(!game.is_in_draft());
+    assert_eq!(game.tree.nodes.len(), before_nodes);
+    assert_eq!(game.current, before_current);
+    assert_eq!(
+        crate::sgf::serialize_sgf(&game.tree, &Default::default()),
+        before_sgf
+    );
+    assert_eq!(game.board.stones(), before_stones);
+    assert_ne!(
+        game.game_gen, gen_before,
+        "game_gen gets a fresh unique value"
+    );
+    assert_eq!(game.tree_gen, tree_gen_before + 4);
+    // 双重 exit
+    assert!(game.exit_draft().is_err());
+    // 退出后棋局可继续
+    game.play(b(3, 3), false).unwrap();
+}
+
+#[test]
+fn enter_draft_blocked_in_insert_mode() {
+    let mut game = game19();
+    game.play(b(4, 4), false).unwrap();
+    game.undo(1);
+    game.toggle_insert_mode().unwrap();
+    assert!(game.insert_mode);
+    assert!(game.enter_draft().is_err());
+    assert!(!game.is_in_draft());
+    game.toggle_insert_mode().unwrap();
+    game.enter_draft().unwrap();
+    assert!(game.is_in_draft());
+}

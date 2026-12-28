@@ -262,6 +262,10 @@ pub enum Ruleset {
     TrompTaylor,
     NewZealand,
     StoneScoring,
+    /// 明清古谱规则（座子制）。对应 KataGo 的 `ancient-area`：
+    /// scoring=AREA（数子）、tax=ALL（还棋头），不贴目（komi 0），白先行。
+    /// 座子由 [`seat_stones`] 生成，作为 root 的 AB/AW 预置写入。
+    AncientArea,
     Custom(serde_json::Value),
 }
 
@@ -282,6 +286,7 @@ impl Ruleset {
             "tt" | "tromp-taylor" | "tromp_taylor" => Self::TrompTaylor,
             "nz" | "new zealand" | "new-zealand" | "new_zealand" => Self::NewZealand,
             "stone_scoring" | "stone-scoring" => Self::StoneScoring,
+            "ancient-area" | "ancient_area" | "ancient" => Self::AncientArea,
             // unknown labels fall back to the product default (Chinese)
             _ => Self::Chinese,
         }
@@ -296,6 +301,7 @@ impl Ruleset {
             Self::TrompTaylor => "tromp-taylor".to_string(),
             Self::NewZealand => "new zealand".to_string(),
             Self::StoneScoring => "stone_scoring".to_string(),
+            Self::AncientArea => "ancient-area".to_string(),
             Self::Custom(v) => v.to_string(),
         }
     }
@@ -439,5 +445,114 @@ pub fn format_visits(n: u64) -> String {
         format!("{:.0}k", n as f64 / 1_000.0)
     } else {
         format!("{:.0}M", n as f64 / 1_000_000.0)
+    }
+}
+
+/// 明清古谱的预置座子（座子制）：四角星位各一子、对角同色，古谱白先、
+/// 不贴目。颜色判定对照 `.ref/RapaceGo/renderer/app.js` 的 `seatStones`
+/// （2026-10-07 规则审查后的改正版）：**黑子在左下与右上**，白子在左上
+/// 与右下。本项目坐标 y 轴向上（(0,0)=左下 A1），因此判定式为
+/// `(x < mid_x && y < mid_y) || (x > mid_x && y > mid_y)` 为黑
+/// （19 路：黑 D4(3,3)/Q16(15,15)，白 D16(3,15)/Q4(15,3)）。
+///
+/// 通用化：逐轴取近边星位 `near = if n >= 13 { 3 } else { 2.min(n - 1) }`，
+/// 四角星位为 `(near, near)`/`(near, far)`/`(far, near)`/`(far, far)`
+/// （`far = n - 1 - near`），非方盘按同逻辑取四角（`mid` 逐轴独立，
+/// `mid = (n - 1) / 2`）。任一边小于 9 的盘没有星位约定，返回空 Vec。
+/// 返回的 [`Move`] 的 player 即座子颜色，供调用方写入 root 的预置棋子。
+pub fn seat_stones(size: BoardSize) -> Vec<Move> {
+    if size.x < 9 || size.y < 9 {
+        return Vec::new();
+    }
+    let near = |n: u8| -> u8 { if n >= 13 { 3 } else { 2.min(n - 1) } };
+    let near_x = near(size.x);
+    let near_y = near(size.y);
+    let far_x = size.x - 1 - near_x;
+    let far_y = size.y - 1 - near_y;
+    let mid_x = (size.x - 1) / 2;
+    let mid_y = (size.y - 1) / 2;
+    let corners = [
+        (near_x, near_y),
+        (near_x, far_y),
+        (far_x, near_y),
+        (far_x, far_y),
+    ];
+    corners
+        .into_iter()
+        .map(|(x, y)| {
+            let player = if (x < mid_x && y < mid_y) || (x > mid_x && y > mid_y) {
+                Color::Black
+            } else {
+                Color::White
+            };
+            Move::play(player, x, y)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find(seats: &[Move], x: u8, y: u8) -> Move {
+        *seats
+            .iter()
+            .find(|m| m.coords == Some(Coord::new(x, y)))
+            .unwrap_or_else(|| panic!("no seat stone at ({x},{y})"))
+    }
+
+    #[test]
+    fn ruleset_ancient_area_parsing_and_json() {
+        for label in ["ancient-area", "ancient_area", "ancient", " ANCIENT "] {
+            assert!(
+                matches!(Ruleset::parse(label), Ruleset::AncientArea),
+                "{label}"
+            );
+        }
+        let rules = Ruleset::AncientArea;
+        assert_eq!(rules.as_canonical_str(), "ancient-area");
+        assert_eq!(
+            rules.to_katago_json(),
+            serde_json::Value::String("ancient-area".to_string())
+        );
+        assert!(!rules.allows_suicide());
+        // unknown labels still fall back to the product default
+        assert!(matches!(Ruleset::parse("atlantis"), Ruleset::Chinese));
+    }
+
+    #[test]
+    fn seat_stones_19x19_diagonal_colors() {
+        let seats = seat_stones(BoardSize::square(19));
+        assert_eq!(seats.len(), 4);
+        // black: bottom-left D4 and top-right Q16; white: top-left D16 and
+        // bottom-right Q4 (y grows upwards from A1)
+        assert_eq!(find(&seats, 3, 3).player, Color::Black);
+        assert_eq!(find(&seats, 15, 15).player, Color::Black);
+        assert_eq!(find(&seats, 3, 15).player, Color::White);
+        assert_eq!(find(&seats, 15, 3).player, Color::White);
+    }
+
+    #[test]
+    fn seat_stones_13_and_9_use_their_own_hoshi() {
+        let seats13 = seat_stones(BoardSize::square(13));
+        assert_eq!(seats13.len(), 4);
+        assert_eq!(find(&seats13, 3, 3).player, Color::Black);
+        assert_eq!(find(&seats13, 9, 9).player, Color::Black);
+        assert_eq!(find(&seats13, 3, 9).player, Color::White);
+        assert_eq!(find(&seats13, 9, 3).player, Color::White);
+
+        let seats9 = seat_stones(BoardSize::square(9));
+        assert_eq!(seats9.len(), 4);
+        assert_eq!(find(&seats9, 2, 2).player, Color::Black);
+        assert_eq!(find(&seats9, 6, 6).player, Color::Black);
+        assert_eq!(find(&seats9, 2, 6).player, Color::White);
+        assert_eq!(find(&seats9, 6, 2).player, Color::White);
+    }
+
+    #[test]
+    fn seat_stones_empty_on_boards_without_hoshi() {
+        assert!(seat_stones(BoardSize::square(7)).is_empty());
+        assert!(seat_stones(BoardSize::square(5)).is_empty());
+        assert!(seat_stones(BoardSize::new(7, 19)).is_empty());
     }
 }

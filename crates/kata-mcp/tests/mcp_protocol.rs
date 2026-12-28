@@ -3,7 +3,9 @@
 
 use std::io::Cursor;
 
-use kata_mcp::protocol::{ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE};
+use kata_mcp::protocol::{
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE,
+};
 use kata_mcp::{EngineMode, McpConfig, McpGameSession, McpServer};
 use serde_json::{Value, json};
 
@@ -71,13 +73,15 @@ fn stdio_handshake_tools_and_resources_catalog() {
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "kata-mcp");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    // 14 original + 9 Wave A coach/records tools (append-only extension).
+    assert_eq!(tools.len(), 23);
     for t in tools {
         assert!(t["name"].is_string());
         assert!(t["inputSchema"].is_object());
     }
     let resources = lines[3]["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 4);
+    // 4 original + 3 Wave A resources (coach facts, comments, records index).
+    assert_eq!(resources.len(), 7);
 }
 
 #[test]
@@ -194,7 +198,10 @@ fn mock_engine_analysis_ai_strategies_auto_reply_and_report() {
     );
 
     // Ask several distinct KaTrain strategies to play moves (Default, ScoreLoss, Human).
-    for (idx, strat) in ["ai:default", "ai:scoreloss", "ai:human"].iter().enumerate() {
+    for (idx, strat) in ["ai:default", "ai:scoreloss", "ai:human"]
+        .iter()
+        .enumerate()
+    {
         let ai = call_tool(
             &mut server,
             10 + idx as u64,
@@ -212,7 +219,12 @@ fn mock_engine_analysis_ai_strategies_auto_reply_and_report() {
     // Analyze each node on mainline so game_report has non-zero move counts.
     for mv_i in 0..=5 {
         let _ = call_tool(&mut server, 30 + mv_i, "navigate", json!({ "move": mv_i }));
-        let _ = call_tool(&mut server, 40 + mv_i, "analyze_position", json!({ "visits": 20 }));
+        let _ = call_tool(
+            &mut server,
+            40 + mv_i,
+            "analyze_position",
+            json!({ "visits": 20 }),
+        );
     }
     let rep = call_tool(&mut server, 50, "game_report", json!({ "phase": "all" }));
     assert_eq!(rep["isError"], false, "{rep}");
@@ -222,10 +234,7 @@ fn mock_engine_analysis_ai_strategies_auto_reply_and_report() {
 
 #[test]
 fn sgf_roundtrip_tsumego_resources_and_sync_file() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "kata_mcp_test_{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("kata_mcp_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp_dir);
     let sync_path = tmp_dir.join("live_sync.sgf");
     let export_path = tmp_dir.join("exported.sgf");
@@ -297,7 +306,12 @@ fn sgf_roundtrip_tsumego_resources_and_sync_file() {
             }),
         );
         assert!(res.get("error").is_none(), "resource {uri} failed: {res}");
-        assert!(!res["result"]["contents"][0]["text"].as_str().unwrap().is_empty());
+        assert!(
+            !res["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

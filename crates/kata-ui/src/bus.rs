@@ -1,5 +1,6 @@
-use kata_engine::EngineEvent;
+use kata_core::NodeId;
 use kata_engine::download::{DownloadProgress, InstalledBundle};
+use kata_engine::{EngineError, EngineEvent, ReleaseCheckResult};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -7,9 +8,24 @@ use std::sync::mpsc;
 #[derive(Debug)]
 pub enum AppMsg {
     Engine(EngineEvent),
-    Toast { message: String, is_error: bool },
+    Toast {
+        message: String,
+        is_error: bool,
+    },
     DownloadProgress(DownloadProgress),
-    DownloadFinished(Result<InstalledBundle, String>),
+    DownloadFinished(Result<InstalledBundle, EngineError>),
+    CoachChunk {
+        game_gen: u64,
+        job_epoch: u64,
+        node_id: NodeId,
+        delta: String,
+        done: bool,
+        error: Option<String>,
+        expected_coord: Option<String>,
+        prefill: Option<String>,
+    },
+    CompatCheckFinished(Vec<String>),
+    UpdateCheckFinished(Result<ReleaseCheckResult, String>),
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

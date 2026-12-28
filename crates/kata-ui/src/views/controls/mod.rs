@@ -93,6 +93,34 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         overlay_quick_toggles(ui, ctrl, lang);
         analysis_options_menu(ui, ctrl, state, lang);
         ui.spacer();
+        // Draft (试下推演) toggle & emergency refresh.
+        let in_draft = ctrl.game.is_in_draft();
+        let mut draft_btn = ui
+            .button(if in_draft {
+                tr_ui(lang, "draft:active")
+            } else {
+                tr_ui(lang, "draft:toggle")
+            })
+            .icon(IconName::Flask)
+            .small();
+        if in_draft {
+            draft_btn = draft_btn.variant(ButtonVariant::Secondary);
+        } else {
+            draft_btn = draft_btn.ghost();
+        }
+        if draft_btn.tooltip("Shift+T").clicked() {
+            ctrl.dispatch(UserAction::ToggleDraftMode);
+        }
+        if ui
+            .button("")
+            .icon(IconName::Refresh)
+            .small()
+            .ghost()
+            .tooltip(tr_ui(lang, "engine:refresh"))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::RefreshEngine);
+        }
         // Right: Play/Analyze segmented switch.
         let mut mode = if ctrl.mode == AppMode::Play {
             0usize
@@ -361,16 +389,67 @@ fn analysis_options_menu(
 /// Compact right-side settings cluster: engine / sound / theme / language / dark mode.
 fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     ui.row().gap(3).items_center().children(|ui| {
-        if ui
+        let eng_btn = ui
             .button(tr_ui(lang, "engine"))
             .icon(IconName::Settings)
             .small()
             .ghost()
             .tooltip("F8")
-            .clicked()
-        {
-            state.modals.request(ModalId::Engine);
-        }
+            .response();
+        ui.dropdown_menu(&eng_btn).children(|ui| {
+            if ui
+                .menu_item(tr_key(lang, "menu:settings"))
+                .icon(IconName::Settings)
+                .shortcut(Shortcut::new(Key::F8))
+                .clicked()
+            {
+                state.modals.request(ModalId::Engine);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "coach:settings_title"))
+                .icon(IconName::MessageSquare)
+                .clicked()
+            {
+                state.modals.request(ModalId::CoachSettings);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "records:title"))
+                .icon(IconName::Archive)
+                .clicked()
+            {
+                state.modals.request(ModalId::Records);
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(tr_ui(lang, "engine:terminal_score"))
+                .icon(IconName::Flag)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RequestTerminalScore);
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(tr_ui(lang, "restart_engine"))
+                .icon(IconName::RotateCcw)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RestartEngine);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "engine:refresh"))
+                .icon(IconName::Refresh)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RefreshEngine);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "engine:unload"))
+                .icon(IconName::Power)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::UnloadEngine);
+            }
+        });
         let sound_on = ctrl.config.general.stone_sound;
         let mut snd_btn = ui
             .button("")

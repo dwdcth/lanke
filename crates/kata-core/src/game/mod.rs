@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use crate::analysis::format_score;
 use crate::board::BoardState;
@@ -11,12 +13,26 @@ use crate::config::TrainerConfig;
 use crate::error::CoreError;
 use crate::i18n::{Lang, tr};
 use crate::sgf::SgfSaveOptions;
-use crate::tree::{GameTree, NodeId};
+use crate::tree::{BranchTrash, GameTree, NodeId};
 use crate::types::{BoardSize, Color, Coord, Move, PlayerInfo, RegionOfInterest, Ruleset};
 
 mod comment;
 
 pub(crate) use comment::node_comment;
+
+/// 进程内单调递增的对局代号来源：每次构造 `Game`（及退出试下）都取一个
+/// 新值，保证 `game_gen` 跨实例唯一。
+static GAME_GEN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 试下（draft）模式的整局快照：退出时原样恢复，草稿期间的一切树操作
+/// 都不会泄漏到正式棋局。
+#[derive(Debug, Clone)]
+pub(crate) struct DraftSnapshot {
+    tree: GameTree,
+    current: NodeId,
+    board: BoardState,
+    board_cache: HashMap<NodeId, BoardState>,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GameCommentOptions {
@@ -48,6 +64,15 @@ pub struct Game {
     pub external_game: bool,
     pub main_time_used: f64,
     pub players: [PlayerInfo; 2],
+    /// 跨实例唯一的对局代号（构造与退出试下时都从全局计数器取新值）。
+    pub game_gen: u64,
+    /// 结构性树变更代号：`play`/`sync_branch`/`prune_branch`/`delete_branch`/
+    /// `delete_branch_undoable`/`restore_branch`/`toggle_insert_mode`（退出且
+    /// 发生拷贝时）等改动树结构后自增。[`BranchTrash`] 恢复用它做精确
+    /// `+1` 校验。
+    pub tree_gen: u64,
+    /// 试下模式快照（不在试下时为 `None`）。
+    draft: Option<Box<DraftSnapshot>>,
 }
 
 impl Game {
@@ -73,6 +98,9 @@ impl Game {
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
             ],
+            game_gen: GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1,
+            tree_gen: 0,
+            draft: None,
         };
         let _ = game.board.rebuild_from_path(&game.tree, root);
         game.board_cache.insert(root, game.board.clone());
@@ -157,6 +185,9 @@ impl Game {
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
             ],
+            game_gen: GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1,
+            tree_gen: 0,
+            draft: None,
         };
         game.board.rebuild_from_path(&game.tree, root)?;
         game.board_cache.insert(root, game.board.clone());
@@ -196,6 +227,7 @@ impl Game {
         }
         self.board_cache.insert(child, self.board.clone());
         self.current = child;
+        self.tree_gen += 1;
         Ok(child)
     }
 
@@ -252,6 +284,7 @@ impl Game {
                     self.current = parent;
                     let _ = self.board.rebuild_from_path(&self.tree, parent);
                     self.invalidate_board_cache();
+                    self.tree_gen += 1;
                 }
             }
             return;
@@ -351,6 +384,7 @@ impl Game {
         self.current = node_id;
         let _ = self.board.rebuild_from_path(&self.tree, node_id);
         self.invalidate_board_cache();
+        self.tree_gen += 1;
         true
     }
 
@@ -369,7 +403,68 @@ impl Game {
             let _ = self.board.rebuild_from_path(&self.tree, parent);
         }
         self.invalidate_board_cache();
+        self.tree_gen += 1;
         Some(parent)
+    }
+
+    /// 可恢复的分支删除：先快照整树与当前节点，再按 [`Game::delete_branch`]
+    /// 的语义剪除（含 shortcut 特例）。产出 [`BranchTrash`] 供
+    /// [`Game::restore_branch`] 精确撤销；返回 `None` 的条件与
+    /// `delete_branch` 一致（root/越界）。
+    pub fn delete_branch_undoable(&mut self, id: NodeId) -> Option<BranchTrash> {
+        let (subtree, detach, parent) = self.tree.delete_branch_plan(id)?;
+        let child_index = self
+            .tree
+            .node(parent)
+            .children
+            .iter()
+            .position(|&c| c == detach)?;
+        let trash = BranchTrash {
+            tree_gen: self.tree_gen,
+            tree_snapshot: self.tree.clone(),
+            parent,
+            child_index,
+            branch_root: id,
+            current_before: self.current,
+        };
+        let current_was_deleted = subtree.contains(&self.current);
+        self.tree.delete_branch(id)?;
+        if current_was_deleted {
+            self.current = parent;
+            let _ = self.board.rebuild_from_path(&self.tree, parent);
+        }
+        self.invalidate_board_cache();
+        // 快照之后再自增：trash 记录的是删除前的代号
+        self.tree_gen += 1;
+        Some(trash)
+    }
+
+    /// 撤销 [`Game::delete_branch_undoable`]：整树恢复快照、当前节点与
+    /// 盘面回到删除前。要求 `trash.parent` 仍在当前树内，且当前
+    /// `tree_gen` 恰为 `trash.tree_gen + 1`——中间发生过任何其他结构性
+    /// 变更（或把 trash 贴到另一局）都会拒绝，防止错贴污染。成功返回
+    /// 被删分支的根节点。
+    pub fn restore_branch(&mut self, trash: BranchTrash) -> Result<NodeId, CoreError> {
+        if trash.parent.0 >= self.tree.nodes.len() {
+            return Err(CoreError::IllegalMove(format!(
+                "branch trash stale (parent {} out of range)",
+                trash.parent.0
+            )));
+        }
+        if self.tree_gen != trash.tree_gen + 1 {
+            return Err(CoreError::IllegalMove(
+                "branch trash stale (tree generation mismatch)".into(),
+            ));
+        }
+        self.tree = trash.tree_snapshot;
+        self.current = trash.current_before;
+        let current = self.current;
+        self.board = BoardState::new(self.tree.board_size);
+        self.board.rebuild_from_path(&self.tree, current)?;
+        self.board_cache.clear();
+        self.board_cache.insert(current, self.board.clone());
+        self.tree_gen += 1;
+        Ok(trash.branch_root)
     }
 
     /// Play a list of moves from the ROOT, reusing existing children when the
@@ -402,7 +497,51 @@ impl Game {
         self.current = node;
         self.board = probe;
         self.invalidate_board_cache();
+        self.tree_gen += 1;
         Ok(node)
+    }
+
+    /// 进入试下（draft）模式：整树、当前节点、盘面与快照缓存全部存档。
+    /// 已在试下或处于插入模式时 Err。试下期间 play/导航照常（改的是
+    /// 草稿树），退出时原样恢复、零污染。
+    pub fn enter_draft(&mut self) -> Result<(), CoreError> {
+        if self.draft.is_some() {
+            return Err(CoreError::IllegalMove("already in draft mode".into()));
+        }
+        if self.insert_mode {
+            return Err(CoreError::IllegalMove(
+                "cannot enter draft mode while inserting moves".into(),
+            ));
+        }
+        self.draft = Some(Box::new(DraftSnapshot {
+            tree: self.tree.clone(),
+            current: self.current,
+            board: self.board.clone(),
+            board_cache: self.board_cache.clone(),
+        }));
+        Ok(())
+    }
+
+    /// 退出试下模式：完整恢复快照（tree/current/board/board_cache），
+    /// `game_gen` 从全局计数器取新的唯一值（试下期间的对局痕迹彻底翻篇），
+    /// `tree_gen += 1`（结构上等价于一次树替换）。不在试下时 Err。
+    pub fn exit_draft(&mut self) -> Result<(), CoreError> {
+        let Some(boxed) = self.draft.take() else {
+            return Err(CoreError::IllegalMove("not in draft mode".into()));
+        };
+        let draft = *boxed;
+        self.tree = draft.tree;
+        self.current = draft.current;
+        self.board = draft.board;
+        self.board_cache = draft.board_cache;
+        self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        self.tree_gen += 1;
+        Ok(())
+    }
+
+    /// 是否处于试下模式。
+    pub fn is_in_draft(&self) -> bool {
+        self.draft.is_some()
     }
 
     /// Navigate to the previous/next mistake (>= `threshold` points lost),
@@ -628,6 +767,8 @@ impl Game {
                 let _ = self.board.rebuild_from_path(&self.tree, self.current);
                 self.insert_after = None;
                 self.invalidate_board_cache();
+                // 退出插入模式且发生了主线尾段的拷贝：树结构变了
+                self.tree_gen += 1;
                 Ok(Some(num_copied))
             } else {
                 self.insert_after = None;

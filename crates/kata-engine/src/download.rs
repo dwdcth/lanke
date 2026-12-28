@@ -107,6 +107,115 @@ pub fn default_model_asset() -> &'static ModelAsset {
 /// Default config filename written locally (zero download required).
 pub const DEFAULT_CONFIG_FILENAME: &str = "analysis_config.cfg";
 
+/// Default Hugging Face mirror prefix tried first for coach models in CN.
+pub const HF_MIRROR_PREFIX: &str = "https://hf-mirror.com";
+
+/// Non-commercial coach (natural-language explanation) model descriptor
+/// (RapaceGo LoGos-7B parity). These are Dynamic-quantization GGUF builds of
+/// LoGos-7B hosted on Hugging Face; unlike [`ModelAsset`] they are NOT
+/// KataGo neural nets and never go through GitHub proxies.
+///
+/// LICENSE: the LoGos-7B weights are CC BY-NC 4.0 — every entry must carry
+/// `license_notice: "CC BY-NC 4.0（仅限非商业开源学习研究）"` so the UI can
+/// surface the non-commercial terms before download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoachModelEntry {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub filename: &'static str,
+    /// `https://huggingface.co/dwdcth/LoGos-7B-Dynamic-GGUF/resolve/main/<file>`
+    pub url: &'static str,
+    /// Approximate download size (bpw x ~7B params + headers, rounded);
+    /// informational only — the real size comes from the HTTP response.
+    pub size_mb: u32,
+    /// Always `CC BY-NC 4.0（仅限非商业开源学习研究）` (red line: the
+    /// non-commercial grant must travel with every LoGos reference).
+    pub license_notice: &'static str,
+}
+
+/// Selectable LoGos-7B Dynamic GGUF quants. `Dyn-4.8bpw` is the recommended
+/// default (~4.4 GB, matches the size RapaceGo ships); 3.8bpw trades quality
+/// for smaller download, 5.8bpw is the quality tier for roomier GPUs.
+pub const COACH_MODEL_CATALOG: &[CoachModelEntry] = &[
+    CoachModelEntry {
+        id: "logos-7b-dyn-4.8bpw",
+        label: "LoGos-7B Dyn-4.8bpw 推荐 (~4.4 GB)",
+        filename: "LoGos-7B-Dyn-4.8bpw.gguf",
+        url: "https://huggingface.co/dwdcth/LoGos-7B-Dynamic-GGUF/resolve/main/LoGos-7B-Dyn-4.8bpw.gguf",
+        // 7B params x 4.8 bpw ≈ 4.2 GiB + embeddings/headers ≈ 4.4 GB
+        size_mb: 4400,
+        license_notice: "CC BY-NC 4.0（仅限非商业开源学习研究）",
+    },
+    CoachModelEntry {
+        id: "logos-7b-dyn-3.8bpw",
+        label: "LoGos-7B Dyn-3.8bpw 轻量 (~3.6 GB)",
+        filename: "LoGos-7B-Dyn-3.8bpw.gguf",
+        url: "https://huggingface.co/dwdcth/LoGos-7B-Dynamic-GGUF/resolve/main/LoGos-7B-Dyn-3.8bpw.gguf",
+        size_mb: 3600,
+        license_notice: "CC BY-NC 4.0（仅限非商业开源学习研究）",
+    },
+    CoachModelEntry {
+        id: "logos-7b-dyn-5.8bpw",
+        label: "LoGos-7B Dyn-5.8bpw 高质量 (~5.4 GB)",
+        filename: "LoGos-7B-Dyn-5.8bpw.gguf",
+        url: "https://huggingface.co/dwdcth/LoGos-7B-Dynamic-GGUF/resolve/main/LoGos-7B-Dyn-5.8bpw.gguf",
+        size_mb: 5400,
+        license_notice: "CC BY-NC 4.0（仅限非商业开源学习研究）",
+    },
+];
+
+/// Look up a coach model by ID (`None` for unknown IDs — callers fall back to
+/// the recommended first entry themselves).
+pub fn coach_model_by_id(id: &str) -> Option<&'static CoachModelEntry> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return COACH_MODEL_CATALOG.first();
+    }
+    COACH_MODEL_CATALOG.iter().find(|m| m.id == trimmed)
+}
+
+/// Whether `url` points at huggingface.co and can be served by hf-mirror.
+fn is_huggingface_url(url: &str) -> bool {
+    url.starts_with("https://huggingface.co/")
+}
+
+/// Build ordered candidate download URLs for a coach model (Hugging Face
+/// semantics, mirroring [`github_candidate_urls`]):
+/// * `custom_mirror` = `Some("none" | "direct" | "off")` -> direct only.
+/// * `custom_mirror` = `Some("https://example.com")` -> `[mirror/raw, raw]`.
+/// * `is_cn = true` -> `[hf-mirror.com/raw, raw]`.
+/// * `is_cn = false` -> `[raw]` (HF is reachable directly outside CN; no
+///   automatic mirror fallback for HF, unlike GitHub).
+///
+/// Non-Hugging Face URLs always download directly.
+pub fn coach_model_candidate_urls(
+    entry: &CoachModelEntry,
+    is_cn: bool,
+    custom_mirror: Option<&str>,
+) -> Vec<String> {
+    if !is_huggingface_url(entry.url) {
+        return vec![entry.url.to_string()];
+    }
+    if let Some(mirror) = custom_mirror.map(str::trim).filter(|m| !m.is_empty()) {
+        if matches!(
+            mirror.to_ascii_lowercase().as_str(),
+            "none" | "direct" | "off"
+        ) {
+            return vec![entry.url.to_string()];
+        }
+        let prefix = mirror.trim_end_matches('/');
+        return vec![format!("{prefix}/{}", entry.url), entry.url.to_string()];
+    }
+    if is_cn {
+        vec![
+            format!("{HF_MIRROR_PREFIX}/{}", entry.url),
+            entry.url.to_string(),
+        ]
+    } else {
+        vec![entry.url.to_string()]
+    }
+}
+
 /// Upper bound on a single downloaded or extracted file (512 MiB) to guard
 /// against runaway responses or zip bombs.
 const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -644,7 +753,7 @@ where
     for candidate in &candidates {
         if cancel.load(Ordering::Acquire) {
             let _ = fs::remove_file(&part_path);
-            return Err(EngineError::Transport("下载已取消".into()));
+            return Err(EngineError::Cancelled);
         }
         let label = mirror_label(candidate, raw_url);
         match stream_single_url(&agent, candidate, &part_path, &label, cancel, &mut on_chunk) {
@@ -661,7 +770,7 @@ where
             Err(err) => {
                 let _ = fs::remove_file(&part_path);
                 if cancel.load(Ordering::Acquire) {
-                    return Err(EngineError::Transport("下载已取消".into()));
+                    return Err(EngineError::Cancelled);
                 }
                 errors.push(format!("{label}: {err}"));
             }
@@ -711,6 +820,8 @@ where
 
     loop {
         if cancel.load(Ordering::Acquire) {
+            // internal String error; the caller (`download_to_path`) re-checks
+            // `cancel` and converts this into `EngineError::Cancelled`
             return Err("下载已取消".into());
         }
         let n = reader
@@ -1207,6 +1318,65 @@ mod tests {
         assert_eq!(model_asset_by_id("b11c768").unwrap().size_mb, 202);
         assert!(!model_asset_by_id("b18c384nbt").unwrap().uses_github_mirror);
         assert!(model_asset_by_id("nonexistent").is_none());
+    }
+
+    #[test]
+    fn coach_model_catalog_is_fully_licensed() {
+        // Red line: every LoGos entry must carry the non-commercial notice.
+        assert!(COACH_MODEL_CATALOG.len() >= 3);
+        for entry in COACH_MODEL_CATALOG {
+            assert!(
+                entry.license_notice.contains("CC BY-NC"),
+                "{} missing license",
+                entry.id
+            );
+            assert!(
+                entry.url.starts_with(
+                    "https://huggingface.co/dwdcth/LoGos-7B-Dynamic-GGUF/resolve/main/"
+                )
+            );
+            assert!(entry.filename.ends_with(".gguf"));
+            assert!(entry.size_mb > 0);
+        }
+        // empty/unknown lookups fall back to / reject cleanly
+        assert_eq!(coach_model_by_id("").unwrap().id, "logos-7b-dyn-4.8bpw");
+        assert_eq!(
+            coach_model_by_id("logos-7b-dyn-3.8bpw").unwrap().filename,
+            "LoGos-7B-Dyn-3.8bpw.gguf"
+        );
+        assert!(coach_model_by_id("no-such-quant").is_none());
+    }
+
+    #[test]
+    fn coach_model_candidate_urls_respect_region_and_override() {
+        let entry = coach_model_by_id("").unwrap();
+        let raw = entry.url;
+
+        // non-CN: direct only (no automatic HF mirror fallback)
+        let global = coach_model_candidate_urls(entry, false, None);
+        assert_eq!(global, vec![raw.to_string()]);
+
+        // CN: hf-mirror.com first, direct fallback
+        let cn = coach_model_candidate_urls(entry, true, None);
+        assert_eq!(
+            cn,
+            vec![format!("{HF_MIRROR_PREFIX}/{raw}"), raw.to_string()]
+        );
+
+        // custom prefix mirror wins over region detection
+        let custom = coach_model_candidate_urls(entry, true, Some("https://mirror.example.com/"));
+        assert_eq!(
+            custom,
+            vec![format!("https://mirror.example.com/{raw}"), raw.to_string()]
+        );
+
+        // opt-out values force direct even in CN
+        for off in ["none", "direct", "OFF"] {
+            assert_eq!(
+                coach_model_candidate_urls(entry, true, Some(off)),
+                vec![raw.to_string()]
+            );
+        }
     }
 
     #[test]

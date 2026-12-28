@@ -353,7 +353,9 @@ fn spawn_stderr_reader(
                                 message: "engine ready".to_string(),
                             });
                         }
-                        let _ = events_tx.send(TransportEvent::StderrLine(trimmed));
+                        let _ = events_tx.send(TransportEvent::StderrLine(annotate_stderr_line(
+                            &trimmed,
+                        )));
                     }
                     Err(_) => return,
                 }
@@ -429,6 +431,34 @@ fn unix_signal(_status: &std::process::ExitStatus) -> Option<i32> {
 
 fn is_katago_exception(line: &str) -> bool {
     line.contains("Uncaught exception") || line.contains("what()")
+}
+
+/// Annotate one forwarded stderr line: weight-generation errors (RapaceGo
+/// `main.js:619-670` parity) keep the engine's original wording and gain a
+/// clear Chinese hint, because the engine then exits with a generic status
+/// that never reveals the real cause.
+fn annotate_stderr_line(line: &str) -> String {
+    match crate::diagnostics::classify_weight_version_error(line) {
+        Some(err) => format!("{line} —— {}", weight_version_hint(err)),
+        None => line.to_string(),
+    }
+}
+
+/// User-facing Chinese hint for each weight-generation error class.
+pub(crate) fn weight_version_hint(err: crate::diagnostics::WeightVersionError) -> String {
+    use crate::diagnostics::WeightVersionError;
+    match err {
+        WeightVersionError::TooNew => "权重文件版本比当前 KataGo 更新，请升级 KataGo 可执行文件\
+             （https://github.com/lightvector/KataGo/releases），\
+             或改用与当前引擎同时代的权重"
+            .to_string(),
+        WeightVersionError::TooOld => {
+            "权重文件版本过旧，当前 KataGo 已不再支持，请更换较新的权重文件".to_string()
+        }
+        WeightVersionError::Invalid => "该文件不是有效的 KataGo 权重（可能选错了文件），\
+             权重文件应以 .bin.gz 或 .bin 结尾"
+            .to_string(),
+    }
 }
 
 /// KaTrain data folder (`~/.katrain`).
@@ -983,6 +1013,64 @@ mod tests {
             "terminate called ... what():  bad alloc"
         ));
         assert!(!is_katago_exception("{\"id\":\"QUERY:1\"}"));
+    }
+
+    #[test]
+    fn is_model_file_accepts_known_network_extensions() {
+        // name-based check, case-insensitive (upstream glob parity)
+        assert!(is_model_file(Path::new("kata1-b18c384nbt.bin.gz")));
+        assert!(is_model_file(Path::new("kata1-b40c384-s1.txt.gz")));
+        assert!(is_model_file(Path::new("g170-b15.bin")));
+        assert!(is_model_file(Path::new("weights.BIN")));
+        assert!(is_model_file(Path::new("weights.BIN.GZ")));
+        // archives, notes, and bare directory names are not model networks
+        assert!(!is_model_file(Path::new("katago.zip")));
+        assert!(!is_model_file(Path::new("notes.txt")));
+        assert!(!is_model_file(Path::new("some/directory")));
+        assert!(!is_model_file(Path::new("b10c384.bin.txt")));
+    }
+
+    #[test]
+    fn weight_version_hints_are_distinct_and_actionable() {
+        use crate::diagnostics::WeightVersionError;
+        let too_new = weight_version_hint(WeightVersionError::TooNew);
+        assert!(too_new.contains("升级 KataGo"), "{too_new}");
+        let too_old = weight_version_hint(WeightVersionError::TooOld);
+        assert!(too_old.contains("更换较新的权重"), "{too_old}");
+        let invalid = weight_version_hint(WeightVersionError::Invalid);
+        assert!(invalid.contains(".bin.gz"), "{invalid}");
+    }
+
+    #[test]
+    fn stderr_lines_gain_weight_generation_hints() {
+        // normal lines pass through untouched
+        assert_eq!(
+            annotate_stderr_line("Loaded model in 3.21s"),
+            "Loaded model in 3.21s"
+        );
+        // each real KataGo wording keeps its original text and gains a hint
+        let too_new = annotate_stderr_line(
+            "This neural net requires a newer KataGo version. Obtain a newer KataGo at https://github.com/lightvector/KataGo/releases",
+        );
+        assert!(
+            too_new.starts_with("This neural net requires a newer"),
+            "{too_new}"
+        );
+        assert!(
+            too_new.contains("—— 权重文件版本比当前 KataGo 更新"),
+            "{too_new}"
+        );
+        let too_old = annotate_stderr_line(
+            "This neural net is from an extremely old version of KataGo and is no longer supported by the engine.",
+        );
+        assert!(too_old.contains("—— 权重文件版本过旧"), "{too_old}");
+        let invalid = annotate_stderr_line(
+            "This neural net is an invalid version, you probably specified the wrong file.",
+        );
+        assert!(
+            invalid.contains("—— 该文件不是有效的 KataGo 权重"),
+            "{invalid}"
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! MCP Tool definitions (14 Go-playing & analysis tools) and dispatcher.
+//! MCP Tool definitions (14 Go-playing & analysis tools + coach/records
+//! extensions) and dispatcher.
 
 use kata_ai::{ParamKind, depth_filter_from_fractions, generate_game_report};
 use kata_core::{
@@ -11,9 +12,10 @@ use serde_json::{Value, json};
 use crate::error::McpError;
 use crate::protocol::{ToolDefinition, tool_result_error, tool_result_json};
 use crate::session::{CreateGameSpec, McpGameSession, format_rank_opt, render_board_text};
+use crate::{tools_coach, tools_records};
 
 pub fn list_tools() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         ToolDefinition {
             name: "new_game",
             description: "Start a new Go/Baduk game (9x9, 13x13, 19x19, or custom rectangular size) with optional handicap, komi, ruleset, and AI player assignments.",
@@ -200,7 +202,12 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 }
             }),
         },
-    ]
+    ];
+    // Wave A additions: offline coaching + record library (append-only so the
+    // original 14 names, schemas and ordering stay byte-for-byte identical).
+    tools.extend(tools_coach::tool_definitions());
+    tools.extend(tools_records::tool_definitions());
+    tools
 }
 
 pub fn call_tool(
@@ -223,6 +230,15 @@ pub fn call_tool(
         "game_report" => tool_game_report(session, args),
         "list_ai_strategies" => tool_list_ai_strategies(session),
         "tsumego_frame" => tool_tsumego_frame(session, args),
+        "explain_move" => tools_coach::explain_move(session, args),
+        "explain_candidates" => tools_coach::explain_candidates(session, args),
+        "game_annotations" => tools_coach::game_annotations(session, args),
+        "edit_comment" => tools_coach::edit_comment(session, args),
+        "diagnose_engine" => tools_coach::diagnose_engine(session, args),
+        "branch_action" => tools_coach::branch_action(session, args),
+        "records_list" => tools_records::records_list(session, args),
+        "records_open" => tools_records::records_open(session, args),
+        "records_save" => tools_records::records_save(session, args),
         other => {
             return Err(McpError::InvalidParams(format!("unknown tool: {other}")));
         }
@@ -233,7 +249,7 @@ pub fn call_tool(
     }
 }
 
-fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 

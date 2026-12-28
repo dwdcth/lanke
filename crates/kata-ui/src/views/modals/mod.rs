@@ -13,7 +13,9 @@
 //! `.w_fill().items_center()`, and every button footer is
 //! `.w_fill().gap(8).justify_end()`.
 
+pub mod coach;
 pub mod contribute;
+pub mod records;
 pub mod report;
 pub mod settings;
 
@@ -40,6 +42,10 @@ pub const DLG_CONTRIBUTE: &str = "contribute";
 /// without a Human SL model configured (upstream `prompt_for_human_model`,
 /// popups.py:306-359).
 pub const DLG_HUMAN_MODEL_PROMPT: &str = "human-model-prompt";
+/// Phase A: local game-record library right sheet (640px).
+pub const DLG_RECORDS: &str = "records";
+/// Phase A: coach (讲棋), diagnostics & manual update dialog.
+pub const DLG_COACH_SETTINGS: &str = "coach-settings";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -54,6 +60,8 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_RECOVERY,
     DLG_CONTRIBUTE,
     DLG_HUMAN_MODEL_PROMPT,
+    DLG_RECORDS,
+    DLG_COACH_SETTINGS,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +78,8 @@ pub enum ModalId {
     Recovery,
     Contribute,
     HumanModelPrompt,
+    Records,
+    CoachSettings,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -171,6 +181,8 @@ pub struct ModalState {
     pub settings: settings::SettingsDrafts,
     pub report: report::ReportState,
     pub contribute: contribute::ContributeDraft,
+    pub records: records::RecordsDraft,
+    pub coach: coach::CoachDraft,
 }
 
 impl Default for ModalState {
@@ -212,6 +224,8 @@ impl ModalState {
             settings: settings::SettingsDrafts::default(),
             report: report::ReportState::default(),
             contribute: contribute::ContributeDraft::default(),
+            records: records::RecordsDraft::default(),
+            coach: coach::CoachDraft::default(),
         }
     }
 
@@ -249,12 +263,13 @@ fn ruleset_from_index(index: usize) -> Ruleset {
         4 => Ruleset::TrompTaylor,
         5 => Ruleset::NewZealand,
         6 => Ruleset::StoneScoring,
+        7 => Ruleset::AncientArea,
         _ => Ruleset::Chinese,
     }
 }
 
-/// Index for the ruleset select. Custom rulesets have no entry in the
-/// seven-way select and fall back to the Chinese default (index 0).
+/// Index for the ruleset select. Chinese stays at index 0 (default);
+/// custom rulesets fall back to Chinese.
 fn ruleset_index(ruleset: &Ruleset) -> usize {
     match ruleset {
         Ruleset::Japanese => 1,
@@ -263,14 +278,19 @@ fn ruleset_index(ruleset: &Ruleset) -> usize {
         Ruleset::TrompTaylor => 4,
         Ruleset::NewZealand => 5,
         Ruleset::StoneScoring => 6,
+        Ruleset::AncientArea => 7,
         Ruleset::Chinese | Ruleset::Custom(_) => 0,
     }
 }
 
 /// Default komi for a ruleset at the given handicap (upstream quick buttons,
-/// popups.kv:845-872): 2+ handicap stones force 0.5; Chinese / AGA / ancient
-/// stone scoring 7.5; Japanese / Korean 6.5; Tromp-Taylor / New Zealand 7.
+/// popups.kv:845-872): Ancient Chinese seat-stone games use komi 0.0;
+/// 2+ handicap stones force 0.5; Chinese / AGA / stone scoring 7.5;
+/// Japanese / Korean 6.5; Tromp-Taylor / New Zealand 7.
 fn default_komi(ruleset: usize, handicap: u32) -> f64 {
+    if matches!(ruleset_from_index(ruleset), Ruleset::AncientArea) {
+        return 0.0;
+    }
     if handicap >= 2 {
         return 0.5;
     }
@@ -347,6 +367,15 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     if state.modals.consume_open(ModalId::HumanModelPrompt) {
         ui.open_dialog(DLG_HUMAN_MODEL_PROMPT);
     }
+    if state.modals.consume_open(ModalId::Records) {
+        state.modals.records.reset();
+        ctrl.dispatch(UserAction::RefreshRecords);
+        ui.open_dialog(DLG_RECORDS);
+    }
+    if state.modals.consume_open(ModalId::CoachSettings) {
+        coach::sync_from_config(ctrl, state);
+        ui.open_dialog(DLG_COACH_SETTINGS);
+    }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
     // already on screen a new error is dropped instead of resetting the
@@ -369,6 +398,8 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     report::report_dialog(ui, ctrl, state);
     recovery_dialog(ui, ctrl, state);
     contribute::contribute_dialog(ui, ctrl, state);
+    records::records_sheet(ui, ctrl, state);
+    coach::coach_dialog(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 
@@ -526,6 +557,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         (4, tr_key(lang, "tromp-taylor")),
                         (5, tr_key(lang, "new zealand")),
                         (6, tr_key(lang, "stone_scoring")),
+                        (7, tr_key(lang, "ancient-area")),
                     ];
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
                         ui.text(tr_key(lang, "ruleset")).text_sm();
@@ -533,8 +565,13 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         let mut ruleset = draft.ruleset;
                         ui.select(&mut ruleset, &rulesets).w_fill();
                         draft.ruleset = ruleset;
-                        if draft.ruleset != ruleset_before && draft.handicap < 2 {
-                            draft.komi = default_komi(draft.ruleset, draft.handicap);
+                        if draft.ruleset != ruleset_before {
+                            if draft.ruleset == 7 {
+                                draft.handicap = 0;
+                                draft.komi = 0.0;
+                            } else if draft.handicap < 2 {
+                                draft.komi = default_komi(draft.ruleset, draft.handicap);
+                            }
                         }
                     });
                     // Komi + M9-14 quick chips (upstream popups.kv:804-820).

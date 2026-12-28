@@ -248,6 +248,10 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.file.open_request = true;
         }
+        if menu_action_row(ui, IconName::Archive, &tr_ui(lang, "records:title"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Records);
+        }
         ui.row().w_fill().gap(6).py(4).children(|ui| {
             if ui
                 .button(tr_ui(lang, "copy_sgf"))
@@ -302,6 +306,15 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         if menu_action_row(ui, IconName::Settings, &tr_key(lang, "menu:settings"), "F8") {
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Engine);
+        }
+        if menu_action_row(
+            ui,
+            IconName::MessageSquare,
+            &tr_ui(lang, "coach:settings_title"),
+            "",
+        ) {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::CoachSettings);
         }
         // M9-10: F9 distributed self-play training entry (upstream
         // gui.kv:1048-1052 `menu:distributed` → contribute popup).

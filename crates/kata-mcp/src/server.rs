@@ -113,7 +113,10 @@ impl McpServer {
                         None,
                     ));
                 };
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match call_tool(&mut self.session, name, &args) {
                     Ok(result) => JsonRpcResponse::ok(id, result),
                     Err(McpError::InvalidParams(msg)) => {

@@ -151,15 +151,17 @@ pub fn parse_gib(input: &str) -> Result<GameTree, CoreError> {
 }
 
 /// Read a game record from disk and route it by (lowercased) extension:
-/// `.sgf` and unknown extensions go through the SGF reader, `.ngf` and
-/// `.gib` through their dedicated parsers. IO and parse errors surface as
+/// `.sgf` and unknown extensions go through the SGF reader, `.ngf`, `.gib`
+/// and `.zgf` (a Zen SGF variant, parsed leniently as plain SGF) through
+/// their dedicated entry points. IO and parse errors surface as
 /// [`CoreError`].
 pub fn parse_game_file(path: &std::path::Path) -> Result<GameTree, CoreError> {
     parse_game_file_with_default_ruleset(path, Ruleset::default())
 }
 
-/// [`parse_game_file`] with the ruleset inherited by `.sgf` / `.ngf` records
-/// that carry no `RU` property (`.gib` is Chinese-rules by construction).
+/// [`parse_game_file`] with the ruleset inherited by `.sgf` / `.ngf` / `.zgf`
+/// records that carry no `RU` property (`.gib` is Chinese-rules by
+/// construction).
 pub fn parse_game_file_with_default_ruleset(
     path: &std::path::Path,
     default_ruleset: Ruleset,
@@ -172,6 +174,29 @@ pub fn parse_game_file_with_default_ruleset(
     match ext.as_deref() {
         Some("ngf") => parse_ngf_with_default_ruleset(&decode_game_bytes(&bytes), default_ruleset),
         Some("gib") => parse_gib(&decode_game_bytes(&bytes)),
+        Some("zgf") => parse_zgf_with_default_ruleset(&decode_game_bytes(&bytes), default_ruleset),
         _ => parse_sgf_with_default_ruleset(&decode_sgf_bytes(&bytes), default_ruleset),
     }
+}
+
+/// Parse a Zen `.zgf` record. `.zgf` is an SGF variant written by Zen:
+/// structurally plain SGF FF[4] with a few private root keys, so the record
+/// is parsed leniently through the SGF reader after a sanity check on the
+/// opening parenthesis.
+pub fn parse_zgf(input: &str) -> Result<GameTree, CoreError> {
+    parse_zgf_with_default_ruleset(input, Ruleset::default())
+}
+
+/// [`parse_zgf`] with the ruleset inherited when the record carries no `RU`
+/// (same contract as [`parse_sgf_with_default_ruleset`]).
+pub fn parse_zgf_with_default_ruleset(
+    input: &str,
+    default_ruleset: Ruleset,
+) -> Result<GameTree, CoreError> {
+    if !input.trim_start().starts_with('(') {
+        return Err(CoreError::SgfParse(
+            "Expected '(' at start of zgf input".to_string(),
+        ));
+    }
+    parse_sgf_with_default_ruleset(input, default_ruleset)
 }

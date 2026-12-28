@@ -1,5 +1,6 @@
 use kata_core::{
-    BoardSize, Color, Coord, EngineConfig, Move, NodeId, PlayerType, RegionOfInterest, Ruleset,
+    BoardSize, CoachConfig, Color, Coord, EngineConfig, Move, NodeId, PlayerType, RegionOfInterest,
+    Ruleset,
 };
 use std::path::PathBuf;
 
@@ -128,4 +129,45 @@ pub enum UserAction {
     StartContribute,
     StopContribute,
     ToggleContributePause,
+    // --- Phase A (RapaceGo + Zen fusion) ---
+    /// Explicitly unload KataGo to release GPU VRAM (lazy reload on demand).
+    UnloadEngine,
+    /// Emergency refresh: tear down stuck engine/queues, rebuild, re-analyze.
+    RefreshEngine,
+    /// Request a 2000-visit terminal scoring analysis on the current node.
+    RequestTerminalScore,
+    /// Toggle isolated Draft (试下推演) snapshot mode without polluting the tree.
+    ToggleDraftMode,
+    /// Restore the most recently deleted branch (if `tree_gen` still matches).
+    UndoDeleteBranch,
+    /// Jump to previous / next blunder turning point (`!!..??` annotation scan).
+    PrevBlunder,
+    NextBlunder,
+    /// Local RecordLibrary actions.
+    RefreshRecords,
+    OpenRecord(String),
+    SaveCurrentToRecords(Option<String>),
+    ImportRecords(Vec<PathBuf>),
+    RenameRecord {
+        old_name: String,
+        new_name: String,
+    },
+    DeleteRecord(String),
+    SetRecordNote {
+        name: String,
+        note: String,
+    },
+    SetRecordPlayers {
+        name: String,
+        black: String,
+        white: String,
+    },
+    /// Save node-level `C[]` comment (in memory and in-place SGF patch if backed by a record).
+    SaveCommentAtCurrent(String),
+    /// Coach (讲棋) actions — always compute offline geometry facts & verdict immediately;
+    /// optionally stream LLM prose if `config.coach.backend` is enabled.
+    ExplainCurrentMove,
+    ExplainTopPicks,
+    CancelCoach,
+    UpdateCoachConfig(CoachConfig),
 }

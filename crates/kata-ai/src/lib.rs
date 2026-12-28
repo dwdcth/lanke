@@ -1,3 +1,5 @@
+pub mod annotate;
+pub mod coach;
 pub mod error;
 pub mod rank;
 pub mod registry;
@@ -7,6 +9,28 @@ pub mod setup;
 pub mod strategies;
 pub mod strategy;
 
+pub use annotate::{
+    AnnotatedMove, AnnotationThresholds, MoveAnnotation, SkillRadar, annotate_game,
+    compute_skill_radar, find_turning_points,
+};
+pub use coach::facts::{
+    CoachMoveFacts, CornerCount, CornerFacts, PositionKind, TouchFacts, compute_move_facts,
+    corner_facts, position_kind, touch_facts,
+};
+pub use coach::model::{
+    BatchAskAction, BatchAskContext, CoachEntry, CoachRecordFile, PickSnapshot, RestartReason,
+    batch_ask_plan,
+};
+pub use coach::prompt::{
+    COACH_PROMPT_VERSION, ExplainPromptContext, PickPromptContext, build_explain_prompt,
+    build_pick_prompt, coach_system_prompt, pick_prefill,
+};
+pub use coach::sanitize::{
+    clean_coach_text, clean_coach_text_live, coord_ok, dedupe_repeat_sentences, is_usable,
+    strip_percent_claims, trim_coach_tail,
+};
+pub use coach::service::{CoachPipeline, PipelineState};
+pub use coach::verdict::{VerdictGrade, best_point_note, hand_verdict, verdict_lead};
 pub use error::AiError;
 pub use rank::{
     AI_INFLUENCE_ELO_GRID, AI_LOCAL_ELO_GRID, AI_PICK_ELO_GRID, AI_SCORELOSS_ELO,

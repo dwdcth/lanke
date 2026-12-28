@@ -62,6 +62,15 @@ pub struct EngineConfig {
     pub enable_ownership: bool,
     #[serde(default = "default_true")]
     pub allow_recovery: bool,
+    /// Start the engine process lazily on first query instead of at app
+    /// startup (RapaceGo-style zero-VRAM boot).
+    #[serde(default = "default_true")]
+    pub lazy_start: bool,
+    /// Fraction of `max_visits` a cached analysis must reach before it counts
+    /// as settled (`evalSettled` guard: low-visit results must not overwrite
+    /// higher-visit ones).
+    #[serde(default = "default_settled_visit_ratio")]
+    pub settled_visit_ratio: f64,
     /// Forward-compatible preservation of unknown upstream KaTrain engine keys.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -78,6 +87,9 @@ const fn default_max_time() -> f64 {
 }
 const fn default_wide_root_noise() -> f64 {
     0.04
+}
+const fn default_settled_visit_ratio() -> f64 {
+    0.9
 }
 const fn default_true() -> bool {
     true
@@ -99,6 +111,8 @@ impl Default for EngineConfig {
             wide_root_noise: 0.04,
             enable_ownership: true,
             allow_recovery: true,
+            lazy_start: true,
+            settled_visit_ratio: default_settled_visit_ratio(),
             extra: BTreeMap::new(),
         }
     }
@@ -145,6 +159,9 @@ pub struct GeneralConfig {
     pub load_sgf_rewind: bool,
     #[serde(default = "default_true")]
     pub stone_sound: bool,
+    /// Wall-clock ms of the last manual update check (0 = never checked).
+    #[serde(default)]
+    pub last_update_check_ms: u64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -181,9 +198,125 @@ impl Default for GeneralConfig {
             load_fast_analysis: false,
             load_sgf_rewind: true,
             stone_sound: true,
+            last_update_check_ms: 0,
             extra: BTreeMap::new(),
         }
     }
+}
+
+/// Which backend serves the natural-language Go coach (`CoachConfig`).
+/// Default is `Disabled` — nothing is ever auto-started without the user
+/// opting in (zero hidden local LLM processes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoachBackend {
+    LocalLlama,
+    OpenAiCompat,
+    #[default]
+    Disabled,
+}
+
+/// Coach (natural-language move explanation) settings. `api_key_env` stores
+/// ONLY the name of the environment variable holding the API key — a raw key
+/// must never be persisted here. `Debug` is hand-written so any future secret
+/// field has a single, auditable place to mask.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CoachConfig {
+    #[serde(default)]
+    pub backend: CoachBackend,
+    #[serde(default)]
+    pub llama_server_path: String,
+    #[serde(default)]
+    pub model_path: String,
+    #[serde(default = "default_coach_port")]
+    pub port: u16,
+    #[serde(default = "default_coach_temperature")]
+    pub temperature: f64,
+    #[serde(default = "default_coach_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default)]
+    pub api_base_url: String,
+    #[serde(default)]
+    pub api_model: String,
+    /// Name of the environment variable that holds the API key at runtime
+    /// (e.g. `KATA_COACH_API_KEY`). Never the key itself.
+    #[serde(default)]
+    pub api_key_env: String,
+    #[serde(default = "default_true")]
+    pub lazy_load: bool,
+    #[serde(default = "default_coach_prompt_lang")]
+    pub prompt_lang: String,
+    /// Forward-compatible preservation of unknown coach config keys.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for CoachConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `api_key_env` holds an env-var NAME, not a secret; it is printed
+        // as-is. If a raw-secret field is ever added here, mask it as "***".
+        f.debug_struct("CoachConfig")
+            .field("backend", &self.backend)
+            .field("llama_server_path", &self.llama_server_path)
+            .field("model_path", &self.model_path)
+            .field("port", &self.port)
+            .field("temperature", &self.temperature)
+            .field("max_tokens", &self.max_tokens)
+            .field("api_base_url", &self.api_base_url)
+            .field("api_model", &self.api_model)
+            .field("api_key_env", &self.api_key_env)
+            .field("lazy_load", &self.lazy_load)
+            .field("prompt_lang", &self.prompt_lang)
+            .field("extra", &self.extra)
+            .finish()
+    }
+}
+
+const fn default_coach_port() -> u16 {
+    8137
+}
+const fn default_coach_temperature() -> f64 {
+    0.35
+}
+const fn default_coach_max_tokens() -> u32 {
+    512
+}
+fn default_coach_prompt_lang() -> String {
+    "zh-CN".into()
+}
+
+impl Default for CoachConfig {
+    fn default() -> Self {
+        Self {
+            backend: CoachBackend::Disabled,
+            llama_server_path: String::new(),
+            model_path: String::new(),
+            port: default_coach_port(),
+            temperature: default_coach_temperature(),
+            max_tokens: default_coach_max_tokens(),
+            api_base_url: String::new(),
+            api_model: String::new(),
+            api_key_env: String::new(),
+            lazy_load: true,
+            prompt_lang: default_coach_prompt_lang(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Local game-record library settings (sidecar review/coach files live next
+/// to the `.sgf` records inside `dir`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecordsConfig {
+    /// Library root directory; empty string means "use the caller's default"
+    /// (the app resolves it to its data dir).
+    #[serde(default)]
+    pub dir: String,
+    #[serde(default)]
+    pub tighten_comments: bool,
+    /// Forward-compatible preservation of unknown records config keys.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl GeneralConfig {
@@ -553,6 +686,10 @@ pub struct Config {
     pub trainer: TrainerConfig,
     #[serde(default)]
     pub ai: AiConfig,
+    #[serde(default)]
+    pub coach: CoachConfig,
+    #[serde(default)]
+    pub records: RecordsConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
     /// Preserve unknown top-level sections from upstream KaTrain config.json.
@@ -1035,5 +1172,50 @@ mod tests {
         assert_eq!(v, TopMoveDisplay::DeltaScore);
         let s = serde_json::to_string(&TopMoveDisplay::Visits).unwrap();
         assert_eq!(s, "\"top_move_visits\"");
+    }
+
+    #[test]
+    fn coach_and_records_config_defaults() {
+        let config = Config::default();
+        // coach: disabled by default — no hidden local LLM ever starts
+        assert_eq!(config.coach.backend, CoachBackend::Disabled);
+        assert_eq!(config.coach.port, 8137);
+        assert!((config.coach.temperature - 0.35).abs() < 1e-9);
+        assert_eq!(config.coach.max_tokens, 512);
+        assert!(config.coach.lazy_load);
+        assert_eq!(config.coach.prompt_lang, "zh-CN");
+        assert_eq!(config.coach.api_key_env, "");
+        // records: empty dir defers the root choice to the caller
+        assert_eq!(config.records.dir, "");
+        assert!(!config.records.tighten_comments);
+        // engine / general additions
+        assert!(config.engine.lazy_start);
+        assert!((config.engine.settled_visit_ratio - 0.9).abs() < 1e-9);
+        assert_eq!(config.general.last_update_check_ms, 0);
+        // serde defaults agree (fields absent from a saved config.json)
+        let parsed: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.coach.backend, CoachBackend::Disabled);
+        assert_eq!(parsed.coach.port, 8137);
+        assert_eq!(parsed.records.dir, "");
+        assert!(parsed.engine.lazy_start);
+        assert!((parsed.engine.settled_visit_ratio - 0.9).abs() < 1e-9);
+        assert_eq!(parsed.general.last_update_check_ms, 0);
+        // hand-written Debug stays usable and round-trips real values
+        let cfg = CoachConfig {
+            api_key_env: "KATA_COACH_API_KEY".into(),
+            ..CoachConfig::default()
+        };
+        let debug = format!("{cfg:?}");
+        assert!(debug.contains("KATA_COACH_API_KEY"));
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("KATA_COACH_API_KEY"));
+        // unknown coach/records keys survive through `extra`
+        let parsed: Config = serde_json::from_str(
+            r#"{"coach": {"backend": "local-llama", "unknown-coach-key": 1}, "records": {"tighten_comments": true}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.coach.backend, CoachBackend::LocalLlama);
+        assert!(parsed.coach.extra.contains_key("unknown-coach-key"));
+        assert!(parsed.records.tighten_comments);
     }
 }

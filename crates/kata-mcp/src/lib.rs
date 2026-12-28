@@ -12,6 +12,8 @@ pub mod resources;
 pub mod server;
 pub mod session;
 pub mod tools;
+pub mod tools_coach;
+pub mod tools_records;
 
 pub use error::McpError;
 pub use server::McpServer;
