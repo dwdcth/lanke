@@ -207,21 +207,10 @@ pub fn format_rank_label(rank: f64, lang: Lang) -> String {
         return "-".to_string();
     }
     let rounded = rank.round() as i32;
-    match lang {
-        Lang::ZhCn => {
-            if rounded >= 1 {
-                format!("{rounded}段")
-            } else {
-                format!("{}级", 1 - rounded)
-            }
-        }
-        Lang::En => {
-            if rounded >= 1 {
-                format!("{rounded}d")
-            } else {
-                format!("{}k", 1 - rounded)
-            }
-        }
+    if rounded >= 1 {
+        format!("{rounded}{}", kata_core::tr(lang, "strength:dan"))
+    } else {
+        format!("{}{}", 1 - rounded, kata_core::tr(lang, "strength:kyu"))
     }
 }
 
@@ -295,6 +284,14 @@ mod tests {
         assert_eq!(format_rank_label(0.4, Lang::ZhCn), "1级");
         assert_eq!(format_rank_label(-17.2, Lang::En), "18k");
         assert_eq!(format_rank_label(-17.2, Lang::ZhCn), "18级");
+        assert_eq!(format_rank_label(5.0, Lang::ZhTw), "5段");
+        assert_eq!(format_rank_label(0.4, Lang::ZhTw), "1級");
+        assert_eq!(format_rank_label(5.0, Lang::Jp), "5段");
+        assert_eq!(format_rank_label(0.4, Lang::Jp), "1級");
+        assert_eq!(format_rank_label(5.0, Lang::Ko), "5단");
+        assert_eq!(format_rank_label(0.4, Lang::Ko), "1급");
+        assert_eq!(format_rank_label(5.0, Lang::De), "5d");
+        assert_eq!(format_rank_label(0.4, Lang::De), "1k");
         assert_eq!(format_rank_label(f64::NAN, Lang::En), "-");
     }
 

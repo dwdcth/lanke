@@ -10,7 +10,7 @@ use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
 use crate::cpui_compat::{badge_pill, format_clock, panel_card_style, stat_card};
-use crate::i18n::tr;
+use crate::i18n::{tr_key, tr_ui};
 use crate::view_model::InfoViewModel;
 
 /// The right studio panel (resizable 340..480px from the app shell).
@@ -64,19 +64,19 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
                 p.circle((8.0, 8.0), 5.0, 1.0, stone);
             });
             ui.text(if color == kata_core::Color::Black {
-                tr(lang, "黑方", "Black")
+                tr_ui(lang, "black_player")
             } else {
-                tr(lang, "白方", "White")
+                tr_ui(lang, "white_player")
             })
             .text_sm()
             .font_semibold();
             let info = ctrl.game.player_info(color).clone();
             let kind_label = if info.is_being_taught() {
-                tr(lang, "教学", "Teaching")
+                tr_ui(lang, "teach_short")
             } else if info.is_ai() {
-                tr(lang, "AI", "AI")
+                tr_key(lang, "player:ai")
             } else {
-                tr(lang, "人类", "Human")
+                tr_key(lang, "player:human")
             };
             badge_pill(ui, &kind_label, t.muted_foreground, t.foreground);
         });
@@ -85,7 +85,7 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
             ui.spacer();
             ui.text(format!(
                 "{} {}",
-                tr(lang, "提子", "Captures"),
+                tr_ui(lang, "captures"),
                 prisoners_of(ctrl, color)
             ))
             .text_sm()
@@ -95,9 +95,9 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
         let current_info = ctrl.game.player_info(color).clone();
         let mut kind = kind_of(ctrl, color);
         let changed = ui.segmented(&mut kind).small().w_fill().children(|group| {
-            group.item(0, tr(lang, "人类", "Human"));
-            group.item(1, tr(lang, "教学", "Teach"));
-            group.item(2, "AI");
+            group.item(0, tr_key(lang, "player:human"));
+            group.item(1, tr_ui(lang, "teach_short"));
+            group.item(2, tr_key(lang, "player:ai"));
         });
         if changed && kind != kind_of(ctrl, color) {
             let (player_type, subtype) = match kind {
@@ -155,7 +155,7 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
         } else if clock.byo_periods_left > 0 {
             format!(
                 "{} {} · {}",
-                tr(lang, "读秒", "byo"),
+                tr_ui(lang, "byo_short"),
                 clock.byo_periods_left,
                 format_clock(clock.byo_left)
             )
@@ -197,14 +197,14 @@ fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
         ui.row().w_fill().gap(6).children(|ui| {
             stat_card(
                 ui,
-                &tr(lang, "胜率", "Win rate"),
+                &tr_key(lang, "stats:winrate"),
                 &info
                     .winrate
                     .map(|w| {
                         let side = if w >= 0.5 {
-                            tr(lang, "黑", "B")
+                            tr_key(lang, "short color B")
                         } else {
-                            tr(lang, "白", "W")
+                            tr_key(lang, "short color W")
                         };
                         format!(
                             "{side} {:.1}%",
@@ -215,14 +215,14 @@ fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
             );
             stat_card(
                 ui,
-                &tr(lang, "目差", "Score"),
+                &tr_key(lang, "tab:score"),
                 &info
                     .score_lead
                     .map(|s| {
                         if s >= 0.0 {
-                            format!("{}+{s:.1}", tr(lang, "黑", "B"))
+                            format!("{}+{s:.1}", tr_key(lang, "short color B"))
                         } else {
-                            format!("{}+{:.1}", tr(lang, "白", "W"), -s)
+                            format!("{}+{:.1}", tr_key(lang, "short color W"), -s)
                         }
                     })
                     .unwrap_or_else(|| "-".into()),
@@ -231,12 +231,12 @@ fn stats_strip(ui: &mut Ui<'_>, ctrl: &AppController) {
         ui.row().w_fill().gap(6).children(|ui| {
             stat_card(
                 ui,
-                &tr(lang, "计算量", "Visits"),
+                &tr_ui(lang, "visits"),
                 &kata_core::format_visits(info.visits),
             );
             stat_card(
                 ui,
-                &tr(lang, "队列", "Queue"),
+                &tr_ui(lang, "queue"),
                 &if info.queries_remaining > 0 {
                     info.queries_remaining.to_string()
                 } else {
@@ -254,9 +254,9 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     ui.container(panel_card_style(&t).p(8).gap(6)).children(|ui| {
         let mut tab = state.info_tab_index();
         let changed = ui.segmented(&mut tab).small().w_fill().children(|group| {
-            group.item(0, tr(lang, "信息", "Info"));
-            group.item(1, tr(lang, "候选", "Candidates"));
-            group.item(2, tr(lang, "批注", "Notes"));
+            group.item(0, tr_key(lang, "tab:info"));
+            group.item(1, tr_ui(lang, "candidates"));
+            group.item(2, tr_key(lang, "tab:notes"));
         });
         if changed {
             state.set_info_tab_index(tab);
@@ -274,21 +274,20 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
     ui.column().gap(4).children(|ui| {
         ui.row().w_fill().justify_between().children(|ui| {
             ui.text(format!(
-                "{} {} · {} {}",
-                tr(lang, "第", "Move"),
+                "{} {} · {}",
+                tr_ui(lang, "move_prefix"),
                 info.move_number,
                 if info.next_player == kata_core::Color::Black {
-                    tr(lang, "黑方行棋", "Black to play")
+                    tr_ui(lang, "black_to_play")
                 } else {
-                    tr(lang, "白方行棋", "White to play")
+                    tr_ui(lang, "white_to_play")
                 },
-                ""
             ))
             .text_sm()
             .font_semibold();
             if info.engine_busy || info.queries_remaining > 0 {
                 let t = ui.theme();
-                badge_pill(ui, &tr(lang, "分析中…", "analyzing…"), t.warning, t.foreground);
+                badge_pill(ui, &tr_ui(lang, "engine_analyzing"), t.warning, t.foreground);
             }
         });
         if !info.detail_comment.is_empty() {
@@ -298,7 +297,7 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
         } else {
             stat_card(
                 ui,
-                &tr(lang, "目数领先", "Score lead"),
+                &tr_ui(lang, "score_lead"),
                 &info
                     .score_lead
                     .map(|s| format!("{s:+.1}"))
@@ -306,7 +305,7 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
             );
             stat_card(
                 ui,
-                &tr(lang, "黑方胜率", "Black win rate"),
+                &tr_ui(lang, "black_winrate"),
                 &info
                     .winrate
                     .map(|w| format!("{:.1}%", w * 100.0))
@@ -316,7 +315,7 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
         // `format_comment_lang` already embeds `ai_thoughts` when
         // `detail_comment` is populated; only render it separately as fallback.
         if info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
-            crate::cpui_compat::section_title(ui, &tr(lang, "AI 思路", "AI thoughts"));
+            crate::cpui_compat::section_title(ui, &tr_ui(lang, "ai_thoughts"));
             ui.text(info.ai_thoughts.clone()).text_sm().muted();
         }
         // PV animation step controls.
@@ -343,18 +342,22 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
     let lang = ctrl.config.general.parsed_lang();
     let info = InfoViewModel::build(ctrl);
     if info.candidates.is_empty() {
-        ui.text(tr(lang, "（暂无候选分析）", "(no analysis yet)"))
+        ui.text(tr_ui(lang, "no_analysis_yet"))
             .text_sm()
             .muted();
         return;
     }
-    let is_zh = matches!(lang, kata_core::Lang::ZhCn);
+    let col_move = tr_ui(lang, "move_col");
+    let col_wr = tr_key(lang, "stats:winrate");
+    let col_score = tr_key(lang, "tab:score");
+    let col_visits = tr_ui(lang, "visits");
+    let col_pv = tr_ui(lang, "pv_col");
     let columns = [
-        cpui::TableColumn::new(if is_zh { "选点" } else { "Move" }).w(46.0),
-        cpui::TableColumn::new(if is_zh { "胜率" } else { "Win %" }).w(52.0),
-        cpui::TableColumn::new(if is_zh { "目数" } else { "Score" }).w(50.0),
-        cpui::TableColumn::new(if is_zh { "计算量" } else { "Visits" }).w(50.0),
-        cpui::TableColumn::new(if is_zh { "变化" } else { "PV" }),
+        cpui::TableColumn::new(&col_move).w(46.0),
+        cpui::TableColumn::new(&col_wr).w(52.0),
+        cpui::TableColumn::new(&col_score).w(50.0),
+        cpui::TableColumn::new(&col_visits).w(50.0),
+        cpui::TableColumn::new(&col_pv),
     ];
     let rows = info.candidates.len();
     // Clicking a candidate plays it on the board (clickable move list).
@@ -366,7 +369,7 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .show(|row, i| {
             let cand = &info.candidates[i];
             let label = if cand.label == "pass" {
-                tr(lang, "虚着", "pass")
+                tr_key(lang, "board-pass")
             } else {
                 cand.label.clone()
             };
@@ -396,11 +399,7 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     ui.column().gap(4).children(|ui| {
         ui.textarea(&mut state.note_draft)
             .h(96.0)
-            .placeholder(tr(
-                lang,
-                "给这一手写点批注…（自动保存）",
-                "Your SGF notes for this position here…",
-            ));
+            .placeholder(tr_key(lang, "SGF Notes Hint"));
     });
     // Auto-save on change (P1-10 ⑤).
     if state.note_draft != ctrl.current_note() && !state.note_draft.is_empty() {

@@ -8,7 +8,7 @@ use cpui::Ui;
 use crate::actions::UserAction;
 use crate::controller::AppController;
 use crate::cpui_compat::badge_pill;
-use crate::i18n::tr;
+use crate::i18n::{tr_key, tr_ui};
 
 pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     let t = ui.theme();
@@ -24,7 +24,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     )
     .children(|ui| {
         if ui
-            .button(tr(lang, "虚着", "Pass"))
+            .button(tr_key(lang, "pass-button-text"))
             .small()
             .ghost()
             .tooltip("P")
@@ -33,39 +33,39 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             ctrl.dispatch(UserAction::Pass);
         }
         if ui
-            .button(tr(lang, "<<失误", "<<Mistake"))
+            .button(tr_ui(lang, "prev_mistake"))
             .small()
             .ghost()
-            .tooltip(tr(lang, "上一处失误 (Shift+N)", "Previous mistake (Shift+N)"))
+            .tooltip("Shift+N")
             .clicked()
         {
             ctrl.dispatch(UserAction::PrevMistake);
         }
-        if ui.button("|<").small().ghost().tooltip(tr(lang, "回到开局 (Home)", "Start (Home)")).clicked() {
+        if ui.button("|<").small().ghost().tooltip("Home").clicked() {
             ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
         }
-        if ui.button("<<").small().ghost().tooltip(tr(lang, "后退 10 步 (Shift+←)", "Back 10 (Shift+Left)")).clicked() {
+        if ui.button("<<").small().ghost().tooltip("Shift+←").clicked() {
             ctrl.dispatch(UserAction::Undo(10));
         }
-        if ui.button("<").small().ghost().tooltip(tr(lang, "后退一步 (←/Z)", "Back 1 (Left/Z)")).clicked() {
+        if ui.button("<").small().ghost().tooltip("← / Z").clicked() {
             ctrl.dispatch(UserAction::Undo(1));
         }
         if ui
-            .button(tr(lang, "[AI 落子]", "[AI move]"))
+            .button(tr_key(lang, "analysis:aimove"))
             .small()
             .ghost()
-            .tooltip(tr(lang, "让 AI 下一手 (Enter)", "AI plays one move (Enter)"))
+            .tooltip("Enter")
             .clicked()
         {
             ctrl.dispatch(UserAction::RequestAiMove);
         }
-        if ui.button(">").small().ghost().tooltip(tr(lang, "前进一步 (→/X)", "Forward 1 (Right/X)")).clicked() {
+        if ui.button(">").small().ghost().tooltip("→ / X").clicked() {
             ctrl.dispatch(UserAction::Redo(1));
         }
-        if ui.button(">>").small().ghost().tooltip(tr(lang, "前进 10 步 (Shift+→)", "Forward 10 (Shift+Right)")).clicked() {
+        if ui.button(">>").small().ghost().tooltip("Shift+→").clicked() {
             ctrl.dispatch(UserAction::Redo(10));
         }
-        if ui.button(">|").small().ghost().tooltip(tr(lang, "跳到最后 (End)", "End (End)")).clicked() {
+        if ui.button(">|").small().ghost().tooltip("End").clicked() {
             let mut node = ctrl.game.current;
             while let Some(&first) = ctrl.game.tree.ordered_children(node).first() {
                 node = first;
@@ -73,16 +73,16 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             ctrl.dispatch(UserAction::JumpToNode(node));
         }
         if ui
-            .button(tr(lang, "失误>>", "Mistake>>"))
+            .button(tr_ui(lang, "next_mistake"))
             .small()
             .ghost()
-            .tooltip(tr(lang, "下一处失误 (N)", "Next mistake (N)"))
+            .tooltip("N")
             .clicked()
         {
             ctrl.dispatch(UserAction::NextMistake);
         }
         if ui
-            .button(tr(lang, "旋转", "Rotate"))
+            .button(tr_ui(lang, "rotate"))
             .small()
             .ghost()
             .tooltip("O")
@@ -91,7 +91,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             ctrl.dispatch(UserAction::RotateBoard);
         }
         if ui
-            .button(tr(lang, "认输", "Resign"))
+            .button(tr_key(lang, "resign"))
             .small()
             .ghost()
             .danger()
@@ -107,9 +107,9 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
                 .as_ref()
                 .is_some_and(|e| !e.is_idle());
         let (label, color) = if ctrl.selfplaying {
-            (tr(lang, "自弈中", "selfplay"), t.warning)
+            (tr_ui(lang, "selfplay"), t.warning)
         } else if busy {
-            (tr(lang, "引擎运行", "engine busy"), cpui::Color::hex(0xE6661A))
+            (tr_ui(lang, "engine_busy"), cpui::Color::hex(0xE6661A))
         } else {
             (String::new(), t.success)
         };

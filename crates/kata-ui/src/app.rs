@@ -167,12 +167,13 @@ impl KataApp {
         }
 
         // One-shot triggers for opening the dialogs.
+        let lang = self.controller.config.general.parsed_lang();
         if std::mem::take(&mut self.ui.file.open_request) {
             ui.show_file_dialog(
                 FD_SGF_OPEN,
                 cpui::FileDialog::open_file()
-                    .title("打开 SGF 棋谱")
-                    .filter("SGF 棋谱", &["sgf"]),
+                    .title(crate::i18n::tr_ui(lang, "sgf_open_title"))
+                    .filter("SGF", &["sgf"]),
             );
         }
         if std::mem::take(&mut self.ui.file.save_request) {
@@ -182,7 +183,8 @@ impl KataApp {
                 .sgf_filename
                 .as_ref()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let mut dialog = cpui::FileDialog::save_file().title("保存 SGF 棋谱");
+            let mut dialog = cpui::FileDialog::save_file()
+                .title(crate::i18n::tr_ui(lang, "sgf_save_title"));
             if let Some(name) = file_name {
                 dialog = dialog.file_name(name);
             }

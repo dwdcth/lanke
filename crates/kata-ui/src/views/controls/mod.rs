@@ -4,6 +4,7 @@
 //! Split out of the former monolithic `controls.rs`: `playback.rs` holds the
 //! board playback bar, `studio.rs` the right studio panel.
 
+pub mod menu;
 pub mod playback;
 pub mod studio;
 
@@ -14,7 +15,7 @@ use crate::actions::{ExtraAnalysisKind, OverlayKind, UserAction};
 use crate::app::AppUiState;
 use crate::controller::AppController;
 use crate::cpui_compat::badge_pill;
-use crate::i18n::tr;
+use crate::i18n::{tr_inline, tr_key, tr_ui};
 use crate::theme::{BOARD_THEMES, BoardTheme};
 use crate::views::modals::ModalId;
 
@@ -44,8 +45,8 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             1usize
         };
         let changed = ui.segmented(&mut mode).small().children(|group| {
-            group.item(0, tr(lang, "下棋", "Play"));
-            group.item(1, tr(lang, "分析", "Analyze"));
+            group.item(0, tr_key(lang, "btn:Play"));
+            group.item(1, tr_key(lang, "btn:Analysis"));
         });
         if changed {
             let target = if mode == 0 {
@@ -62,133 +63,18 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     });
 }
 
-/// Left main menu (`菜单`) matching upstream KaTrain's navigation drawer
-/// items with vector icons, section labels, checkboxes, and F5-F8 shortcuts.
-fn file_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
+/// Left main menu trigger opening the upstream-aligned slide-out drawer.
+fn file_menu(ui: &mut Ui<'_>, _ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     let btn = ui
-        .button(tr(lang, "菜单", "Menu"))
+        .button(tr_ui(lang, "menu"))
         .icon(IconName::Menu)
         .small()
         .ghost()
         .response();
     state.file_menu_rect = btn.rect();
-    ui.dropdown_menu(&btn).children(|ui| {
-        ui.menu_label(tr(lang, "对局与棋谱", "Game & SGF"));
-        if ui
-            .menu_item(tr(lang, "新对局", "New game"))
-            .icon(IconName::FilePlus)
-            .shortcut(Shortcut::command('n'))
-            .clicked()
-        {
-            state.modals.request(ModalId::NewGame);
-        }
-        if ui
-            .menu_item(tr(lang, "加载对局…", "Load game…"))
-            .icon(IconName::FolderOpen)
-            .shortcut(Shortcut::command('l'))
-            .clicked()
-        {
-            state.file.open_request = true;
-        }
-        if ui
-            .menu_item(tr(lang, "保存对局", "Save game"))
-            .icon(IconName::Save)
-            .shortcut(Shortcut::command('s'))
-            .clicked()
-        {
-            match ctrl.game.sgf_filename.clone() {
-                Some(path) => ctrl.dispatch(UserAction::SaveSgf(path)),
-                None => state.file.save_request = true,
-            }
-        }
-        if ui
-            .menu_item(tr(lang, "另存为…", "Save as…"))
-            .icon(IconName::Download)
-            .shortcut(Shortcut::command('d'))
-            .clicked()
-        {
-            state.file.save_request = true;
-        }
-        if ui
-            .menu_item(tr(lang, "复制 SGF", "Copy SGF"))
-            .icon(IconName::Copy)
-            .shortcut(Shortcut::command('c'))
-            .clicked()
-        {
-            ui.copy_text(ctrl.sgf_string());
-        }
-        if ui
-            .menu_item(tr(lang, "粘贴 SGF", "Paste SGF"))
-            .icon(IconName::Clipboard)
-            .shortcut(Shortcut::command('v'))
-            .clicked()
-            && let Some(text) = ui.clipboard_text()
-        {
-            ctrl.dispatch(UserAction::LoadSgfContent(text));
-        }
-        ui.menu_separator();
-        ui.menu_label(tr(lang, "设置", "Settings"));
-        if ui
-            .menu_item(tr(lang, "用时与音效设置", "Timer & sound"))
-            .icon(IconName::Timer)
-            .shortcut(Shortcut::new(Key::F5))
-            .clicked()
-        {
-            state.modals.request(ModalId::Timer);
-        }
-        if ui
-            .menu_item(tr(lang, "指导棋设置", "Teaching settings"))
-            .icon(IconName::Award)
-            .shortcut(Shortcut::new(Key::F6))
-            .clicked()
-        {
-            state.modals.request(ModalId::Teacher);
-        }
-        if ui
-            .menu_item(tr(lang, "AI 设置", "AI settings"))
-            .icon(IconName::Cpu)
-            .shortcut(Shortcut::new(Key::F7))
-            .clicked()
-        {
-            state.modals.request(ModalId::Ai);
-        }
-        if ui
-            .menu_item(tr(lang, "通用和引擎设置", "General & engine"))
-            .icon(IconName::Settings)
-            .shortcut(Shortcut::new(Key::F8))
-            .clicked()
-        {
-            state.modals.request(ModalId::Engine);
-        }
-        ui.menu_separator();
-        ui.menu_label(tr(lang, "偏好", "Preferences"));
-        let sound_on = ctrl.config.general.stone_sound;
-        if ui
-            .menu_item(tr(lang, "下棋落子音效", "Stone sound"))
-            .icon(if sound_on {
-                IconName::VolumeHigh
-            } else {
-                IconName::VolumeOff
-            })
-            .checked(sound_on)
-            .clicked()
-        {
-            ctrl.dispatch(UserAction::ToggleStoneSound);
-        }
-        let dark_on = ctrl.config.ui_state.dark_mode;
-        if ui
-            .menu_item(tr(lang, "深色模式", "Dark mode"))
-            .icon(if dark_on {
-                IconName::Moon
-            } else {
-                IconName::Sun
-            })
-            .checked(dark_on)
-            .clicked()
-        {
-            ctrl.dispatch(UserAction::ToggleDarkMode);
-        }
-    });
+    if btn.clicked() {
+        state.modals.request(ModalId::MainMenu);
+    }
 }
 
 /// The 5 checkbox board overlay toggles matching upstream `gui.kv:857-881`.
@@ -199,37 +85,37 @@ fn overlay_quick_toggles(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) 
     };
     ui.row().gap(10).items_center().children(|ui| {
         let mut children = overlays.show_children;
-        ui.checkbox(&mut children, tr(lang, "下一手", "Next moves"))
-            .tooltip(tr(lang, "显示下一手候选 (Q)", "Show next moves (Q)"));
+        ui.checkbox(&mut children, tr_inline(lang, "analysis:nextmoves"))
+            .tooltip("Q");
         if children != overlays.show_children {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Children));
         }
 
         let mut eval = overlays.eval;
-        ui.checkbox(&mut eval, tr(lang, "显示选点", "Show dots"))
-            .tooltip(tr(lang, "在棋子上显示失误评价点 (W)", "Show evaluation dots (W)"));
+        ui.checkbox(&mut eval, tr_inline(lang, "analysis:dots"))
+            .tooltip("W");
         if eval != overlays.eval {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
         }
 
         let mut hints = overlays.hints;
-        ui.checkbox(&mut hints, tr(lang, "最佳选点", "Top moves"))
+        ui.checkbox(&mut hints, tr_inline(lang, "analysis:topmoves"))
             .disabled(overlays.policy)
-            .tooltip(tr(lang, "显示 AI 候选气泡 (E)", "Show AI top moves (E)"));
+            .tooltip("E");
         if hints != overlays.hints {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Hints));
         }
 
         let mut policy = overlays.policy;
-        ui.checkbox(&mut policy, tr(lang, "直觉选点", "Policy"))
-            .tooltip(tr(lang, "显示直觉策略热图 (R)", "Policy heatmap (R)"));
+        ui.checkbox(&mut policy, tr_inline(lang, "analysis:policy"))
+            .tooltip("R");
         if policy != overlays.policy {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Policy));
         }
 
         let mut ownership = overlays.ownership;
-        ui.checkbox(&mut ownership, tr(lang, "形势判断", "Territory"))
-            .tooltip(tr(lang, "显示领地归属 (T)", "Expected territory (T)"));
+        ui.checkbox(&mut ownership, tr_inline(lang, "analysis:territory"))
+            .tooltip("T");
         if ownership != overlays.ownership {
             ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Ownership));
         }
@@ -245,7 +131,7 @@ fn analysis_options_menu(
     lang: Lang,
 ) {
     let btn = ui
-        .button(tr(lang, "分析选项", "Analysis options"))
+        .button(tr_key(lang, "btn:Analyze"))
         .icon(IconName::More)
         .small()
         .variant(ButtonVariant::Secondary)
@@ -253,7 +139,7 @@ fn analysis_options_menu(
     state.analysis_menu_rect = btn.rect();
     ui.dropdown_menu(&btn).children(|ui| {
         if ui
-            .menu_item(tr(lang, "深度分析", "Deeper analysis"))
+            .menu_item(tr_key(lang, "analysis:extra"))
             .icon(IconName::ZoomIn)
             .shortcut(Shortcut::new('a'))
             .clicked()
@@ -261,7 +147,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
         }
         if ui
-            .menu_item(tr(lang, "选点平均", "Equalize visits"))
+            .menu_item(tr_key(lang, "analysis:equalize"))
             .icon(IconName::Compare)
             .shortcut(Shortcut::new('s'))
             .clicked()
@@ -269,7 +155,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Equalize));
         }
         if ui
-            .menu_item(tr(lang, "快速全盘分析", "Fast sweep"))
+            .menu_item(tr_key(lang, "analysis:sweep"))
             .icon(IconName::Move)
             .shortcut(Shortcut::new('d'))
             .clicked()
@@ -277,7 +163,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Sweep));
         }
         if ui
-            .menu_item(tr(lang, "寻找其他走法", "Find alternatives"))
+            .menu_item(tr_key(lang, "analysis:alternatives"))
             .icon(IconName::GitFork)
             .shortcut(Shortcut::new('f'))
             .clicked()
@@ -285,7 +171,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
         }
         if ui
-            .menu_item(tr(lang, "选择局部", "Select region"))
+            .menu_item(tr_key(lang, "analysis:region"))
             .icon(IconName::Crop)
             .shortcut(Shortcut::new('g'))
             .clicked()
@@ -294,7 +180,7 @@ fn analysis_options_menu(
             ctrl.bump_board();
         }
         if ui
-            .menu_item(tr(lang, "重设分析", "Reset analysis"))
+            .menu_item(tr_key(lang, "analysis:reset"))
             .icon(IconName::RotateCcw)
             .shortcut(Shortcut::command('h'))
             .clicked()
@@ -302,7 +188,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));
         }
         if ui
-            .menu_item(tr(lang, "嵌入", "Insert moves"))
+            .menu_item(tr_key(lang, "analysis:insert"))
             .icon(IconName::PlusCircle)
             .shortcut(Shortcut::new('i'))
             .clicked()
@@ -310,7 +196,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::ToggleInsertMode);
         }
         if ui
-            .menu_item(tr(lang, "自动下完", "Fast playout to end"))
+            .menu_item(tr_key(lang, "analysis:playtoend"))
             .icon(IconName::Flag)
             .shortcut(Shortcut::new('l'))
             .clicked()
@@ -319,7 +205,7 @@ fn analysis_options_menu(
         }
         ui.menu_separator();
         if ui
-            .menu_item(tr(lang, "深入全盘分析", "Full game analysis"))
+            .menu_item(tr_key(lang, "analysis:game"))
             .icon(IconName::FileSearch)
             .shortcut(Shortcut::new(Key::F2))
             .clicked()
@@ -327,7 +213,7 @@ fn analysis_options_menu(
             state.modals.request(ModalId::Reanalyze);
         }
         if ui
-            .menu_item(tr(lang, "表现报告", "Performance report"))
+            .menu_item(tr_key(lang, "analysis:report"))
             .icon(IconName::Diagram)
             .shortcut(Shortcut::new(Key::F3))
             .clicked()
@@ -335,7 +221,7 @@ fn analysis_options_menu(
             state.modals.request(ModalId::Report);
         }
         if ui
-            .menu_item(tr(lang, "死活题外框", "Tsumego frame"))
+            .menu_item(tr_key(lang, "analysis:tsumegoframe"))
             .icon(IconName::Table)
             .shortcut(Shortcut::new(Key::F10))
             .clicked()
@@ -344,7 +230,7 @@ fn analysis_options_menu(
         }
         ui.menu_separator();
         if ui
-            .menu_item(tr(lang, "开启/关闭持续分析", "Continuous analysis"))
+            .menu_item(tr_key(lang, "analysis:continuous"))
             .icon(if ctrl.pondering {
                 IconName::Pause
             } else {
@@ -356,7 +242,7 @@ fn analysis_options_menu(
             ctrl.dispatch(UserAction::TogglePonder);
         }
         if ui
-            .menu_item(tr(lang, "AI支招", "Force AI move"))
+            .menu_item(tr_key(lang, "analysis:aimove"))
             .icon(IconName::Cpu)
             .shortcut(Shortcut::new(Key::Enter))
             .clicked()
@@ -365,7 +251,7 @@ fn analysis_options_menu(
         }
         ui.menu_separator();
         if ui
-            .menu_item(tr(lang, "停止分析", "Stop analysis"))
+            .menu_item(tr_ui(lang, "stop_analysis"))
             .icon(IconName::Stop)
             .shortcut(Shortcut::new(Key::Escape))
             .clicked()
@@ -379,7 +265,7 @@ fn analysis_options_menu(
 fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     ui.row().gap(3).items_center().children(|ui| {
         if ui
-            .button(tr(lang, "引擎", "Engine"))
+            .button(tr_ui(lang, "engine"))
             .icon(IconName::Settings)
             .small()
             .ghost()
@@ -401,10 +287,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         if sound_on {
             snd_btn = snd_btn.variant(ButtonVariant::Secondary);
         }
-        if snd_btn
-            .tooltip(tr(lang, "开关下棋落子与提子音效", "Toggle stone placement sound"))
-            .clicked()
-        {
+        if snd_btn.tooltip(tr_ui(lang, "toggle_sound")).clicked() {
             ctrl.dispatch(UserAction::ToggleStoneSound);
         }
         // Cycle the board visual theme.
@@ -413,7 +296,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             .icon(IconName::Palette)
             .small()
             .ghost()
-            .tooltip(tr(lang, "切换棋盘主题", "Cycle board theme"))
+            .tooltip(tr_ui(lang, "board_theme"))
             .clicked()
         {
             let current = BoardTheme::from_config(&ctrl.config.trainer.theme);
@@ -428,25 +311,27 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ctrl.persist_config();
             ctrl.bump_board();
         }
-        // Language toggle: Chinese <-> English (wired through tr()).
-        let lang_label = match lang {
-            Lang::ZhCn => "EN",
-            Lang::En => "中文",
-        };
-        if ui
-            .button(lang_label)
+        // 10-language dropdown selector (synced with main menu drawer).
+        let lang_btn = ui
+            .button(lang.short_code())
+            .icon(IconName::Globe)
             .small()
             .ghost()
-            .tooltip(tr(lang, "切换语言", "Switch language"))
-            .clicked()
-        {
-            ctrl.config.general.lang = match lang {
-                Lang::ZhCn => "en".to_string(),
-                Lang::En => "zh-CN".to_string(),
-            };
-            ctrl.persist_config();
-            ctrl.bump_board();
-        }
+            .tooltip(tr_key(lang, "menu:lang"))
+            .response();
+        ui.dropdown_menu(&lang_btn).children(|ui| {
+            for item in Lang::ALL {
+                if ui
+                    .menu_item(format!("{}  {}", item.short_code(), item.native_name()))
+                    .checked(item == lang)
+                    .clicked()
+                {
+                    ctrl.config.general.lang = item.code().to_string();
+                    ctrl.persist_config();
+                    ctrl.bump_board();
+                }
+            }
+        });
         if ui
             .button("")
             .icon(if ctrl.config.ui_state.dark_mode {
@@ -456,7 +341,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             })
             .small()
             .ghost()
-            .tooltip(tr(lang, "切换浅色/深色主题", "Toggle light/dark theme"))
+            .tooltip(tr_ui(lang, "toggle_theme"))
             .clicked()
         {
             ctrl.dispatch(UserAction::ToggleDarkMode);
@@ -471,18 +356,17 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
     let (label, color) = match &ctrl.engine_status {
         kata_engine::EngineStatus::Ready => {
             if ctrl.queries_remaining > 0 || pondering {
-                (tr(lang, "分析中", "Analyzing"), Color::hex(0xE6661A))
+                (tr_ui(lang, "engine_analyzing"), Color::hex(0xE6661A))
             } else {
-                (tr(lang, "引擎就绪", "Ready"), t.success)
+                (tr_ui(lang, "engine_ready"), t.success)
             }
         }
-        kata_engine::EngineStatus::Error(_) => (tr(lang, "引擎错误", "Error"), t.danger),
-        kata_engine::EngineStatus::Stopped => (tr(lang, "引擎停止", "Stopped"), t.muted_foreground),
-        kata_engine::EngineStatus::Starting | kata_engine::EngineStatus::Connecting => {
-            (tr(lang, "连接中", "Starting"), t.warning)
-        }
+        kata_engine::EngineStatus::Error(_) => (tr_ui(lang, "engine_error"), t.danger),
+        kata_engine::EngineStatus::Stopped => (tr_ui(lang, "engine_stopped"), t.muted_foreground),
+        kata_engine::EngineStatus::Starting => (tr_ui(lang, "engine_starting"), t.warning),
+        kata_engine::EngineStatus::Connecting => (tr_ui(lang, "engine_connecting"), t.warning),
         kata_engine::EngineStatus::Reconnecting { .. } => {
-            (tr(lang, "重连中", "Reconnecting"), t.warning)
+            (tr_ui(lang, "engine_reconnecting"), t.warning)
         }
     };
     let text = if ctrl.queries_remaining > 0 {
@@ -499,28 +383,22 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let status_text = match &ctrl.engine_status {
-        kata_engine::EngineStatus::Stopped => tr(lang, "引擎未启动", "Engine stopped"),
-        kata_engine::EngineStatus::Starting => tr(
-            lang,
-            "引擎启动中（首次可能需要 GPU 调优）",
-            "Starting engine (first run may tune GPU)",
-        ),
-        kata_engine::EngineStatus::Ready => tr(lang, "引擎就绪", "Engine ready"),
-        kata_engine::EngineStatus::Connecting => tr(lang, "连接引擎中", "Connecting"),
-        kata_engine::EngineStatus::Reconnecting { attempt } => match lang {
-            Lang::ZhCn => format!("重连中（第 {attempt} 次）"),
-            Lang::En => format!("Reconnecting (#{attempt})"),
-        },
-        kata_engine::EngineStatus::Error(msg) => match lang {
-            Lang::ZhCn => format!("引擎错误: {msg}"),
-            Lang::En => format!("Engine error: {msg}"),
-        },
+        kata_engine::EngineStatus::Stopped => tr_ui(lang, "engine_stopped_long"),
+        kata_engine::EngineStatus::Starting => tr_ui(lang, "starting_hint"),
+        kata_engine::EngineStatus::Ready => tr_ui(lang, "engine_ready"),
+        kata_engine::EngineStatus::Connecting => tr_ui(lang, "engine_connecting"),
+        kata_engine::EngineStatus::Reconnecting { attempt } => {
+            format!("{} (#{attempt})", tr_ui(lang, "engine_reconnecting"))
+        }
+        kata_engine::EngineStatus::Error(msg) => {
+            format!("{}: {msg}", tr_ui(lang, "engine_error"))
+        }
     };
     let visits = ctrl.game.tree.node(ctrl.game.current).analysis.root_visits();
     let visits_text = if visits > 0 {
         format!(
             "{} {}",
-            tr(lang, "总计算量", "Visits"),
+            tr_ui(lang, "total_visits"),
             kata_core::format_visits(visits)
         )
     } else {
@@ -528,16 +406,16 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &AppController) {
     };
     let rate_text = ctrl
         .visits_per_second
-        .map(|r| format!("{:.0} {}", r.max(0.0), tr(lang, "次/秒", "v/s")))
+        .map(|r| format!("{:.0} {}", r.max(0.0), tr_ui(lang, "visits_per_sec")))
         .unwrap_or_default();
     let ruleset_label = kata_core::tr(lang, &ctrl.game.tree.ruleset.as_canonical_str());
     let rules = format!(
         "{ruleset_label} · {} {:.1}",
-        tr(lang, "贴目", "Komi"),
+        tr_key(lang, "komi"),
         ctrl.game.tree.komi
     );
     let queue_text = if ctrl.queries_remaining > 0 {
-        format!("{} {}", tr(lang, "队列", "Queue"), ctrl.queries_remaining)
+        format!("{} {}", tr_ui(lang, "queue"), ctrl.queries_remaining)
     } else {
         String::new()
     };

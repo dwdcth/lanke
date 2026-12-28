@@ -8,7 +8,7 @@ use kata_core::NodeId;
 
 use crate::actions::UserAction;
 use crate::controller::AppController;
-use crate::i18n::tr;
+use crate::i18n::tr_key;
 use crate::view_model::MoveTreeViewModel;
 
 /// Stone / spacing geometry (logical px).
@@ -103,16 +103,22 @@ pub fn declare(
         }
         if let Some(node) = state.menu_node {
             ui.context_menu(&canvas_resp).children(|ui| {
-                if ui.menu_item(tr(lang, "设为主线 (PageUp)", "Make mainline (PageUp)")).clicked() {
+                if ui
+                    .menu_item(format!("{} (PageUp)", tr_key(lang, "Make Main Branch")))
+                    .clicked()
+                {
                     ctrl.dispatch(UserAction::MakeMainline(node));
                     state.menu_node = None;
                 }
-                if ui.menu_item(tr(lang, "折叠/展开分支 (C)", "Collapse branch (C)")).clicked() {
+                if ui
+                    .menu_item(format!("{} (C)", tr_key(lang, "Toggle Collapse Branch")))
+                    .clicked()
+                {
                     ctrl.dispatch(UserAction::ToggleCollapseBranch(node));
                     state.menu_node = None;
                 }
                 if ui
-                    .menu_item(tr(lang, "删除分支 (Ctrl+Del)", "Delete branch (Ctrl+Del)"))
+                    .menu_item(format!("{} (Ctrl+Del)", tr_key(lang, "Delete Node")))
                     .danger()
                     .clicked()
                 {

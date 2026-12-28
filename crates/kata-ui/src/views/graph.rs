@@ -7,7 +7,7 @@ use kata_core::NodeId;
 
 use crate::actions::UserAction;
 use crate::controller::AppController;
-use crate::i18n::tr;
+use crate::i18n::tr_key;
 use crate::view_model::GraphViewModel;
 
 /// UI-local state for the graph card.
@@ -45,23 +45,25 @@ pub fn declare(
     let lang = ctrl.config.general.parsed_lang();
     ui.column().w_fill().gap(4).children(|ui| {
         ui.row().w_fill().justify_between().children(|ui| {
-            ui.text(tr(lang, "曲线图", "Graph"))
+            ui.text(tr_key(lang, "closedlabel:scoregraph"))
                 .text_sm()
                 .font_semibold();
             ui.row().gap(4).children(|ui| {
+                let score_label = tr_key(lang, "tab:score");
                 if crate::cpui_compat::pill_button(
                     ui,
-                    &tr(lang, "目数", "Score"),
+                    &score_label,
                     state.show_score,
-                    &tr(lang, "目数领先曲线", "Score lead curve"),
+                    &score_label,
                 ) {
                     state.show_score = !state.show_score;
                 }
+                let wr_label = tr_key(lang, "tab:winrate");
                 if crate::cpui_compat::pill_button(
                     ui,
-                    &tr(lang, "胜率", "Win rate"),
+                    &wr_label,
                     state.show_winrate,
-                    &tr(lang, "胜率曲线", "Win rate curve"),
+                    &wr_label,
                 ) {
                     state.show_winrate = !state.show_winrate;
                 }
@@ -110,11 +112,7 @@ fn paint_graph(
     let (w, h) = p.size();
     p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, muted);
     let pad = 6.0;
-    let right_gutter = if matches!(lang, kata_core::Lang::ZhCn) {
-        32.0
-    } else {
-        26.0
-    };
+    let right_gutter = 34.0;
     let usable_w = (w - pad * 2.0 - right_gutter).max(1.0);
     let usable_h = (h - pad * 2.0).max(1.0);
 
@@ -150,10 +148,12 @@ fn paint_graph(
     p.text(font, (pad + 2.0, mid - 10.0), "50%", muted_fg);
     p.text(font, (pad + 2.0, h - pad - 10.0), "30%", muted_fg);
     let lx = w - pad - right_gutter + 2.0;
-    let is_zh = matches!(lang, kata_core::Lang::ZhCn);
-    p.text(font, (lx, pad), if is_zh { "黑+15" } else { "B+15" }, muted_fg);
-    p.text(font, (lx, mid - 10.0), if is_zh { "和棋" } else { "Jigo" }, muted_fg);
-    p.text(font, (lx, h - pad - 10.0), if is_zh { "白+15" } else { "W+15" }, muted_fg);
+    let b_short = kata_core::tr(lang, "short color B");
+    let w_short = kata_core::tr(lang, "short color W");
+    let jigo = kata_core::tr(lang, "Jigo");
+    p.text(font, (lx, pad), format!("{b_short}+15"), muted_fg);
+    p.text(font, (lx, mid - 10.0), jigo, muted_fg);
+    p.text(font, (lx, h - pad - 10.0), format!("{w_short}+15"), muted_fg);
 
     // Draw both curves.
     let mut draw_curve = |get: &dyn Fn(&crate::view_model::GraphPoint) -> f64,

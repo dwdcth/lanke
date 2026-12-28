@@ -1,28 +1,101 @@
-//! Upstream-Source: katrain/core/lang.py + katrain/i18n/locales/{cn,en}
+//! Upstream-Source: katrain/core/lang.py + katrain/i18n/locales/{en,de,fr,ua,ru,cn,tw,ko,jp,tr}
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Lang {
+    En,
+    De,
+    Fr,
+    Ua,
+    Ru,
     #[default]
     ZhCn,
-    En,
+    ZhTw,
+    Ko,
+    Jp,
+    Tr,
 }
 
 impl Lang {
+    /// All 10 supported upstream KaTrain locales, in upstream menu order.
+    pub const ALL: [Lang; 10] = [
+        Self::En,
+        Self::De,
+        Self::Fr,
+        Self::Ua,
+        Self::Ru,
+        Self::ZhCn,
+        Self::ZhTw,
+        Self::Ko,
+        Self::Jp,
+        Self::Tr,
+    ];
+
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "en" | "en-us" | "en_us" => Self::En,
+            "en" | "en-us" | "en_us" | "en-gb" | "uk" => Self::En,
+            "de" | "de-de" | "de_de" => Self::De,
+            "fr" | "fr-fr" | "fr_fr" => Self::Fr,
+            "ua" | "uk-ua" | "uk_ua" => Self::Ua,
+            "ru" | "ru-ru" | "ru_ru" => Self::Ru,
+            "tw" | "zh-tw" | "zh_tw" | "zh-hant" | "zh-hk" => Self::ZhTw,
+            "ko" | "ko-kr" | "ko_kr" => Self::Ko,
+            "jp" | "ja" | "ja-jp" | "ja_jp" => Self::Jp,
+            "tr" | "tr-tr" | "tr_tr" => Self::Tr,
+            "cn" | "zh" | "zh-cn" | "zh_cn" | "zh-hans" => Self::ZhCn,
             _ => Self::ZhCn,
         }
     }
 
     pub const fn code(self) -> &'static str {
         match self {
-            Self::ZhCn => "zh-CN",
             Self::En => "en",
+            Self::De => "de",
+            Self::Fr => "fr",
+            Self::Ua => "ua",
+            Self::Ru => "ru",
+            Self::ZhCn => "zh-CN",
+            Self::ZhTw => "tw",
+            Self::Ko => "ko",
+            Self::Jp => "jp",
+            Self::Tr => "tr",
         }
+    }
+
+    pub const fn short_code(self) -> &'static str {
+        match self {
+            Self::En => "EN",
+            Self::De => "DE",
+            Self::Fr => "FR",
+            Self::Ua => "UA",
+            Self::Ru => "RU",
+            Self::ZhCn => "简",
+            Self::ZhTw => "繁",
+            Self::Ko => "KO",
+            Self::Jp => "JP",
+            Self::Tr => "TR",
+        }
+    }
+
+    pub const fn native_name(self) -> &'static str {
+        match self {
+            Self::En => "English",
+            Self::De => "Deutsch",
+            Self::Fr => "Français",
+            Self::Ua => "Українська",
+            Self::Ru => "Русский",
+            Self::ZhCn => "简体中文",
+            Self::ZhTw => "繁體中文",
+            Self::Ko => "한국어",
+            Self::Jp => "日本語",
+            Self::Tr => "Türkçe",
+        }
+    }
+
+    pub const fn is_cjk(self) -> bool {
+        matches!(self, Self::ZhCn | Self::ZhTw | Self::Jp | Self::Ko)
     }
 }
 
@@ -79,15 +152,16 @@ fn format_spec(value: f64, spec: &str) -> String {
     }
 }
 
-/// Translate `key` for `lang`. Falls back to English, then to the key itself.
+/// Translate `key` for `lang`. Priority: curated overrides -> embedded upstream
+/// `.po` -> KaTrain RS extra table -> English `.po` -> English extra -> key.
 pub fn tr(lang: Lang, key: &str) -> String {
-    match lookup(key) {
-        Some((en, zh)) => match lang {
-            Lang::En => en.to_string(),
-            Lang::ZhCn => zh.to_string(),
-        },
-        None => key.to_string(),
-    }
+    extra::lookup_override(lang, key)
+        .or_else(|| po::lookup(lang, key))
+        .or_else(|| extra::lookup(lang, key))
+        .or_else(|| po::lookup(Lang::En, key))
+        .or_else(|| extra::lookup(Lang::En, key))
+        .unwrap_or(key)
+        .to_string()
 }
 
 /// Translate and substitute `{name}` / `{name:.1f}` / `{name:.2%}` placeholders.
@@ -125,21 +199,8 @@ pub fn format_template(template: &str, args: &[(&str, FmtArg)]) -> String {
     out
 }
 
-mod table;
-mod table_ui;
-
-use table::MESSAGES;
-use table_ui::MESSAGES_UI;
-
-fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
-    let find = |table: &'static [(&'static str, &'static str, &'static str)]| {
-        table
-            .iter()
-            .find(|(k, _, _)| *k == key)
-            .map(|(_, en, zh)| (*en, *zh))
-    };
-    find(MESSAGES).or_else(|| find(MESSAGES_UI))
-}
+mod extra;
+mod po;
 
 #[cfg(test)]
 mod tests {
@@ -209,12 +270,44 @@ mod tests {
 
     #[test]
     fn messages_tables_have_no_duplicate_keys() {
-        let mut all: Vec<&str> = MESSAGES.iter().map(|(k, _, _)| *k).collect();
-        all.extend(MESSAGES_UI.iter().map(|(k, _, _)| *k));
+        let all: Vec<&str> = extra::EXTRA_MESSAGES.iter().map(|e| e.key).collect();
         let mut sorted = all.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(all.len(), sorted.len(), "duplicate i18n keys present");
+        assert_eq!(all.len(), sorted.len(), "duplicate extra i18n keys present");
+    }
+
+    #[test]
+    fn all_ten_locales_round_trip_and_resolve_core_keys() {
+        assert_eq!(Lang::ALL.len(), 10);
+        for lang in Lang::ALL {
+            assert_eq!(Lang::parse(lang.code()), lang);
+            assert!(
+                po::entry_count(lang) >= 290,
+                "{lang:?} only loaded {} entries",
+                po::entry_count(lang)
+            );
+            for key in [
+                "menu:newgame",
+                "menu:playersetup",
+                "ai:p:rank",
+                "strength:dan",
+                "strength:kyu",
+                "short color B",
+                "Jigo",
+            ] {
+                let val = tr(lang, key);
+                assert!(!val.is_empty(), "{lang:?} missing {key}");
+                assert!(
+                    po::lookup(lang, key).is_some(),
+                    "{lang:?} missing PO entry for {key}"
+                );
+            }
+        }
+        assert_eq!(Lang::parse("ja-JP"), Lang::Jp);
+        assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
+        assert_eq!(Lang::parse("uk-UA"), Lang::Ua);
+        assert_eq!(tr(Lang::ZhCn, "ai:antimirror"), "破模仿棋");
     }
 
     #[test]

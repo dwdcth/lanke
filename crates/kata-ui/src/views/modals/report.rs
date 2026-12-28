@@ -7,7 +7,7 @@ use cpui::Ui;
 
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::i18n::tr;
+use crate::i18n::{tr_key, tr_ui};
 
 use super::DLG_REPORT;
 
@@ -19,9 +19,8 @@ pub struct ReportState {
 
 pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
-    let zh = matches!(lang, kata_core::Lang::ZhCn);
     ui.dialog(DLG_REPORT)
-        .title(tr(lang, "对局报告", "Game report"))
+        .title(tr_key(lang, "analysis:report"))
         .children(|ui| {
             // Depth filter -> the report is regenerated per tab.
             let size = ctrl.game.tree.board_size;
@@ -45,15 +44,15 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 // Depth tabs: 全部 / 布局 / 中盘 / 收官.
                 let mut tab = state.modals.report.depth_tab;
                 let changed = ui.segmented(&mut tab).small().w_fill().children(|group| {
-                    group.item(0, tr(lang, "全部", "All"));
-                    group.item(1, tr(lang, "布局", "Opening"));
-                    group.item(2, tr(lang, "中盘", "Midgame"));
-                    group.item(3, tr(lang, "收官", "Endgame"));
+                    group.item(0, tr_key(lang, "Entire Game"));
+                    group.item(1, tr_key(lang, "Opening"));
+                    group.item(2, tr_key(lang, "Midgame"));
+                    group.item(3, tr_key(lang, "Endgame"));
                 });
                 if changed {
                     state.modals.report.depth_tab = tab;
                 }
-                ui.text(tr(lang, "失误分布（按损失点数分级）", "Mistakes by point loss"))
+                ui.text(tr_ui(lang, "mistakes_by_loss"))
                     .text_sm()
                     .font_semibold();
                 ui.column().gap(3).children(|ui| {
@@ -66,7 +65,7 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         let black = report.black.mistake_buckets.get(bucket).copied().unwrap_or(0);
                         let white = report.white.mistake_buckets.get(bucket).copied().unwrap_or(0);
                         let label = if i == 0 {
-                            format!("≥ {:.1} {}", thresholds[0], tr(lang, "目", "pts"))
+                            format!("≥ {:.1} {}", thresholds[0], tr_ui(lang, "pts_unit"))
                         } else {
                             format!("{:.1}–{:.1}", thresholds[i], thresholds[i - 1])
                         };
@@ -75,18 +74,20 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ui.canvas(10, 10).pointer_events_none().paint(move |p| {
                                 p.circle((5.0, 5.0), 3.4, 1.6, dot_color);
                             });
-                            ui.text(label).text_sm().w(if zh { 150.0 } else { 170.0 });
-                            ui.text(format!("{} {black}", tr(lang, "黑", "B")))
+                            ui.text(label)
+                                .text_sm()
+                                .w(if lang.is_cjk() { 150.0 } else { 170.0 });
+                            ui.text(format!("{} {black}", tr_key(lang, "short color B")))
                                 .text_sm()
                                 .w(70.0);
-                            ui.text(format!("{} {white}", tr(lang, "白", "W")))
+                            ui.text(format!("{} {white}", tr_key(lang, "short color W")))
                                 .text_sm()
                                 .w(70.0);
                         });
                     }
                 });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                    if ui.button(tr(lang, "关闭", "Close")).primary().clicked() {
+                    if ui.button(tr_ui(lang, "close")).primary().clicked() {
                         ui.close_dialog(DLG_REPORT);
                     }
                 });
@@ -104,9 +105,9 @@ fn report_player_card(
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let label = if color == kata_core::Color::Black {
-        tr(lang, "黑方", "Black")
+        tr_ui(lang, "black_player")
     } else {
-        tr(lang, "白方", "White")
+        tr_ui(lang, "white_player")
     };
     ui.container(
         Style::column()
@@ -120,7 +121,7 @@ fn report_player_card(
         ui.text(label).font_semibold();
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "准确率", "Accuracy"),
+            &tr_key(lang, "stat:accuracy"),
             &stats
                 .accuracy
                 .map(|a| format!("{a:.1}%"))
@@ -128,7 +129,7 @@ fn report_player_card(
         );
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "估计段位", "Est. rank"),
+            &tr_key(lang, "estimated strength"),
             &stats
                 .estimated_rank
                 .map(|r| kata_ai::format_rank_label(r, lang))
@@ -136,29 +137,29 @@ fn report_player_card(
         );
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "着数", "Moves"),
+            &tr_key(lang, "header:num moves"),
             &stats.num_moves.to_string(),
         );
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "平均损失", "Mean loss"),
+            &tr_key(lang, "stat:meanpointloss"),
             &format!("{:.2}", stats.mean_point_loss),
         );
         // AI Top1 / Top5 match rates + complexity (P0-7).
         let moves = stats.num_moves.max(1);
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "AI Top1 一致", "AI Top1"),
+            &tr_key(lang, "stat:aitopmove"),
             &format!("{:.1}%", stats.top_move_matches as f64 * 100.0 / moves as f64),
         );
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "AI Top5 一致", "AI Top5"),
+            &tr_key(lang, "stat:aitop5"),
             &format!("{:.1}%", stats.ai_top5_matches as f64 * 100.0 / moves as f64),
         );
         crate::cpui_compat::stat_card(
             ui,
-            &tr(lang, "复杂度", "Complexity"),
+            &tr_ui(lang, "complexity"),
             &format!("{:.3}", stats.complexity.max(0.0)),
         );
     });

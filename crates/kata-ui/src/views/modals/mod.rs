@@ -21,6 +21,7 @@ use crate::actions::{NewGameParams, UserAction};
 use crate::app::AppUiState;
 use crate::controller::AppController;
 
+pub const DLG_MAIN_MENU: &str = "main-menu";
 pub const DLG_NEW_GAME: &str = "new-game";
 pub const DLG_ENGINE: &str = "engine";
 pub const DLG_AI: &str = "ai";
@@ -32,6 +33,7 @@ pub const DLG_REPORT: &str = "report";
 pub const DLG_RECOVERY: &str = "recovery";
 
 pub const MODAL_IDS: &[&str] = &[
+    DLG_MAIN_MENU,
     DLG_NEW_GAME,
     DLG_ENGINE,
     DLG_AI,
@@ -45,6 +47,7 @@ pub const MODAL_IDS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalId {
+    MainMenu,
     NewGame,
     Engine,
     Ai,
@@ -186,6 +189,9 @@ fn player_type_from_kind(kind: usize, ai_strategy: &str) -> (PlayerType, String)
 pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     // One-shot opens (never call ui.open_dialog every frame). The three
     // settings dialogs handle their own triggers in `settings::declare`.
+    if state.modals.consume_open(ModalId::MainMenu) {
+        ui.open_dialog(DLG_MAIN_MENU);
+    }
     if state.modals.consume_open(ModalId::NewGame) {
         sync_new_game(ctrl, state);
         ui.open_dialog(DLG_NEW_GAME);
@@ -228,6 +234,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ui.open_dialog(DLG_RECOVERY);
     }
 
+    crate::views::controls::menu::main_menu_sheet(ui, ctrl, state);
     new_game_dialog(ui, ctrl, state);
     timer_dialog(ui, ctrl, state);
     reanalyze_dialog(ui, ctrl, state);
@@ -256,122 +263,132 @@ fn sync_new_game(ctrl: &AppController, state: &mut AppUiState) {
 }
 
 fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::i18n::{tr_key, tr_ui};
     let lang = ctrl.config.general.parsed_lang();
-    ui.dialog(DLG_NEW_GAME).title("新对局").children(|ui| {
-        let draft = &mut state.modals.new_game;
-        ui.column().gap(10).w_fill().children(|ui| {
-            let mut size_value = draft.size_index;
-            let changed = ui.segmented(&mut size_value).children(|group| {
-                group.item(0, "9路");
-                group.item(1, "13路");
-                group.item(2, "19路");
-                group.item(3, "自定义");
-            });
-            if changed {
-                draft.size_index = size_value;
-            }
-            if draft.size_index == 3 {
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text("宽").text_sm();
-                    let mut w = draft.custom_w as i64;
-                    ui.number_input(&mut w, 5..=37).w(90);
-                    draft.custom_w = w.clamp(5, 37) as u32;
-                    ui.text("高").text_sm();
-                    let mut h = draft.custom_h as i64;
-                    ui.number_input(&mut h, 5..=37).w(90);
-                    draft.custom_h = h.clamp(5, 37) as u32;
+    ui.dialog(DLG_NEW_GAME)
+        .title(tr_key(lang, "menu:newgame"))
+        .children(|ui| {
+            let draft = &mut state.modals.new_game;
+            ui.column().gap(10).w_fill().children(|ui| {
+                let mut size_value = draft.size_index;
+                let changed = ui.segmented(&mut size_value).children(|group| {
+                    group.item(0, "9×9");
+                    group.item(1, "13×13");
+                    group.item(2, "19×19");
+                    group.item(3, tr_ui(lang, "custom"));
                 });
-            }
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("贴目").text_sm();
-                let mut komi = draft.komi as f32;
-                ui.number_input(&mut komi, -30.0..=30.0).decimals(1).w(110);
-                draft.komi = komi as f64;
-                ui.text("让子").text_sm();
-                let mut handicap = draft.handicap as i64;
-                ui.number_input(&mut handicap, 0..=9).w(90);
-                draft.handicap = handicap.clamp(0, 9) as u32;
-            });
-            let rulesets = [
-                (0usize, "日本规则"),
-                (1, "中国规则"),
-                (2, "韩国规则"),
-                (3, "美国规则"),
-                (4, "Tromp-Taylor"),
-                (5, "新西兰规则"),
-            ];
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("规则").text_sm();
-                let mut ruleset = draft.ruleset;
-                ui.select(&mut ruleset, &rulesets).w_fill();
-                draft.ruleset = ruleset;
-            });
-            ui.separator();
-            player_selector(ui, draft, "黑方", true);
-            player_selector(ui, draft, "白方", false);
-            if draft.black_kind == 2 || draft.white_kind == 2 {
-                let metadata = ctrl.ai_registry.list_metadata();
-                if !metadata.is_empty() {
-                    let options: Vec<(String, String)> = metadata
-                        .iter()
-                        .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
-                        .collect();
+                if changed {
+                    draft.size_index = size_value;
+                }
+                if draft.size_index == 3 {
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text("AI 策略").text_sm();
-                        let mut strategy = draft.ai_strategy.clone();
-                        ui.select(&mut strategy, &options).w_fill();
-                        draft.ai_strategy = strategy;
+                        ui.text(tr_ui(lang, "width")).text_sm();
+                        let mut w = draft.custom_w as i64;
+                        ui.number_input(&mut w, 5..=37).w(90);
+                        draft.custom_w = w.clamp(5, 37) as u32;
+                        ui.text(tr_ui(lang, "height")).text_sm();
+                        let mut h = draft.custom_h as i64;
+                        ui.number_input(&mut h, 5..=37).w(90);
+                        draft.custom_h = h.clamp(5, 37) as u32;
                     });
                 }
-            }
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("取消").clicked() {
-                    ui.close_dialog(DLG_NEW_GAME);
-                }
-                if ui.button("开始对局").primary().clicked() {
-                    let draft = draft.clone();
-                    let size = match draft.size_index {
-                        0 => kata_core::BoardSize::square(9),
-                        1 => kata_core::BoardSize::square(13),
-                        2 => kata_core::BoardSize::square(19),
-                        _ => kata_core::BoardSize::new(
-                            draft.custom_w.clamp(5, 37) as u8,
-                            draft.custom_h.clamp(5, 37) as u8,
-                        ),
-                    };
-                    let ruleset = match draft.ruleset {
-                        1 => Ruleset::Chinese,
-                        2 => Ruleset::Korean,
-                        3 => Ruleset::Aga,
-                        4 => Ruleset::TrompTaylor,
-                        5 => Ruleset::NewZealand,
-                        _ => Ruleset::Japanese,
-                    };
-                    let (black_type, black_subtype) =
-                        player_type_from_kind(draft.black_kind, &draft.ai_strategy);
-                    let (white_type, white_subtype) =
-                        player_type_from_kind(draft.white_kind, &draft.ai_strategy);
-                    if draft.black_kind == 2 || draft.white_kind == 2 {
-                        ctrl.config.ui_state.ai_strategy = draft.ai_strategy.clone();
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_key(lang, "komi")).text_sm();
+                    let mut komi = draft.komi as f32;
+                    ui.number_input(&mut komi, -30.0..=30.0).decimals(1).w(110);
+                    draft.komi = komi as f64;
+                    ui.text(tr_ui(lang, "handicap")).text_sm();
+                    let mut handicap = draft.handicap as i64;
+                    ui.number_input(&mut handicap, 0..=9).w(90);
+                    draft.handicap = handicap.clamp(0, 9) as u32;
+                });
+                let rulesets = [
+                    (0usize, tr_key(lang, "japanese")),
+                    (1, tr_key(lang, "chinese")),
+                    (2, tr_key(lang, "korean")),
+                    (3, tr_key(lang, "aga")),
+                    (4, tr_key(lang, "tromp-taylor")),
+                    (5, tr_key(lang, "new zealand")),
+                ];
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_key(lang, "ruleset")).text_sm();
+                    let mut ruleset = draft.ruleset;
+                    ui.select(&mut ruleset, &rulesets).w_fill();
+                    draft.ruleset = ruleset;
+                });
+                ui.separator();
+                player_selector(ui, draft, &tr_ui(lang, "black_player"), true, lang);
+                player_selector(ui, draft, &tr_ui(lang, "white_player"), false, lang);
+                if draft.black_kind == 2 || draft.white_kind == 2 {
+                    let metadata = ctrl.ai_registry.list_metadata();
+                    if !metadata.is_empty() {
+                        let options: Vec<(String, String)> = metadata
+                            .iter()
+                            .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
+                            .collect();
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_key(lang, "aistrategy")).text_sm();
+                            let mut strategy = draft.ai_strategy.clone();
+                            ui.select(&mut strategy, &options).w_fill();
+                            draft.ai_strategy = strategy;
+                        });
                     }
-                    ctrl.dispatch(UserAction::NewGame(NewGameParams {
-                        board_size: size,
-                        komi: draft.komi,
-                        handicap: draft.handicap.clamp(0, 9) as u8,
-                        ruleset,
-                        black_type,
-                        black_subtype,
-                        white_type,
-                        white_subtype,
-                    }));
-                    ui.close_dialog(DLG_NEW_GAME);
                 }
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        ui.close_dialog(DLG_NEW_GAME);
+                    }
+                    if ui.button(tr_ui(lang, "start_game")).primary().clicked() {
+                        let draft = draft.clone();
+                        let size = match draft.size_index {
+                            0 => kata_core::BoardSize::square(9),
+                            1 => kata_core::BoardSize::square(13),
+                            2 => kata_core::BoardSize::square(19),
+                            _ => kata_core::BoardSize::new(
+                                draft.custom_w.clamp(5, 37) as u8,
+                                draft.custom_h.clamp(5, 37) as u8,
+                            ),
+                        };
+                        let ruleset = match draft.ruleset {
+                            1 => Ruleset::Chinese,
+                            2 => Ruleset::Korean,
+                            3 => Ruleset::Aga,
+                            4 => Ruleset::TrompTaylor,
+                            5 => Ruleset::NewZealand,
+                            _ => Ruleset::Japanese,
+                        };
+                        let (black_type, black_subtype) =
+                            player_type_from_kind(draft.black_kind, &draft.ai_strategy);
+                        let (white_type, white_subtype) =
+                            player_type_from_kind(draft.white_kind, &draft.ai_strategy);
+                        if draft.black_kind == 2 || draft.white_kind == 2 {
+                            ctrl.config.ui_state.ai_strategy = draft.ai_strategy.clone();
+                        }
+                        ctrl.dispatch(UserAction::NewGame(NewGameParams {
+                            board_size: size,
+                            komi: draft.komi,
+                            handicap: draft.handicap.clamp(0, 9) as u8,
+                            ruleset,
+                            black_type,
+                            black_subtype,
+                            white_type,
+                            white_subtype,
+                        }));
+                        ui.close_dialog(DLG_NEW_GAME);
+                    }
+                });
             });
         });
-    });
 }
 
-fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black: bool) {
+fn player_selector(
+    ui: &mut Ui<'_>,
+    draft: &mut NewGameDraft,
+    label: &str,
+    black: bool,
+    lang: kata_core::Lang,
+) {
+    use crate::i18n::{tr_key, tr_ui};
     ui.row().gap(8).w_fill().items_center().children(|ui| {
         let stone_fill = if black {
             cpui::Color::hex(0x1A1A1E)
@@ -394,9 +411,9 @@ fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black
             draft.white_kind
         };
         let changed = ui.segmented(&mut kind).small().children(|group| {
-            group.item(0, "人类");
-            group.item(1, "教学");
-            group.item(2, "AI");
+            group.item(0, tr_key(lang, "player:human"));
+            group.item(1, tr_ui(lang, "teach_short"));
+            group.item(2, tr_key(lang, "player:ai"));
         });
         if changed {
             if black {
@@ -409,58 +426,43 @@ fn player_selector(ui: &mut Ui<'_>, draft: &mut NewGameDraft, label: &str, black
 }
 
 fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::i18n::{tr_key, tr_ui};
     let lang = ctrl.config.general.parsed_lang();
     ui.dialog(DLG_TIMER)
-        .title(crate::i18n::tr(lang, "计时与音效设置", "Timer & Sound Settings"))
+        .title(tr_key(lang, "menu:clocksettings"))
         .children(|ui| {
             let draft = &mut state.modals.timer;
             ui.column().gap(10).w_fill().children(|ui| {
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(crate::i18n::tr(lang, "主用时(分)", "Main time (min)"))
-                        .text_sm()
-                        .w(110.0);
+                    ui.text(tr_ui(lang, "main_time_min")).text_sm().w(128.0);
                     let mut main = draft.main_time_min as i64;
                     ui.number_input(&mut main, 0..=600).w(120);
                     draft.main_time_min = main.clamp(0, 600) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(crate::i18n::tr(lang, "读秒(秒)", "Byo-yomi (s)"))
-                        .text_sm()
-                        .w(110.0);
+                    ui.text(tr_ui(lang, "byo_sec")).text_sm().w(128.0);
                     let mut len = draft.byo_length as i64;
                     ui.number_input(&mut len, 5..=120).w(120);
                     draft.byo_length = len.clamp(5, 120) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(crate::i18n::tr(lang, "读秒次数", "Periods"))
-                        .text_sm()
-                        .w(110.0);
+                    ui.text(tr_ui(lang, "byo_periods")).text_sm().w(128.0);
                     let mut periods = draft.byo_periods as i64;
                     ui.number_input(&mut periods, 0..=10).w(120);
                     draft.byo_periods = periods.clamp(0, 10) as u32;
                 });
                 ui.separator();
                 let mut stone_sound = draft.stone_sound;
-                ui.switch(
-                    &mut stone_sound,
-                    crate::i18n::tr(lang, "下棋落子音效", "Stone placement sound"),
-                );
+                ui.switch(&mut stone_sound, tr_ui(lang, "stone_sound"));
                 draft.stone_sound = stone_sound;
                 let mut sound = draft.sound;
-                ui.switch(
-                    &mut sound,
-                    crate::i18n::tr(lang, "读秒提示音", "Countdown sound"),
-                );
+                ui.switch(&mut sound, tr_ui(lang, "countdown_sound"));
                 draft.sound = sound;
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                    if ui.button(crate::i18n::tr(lang, "取消", "Cancel")).clicked() {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
                         ui.close_dialog(DLG_TIMER);
                     }
-                    if ui
-                        .button(crate::i18n::tr(lang, "保存", "Save"))
-                        .primary()
-                        .clicked()
-                    {
+                    if ui.button(tr_ui(lang, "save")).primary().clicked() {
                         let draft = draft.clone();
                         ctrl.config.timer.main_time = draft.main_time_min;
                         ctrl.config.timer.byo_length = draft.byo_length;
@@ -478,105 +480,123 @@ fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiStat
 }
 
 fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::i18n::{tr_key, tr_ui};
     let lang = ctrl.config.general.parsed_lang();
-    ui.dialog(DLG_REANALYZE).title("重新分析").children(|ui| {
-        let draft = &mut state.modals.reanalyze;
-        ui.column().gap(10).w_fill().children(|ui| {
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(crate::i18n::tr(lang, "每手计算量", "Visits"))
-                    .text_sm();
-                let mut visits = draft.visits as i64;
-                ui.number_input(&mut visits, 10..=100_000).w(140);
-                draft.visits = visits.clamp(10, 100_000) as u32;
-            });
-            let mut mistakes = draft.mistakes_only;
-            ui.checkbox(&mut mistakes, "仅分析失误着法");
-            draft.mistakes_only = mistakes;
-            let mut use_range = draft.use_range;
-            ui.checkbox(&mut use_range, "限定手数范围");
-            draft.use_range = use_range;
-            if draft.use_range {
+    ui.dialog(DLG_REANALYZE)
+        .title(tr_key(lang, "analysis:game"))
+        .children(|ui| {
+            let draft = &mut state.modals.reanalyze;
+            ui.column().gap(10).w_fill().children(|ui| {
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    let mut start = draft.range_start as i64;
-                    ui.number_input(&mut start, 0..=999).w(100);
-                    draft.range_start = start.clamp(0, 999) as u32;
-                    ui.text("至").text_sm();
-                    let mut end = draft.range_end as i64;
-                    ui.number_input(&mut end, 0..=999).w(100);
-                    draft.range_end = end.clamp(0, 999) as u32;
+                    ui.text(tr_key(lang, "reanalyze max visits")).text_sm();
+                    let mut visits = draft.visits as i64;
+                    ui.number_input(&mut visits, 10..=100_000).w(140);
+                    draft.visits = visits.clamp(10, 100_000) as u32;
                 });
-            }
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("取消").clicked() {
-                    ui.close_dialog(DLG_REANALYZE);
-                }
-                if ui.button("开始分析").primary().clicked() {
-                    let draft = draft.clone();
-                    let range = draft.use_range.then(|| {
-                        let (a, b) = (draft.range_start, draft.range_end);
-                        (a.min(b) as usize, a.max(b) as usize)
+                let mut mistakes = draft.mistakes_only;
+                ui.checkbox(&mut mistakes, tr_ui(lang, "mistakes_only"));
+                draft.mistakes_only = mistakes;
+                let mut use_range = draft.use_range;
+                ui.checkbox(&mut use_range, tr_ui(lang, "limit_range"));
+                draft.use_range = use_range;
+                if draft.use_range {
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        let mut start = draft.range_start as i64;
+                        ui.number_input(&mut start, 0..=999).w(100);
+                        draft.range_start = start.clamp(0, 999) as u32;
+                        ui.text(tr_ui(lang, "range_to")).text_sm();
+                        let mut end = draft.range_end as i64;
+                        ui.number_input(&mut end, 0..=999).w(100);
+                        draft.range_end = end.clamp(0, 999) as u32;
                     });
-                    ctrl.dispatch(UserAction::ReAnalyzeGame {
-                        visits: draft.visits,
-                        mistakes_only: draft.mistakes_only,
-                        move_range: range,
-                    });
-                    ui.close_dialog(DLG_REANALYZE);
                 }
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        ui.close_dialog(DLG_REANALYZE);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "start_analysis"))
+                        .primary()
+                        .clicked()
+                    {
+                        let draft = draft.clone();
+                        let range = draft.use_range.then(|| {
+                            let (a, b) = (draft.range_start, draft.range_end);
+                            (a.min(b) as usize, a.max(b) as usize)
+                        });
+                        ctrl.dispatch(UserAction::ReAnalyzeGame {
+                            visits: draft.visits,
+                            mistakes_only: draft.mistakes_only,
+                            move_range: range,
+                        });
+                        ui.close_dialog(DLG_REANALYZE);
+                    }
+                });
             });
         });
-    });
 }
 
 fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_TSUMEGO).title("死活题框架").children(|ui| {
-        let draft = &mut state.modals.tsumego;
-        ui.column().gap(10).w_fill().children(|ui| {
-            let mut ko = draft.ko;
-            ui.checkbox(&mut ko, "保留打劫（允许劫材）");
-            draft.ko = ko;
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text("边距").text_sm();
-                let mut margin = draft.margin as f32;
-                ui.slider(&mut margin, -2.0..=5.0).w_fill();
-                draft.margin = margin.round() as i32;
-                ui.text(format!("{}", draft.margin)).text_sm().w(24.0);
-            });
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("取消").clicked() {
-                    ui.close_dialog(DLG_TSUMEGO);
-                }
-                if ui.button("生成").primary().clicked() {
-                    let draft = *draft;
-                    ctrl.dispatch(UserAction::ApplyTsumegoFrame {
-                        ko: draft.ko,
-                        margin: draft.margin,
-                    });
-                    ui.close_dialog(DLG_TSUMEGO);
-                }
+    use crate::i18n::{tr_key, tr_ui};
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_TSUMEGO)
+        .title(tr_key(lang, "analysis:tsumegoframe"))
+        .children(|ui| {
+            let draft = &mut state.modals.tsumego;
+            ui.column().gap(10).w_fill().children(|ui| {
+                let mut ko = draft.ko;
+                ui.checkbox(&mut ko, tr_key(lang, "tsumego:ko"));
+                draft.ko = ko;
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "wall_margin")).text_sm();
+                    let mut margin = draft.margin as f32;
+                    ui.slider(&mut margin, -2.0..=5.0).w_fill();
+                    draft.margin = margin.round() as i32;
+                    ui.text(format!("{}", draft.margin)).text_sm().w(24.0);
+                });
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        ui.close_dialog(DLG_TSUMEGO);
+                    }
+                    if ui.button(tr_ui(lang, "generate")).primary().clicked() {
+                        let draft = *draft;
+                        ctrl.dispatch(UserAction::ApplyTsumegoFrame {
+                            ko: draft.ko,
+                            margin: draft.margin,
+                        });
+                        ui.close_dialog(DLG_TSUMEGO);
+                    }
+                });
             });
         });
-    });
 }
 
 fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    ui.dialog(DLG_RECOVERY).title("引擎异常").children(|ui| {
-        let message = state.modals.recovery_message.clone();
-        ui.column().gap(12).w_fill().children(|ui| {
-            ui.text(&message).text_sm();
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui.button("重启引擎").primary().clicked() {
-                    ctrl.dispatch(UserAction::RestartEngine);
-                    ui.close_dialog(DLG_RECOVERY);
-                }
-                if ui.button("打开引擎设置").clicked() {
-                    ui.close_dialog(DLG_RECOVERY);
-                    state.modals.request(ModalId::Engine);
-                }
-                if ui.button("忽略").clicked() {
-                    ui.close_dialog(DLG_RECOVERY);
-                }
+    use crate::i18n::tr_ui;
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_RECOVERY)
+        .title(tr_ui(lang, "engine_recovery"))
+        .children(|ui| {
+            let message = state.modals.recovery_message.clone();
+            ui.column().gap(12).w_fill().children(|ui| {
+                ui.text(&message).text_sm();
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "restart_engine"))
+                        .primary()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::RestartEngine);
+                        ui.close_dialog(DLG_RECOVERY);
+                    }
+                    if ui.button(tr_ui(lang, "open_engine_settings")).clicked() {
+                        ui.close_dialog(DLG_RECOVERY);
+                        state.modals.request(ModalId::Engine);
+                    }
+                    if ui.button(tr_ui(lang, "ignore")).clicked() {
+                        ui.close_dialog(DLG_RECOVERY);
+                    }
+                });
             });
         });
-    });
 }

@@ -403,8 +403,8 @@ fn render_click_open(
     ctx.frame(&mut target, app);
 
     ctx.input.released = false;
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    for _ in 0..3 {
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    for _ in 0..4 {
         ctx.frame(&mut target, app);
     }
 
@@ -575,6 +575,18 @@ fn visual_11_menu_main() {
     let (_mean, stddev, distinct, pixels) =
         render_click_open(&mut app, false, |a| a.ui.file_menu_rect);
     write_png(&output_dir().join("11_menu_main.png"), 1360, 860, &pixels);
+    assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
+    assert!(distinct > 1000, "expected rich colors: {distinct}");
+}
+
+#[test]
+fn visual_11b_menu_main_jp() {
+    let mut app = studio_app(build_midgame_controller(), true);
+    app.controller.config.general.lang = "jp".to_string();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let (_mean, stddev, distinct, pixels) =
+        render_click_open(&mut app, true, |a| a.ui.file_menu_rect);
+    write_png(&output_dir().join("11b_menu_main_jp.png"), 1360, 860, &pixels);
     assert!(stddev > 10.0, "expected rich contrast: {stddev:.1}");
     assert!(distinct > 1000, "expected rich colors: {distinct}");
 }
