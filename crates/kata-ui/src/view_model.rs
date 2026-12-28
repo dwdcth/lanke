@@ -610,13 +610,12 @@ impl BoardViewModel {
             .filter(|coord| size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord));
         let hover_ghost = hover_ghost.map(|coord| (coord, next));
 
-        // Pass / game-end center badge.
+        // Pass / game-end center badge (keep raw SGF `W+R` in `Game::end_result()`).
+        let lang = ctrl.config.general.parsed_lang();
         let end_badge = game
-            .end_result_with_lang(ctrl.config.general.parsed_lang())
-            .or_else(|| {
-                last_move_is_pass
-                    .then(|| kata_core::tr(ctrl.config.general.parsed_lang(), "board-pass"))
-            });
+            .end_result_with_lang(lang)
+            .map(|r| crate::i18n::format_end_result(lang, &r))
+            .or_else(|| last_move_is_pass.then(|| crate::i18n::tr_inline(lang, "board-pass")));
 
         // M8-16: territory style from the persisted UI-state extras.
         let ownership_style = OwnershipStyle::from_extra(

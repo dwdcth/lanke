@@ -339,10 +339,11 @@ impl AppController {
                 n.to_string()
             }
         };
+        let lang = self.config.general.parsed_lang();
         let result_label = self
             .game
             .end_result()
-            .map(|r| r.to_string())
+            .map(|r| crate::i18n::format_end_result(lang, &r))
             .or_else(|| {
                 score_series.last().map(|s| {
                     if *s >= 0.0 {

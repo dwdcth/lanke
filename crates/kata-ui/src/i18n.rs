@@ -41,6 +41,90 @@ pub fn tr_ui(lang: Lang, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+/// Format an SGF game-end result string (`W+R`, `B+3.5`, `W+T`, `0`, etc.) for
+/// display on single-line badges and battle cards. Standard SGF export (`RE[]`)
+/// keeps using raw `Game::end_result()`.
+pub fn format_end_result(lang: Lang, raw: &str) -> String {
+    let flat = if lang.is_cjk() {
+        raw.trim().replace('\n', "")
+    } else {
+        raw.trim().replace('\n', " ")
+    };
+    let lower = flat.to_ascii_lowercase();
+    if matches!(lower.as_str(), "0" | "draw" | "jigo") {
+        return match lang {
+            Lang::ZhCn | Lang::ZhTw => "和棋".to_string(),
+            Lang::Jp => "持碁".to_string(),
+            Lang::Ko => "무승부".to_string(),
+            _ => flat,
+        };
+    }
+    let Some((side, rest)) = flat.split_once('+') else {
+        return flat;
+    };
+    let side_is_black = match side.trim().to_ascii_uppercase().as_str() {
+        "B" => true,
+        "W" => false,
+        _ => return flat,
+    };
+    let r = rest.trim();
+    let r_low = r.to_ascii_lowercase();
+    let is_resign = matches!(r_low.as_str(), "r" | "resign");
+    let is_time = matches!(r_low.as_str(), "t" | "time");
+    let is_forfeit = matches!(r_low.as_str(), "f" | "forfeit");
+    match lang {
+        Lang::ZhCn => {
+            let who = if side_is_black { "黑" } else { "白" };
+            if is_resign {
+                format!("{who}中盘胜")
+            } else if is_time {
+                format!("{who}超时胜")
+            } else if is_forfeit {
+                format!("{who}不战胜")
+            } else {
+                format!("{who}胜 {r} 目")
+            }
+        }
+        Lang::ZhTw => {
+            let who = if side_is_black { "黑" } else { "白" };
+            if is_resign {
+                format!("{who}中盤勝")
+            } else if is_time {
+                format!("{who}超時勝")
+            } else if is_forfeit {
+                format!("{who}不戰勝")
+            } else {
+                format!("{who}勝 {r} 目")
+            }
+        }
+        Lang::Jp => {
+            let who = if side_is_black { "黒" } else { "白" };
+            if is_resign {
+                format!("{who}中押し勝ち")
+            } else if is_time {
+                format!("{who}時間切れ勝ち")
+            } else if is_forfeit {
+                format!("{who}不戦勝")
+            } else {
+                format!("{who}+{r}目")
+            }
+        }
+        Lang::Ko => {
+            let who = if side_is_black { "흑" } else { "백" };
+            if is_resign {
+                format!("{who} 불계승")
+            } else if is_time {
+                format!("{who} 시간승")
+            } else if is_forfeit {
+                format!("{who} 기권승")
+            } else {
+                format!("{who} +{r}집")
+            }
+        }
+        _ => flat,
+    }
+}
+
 struct UiEntry {
     key: &'static str,
     en: &'static str,
@@ -5315,5 +5399,24 @@ mod tests {
                 assert_eq!(tr_ui(lang, entry.key), raw);
             }
         }
+    }
+
+    #[test]
+    fn format_end_result_localizes_cjk_and_keeps_latin() {
+        assert_eq!(format_end_result(Lang::ZhCn, "W+R"), "白中盘胜");
+        assert_eq!(format_end_result(Lang::ZhCn, "B+Resign"), "黑中盘胜");
+        assert_eq!(format_end_result(Lang::ZhCn, "W+T"), "白超时胜");
+        assert_eq!(format_end_result(Lang::ZhCn, "B+3.5"), "黑胜 3.5 目");
+        assert_eq!(format_end_result(Lang::ZhCn, "0"), "和棋");
+        assert_eq!(format_end_result(Lang::ZhCn, "Draw"), "和棋");
+        assert_eq!(format_end_result(Lang::ZhTw, "W+R"), "白中盤勝");
+        assert_eq!(format_end_result(Lang::ZhTw, "B+F"), "黑不戰勝");
+        assert_eq!(format_end_result(Lang::Jp, "W+R"), "白中押し勝ち");
+        assert_eq!(format_end_result(Lang::Jp, "B+3.5"), "黒+3.5目");
+        assert_eq!(format_end_result(Lang::Jp, "Jigo"), "持碁");
+        assert_eq!(format_end_result(Lang::Ko, "W+R"), "백 불계승");
+        assert_eq!(format_end_result(Lang::Ko, "B+3.5"), "흑 +3.5집");
+        assert_eq!(format_end_result(Lang::En, "W+R"), "W+R");
+        assert_eq!(format_end_result(Lang::En, "game\nend"), "game end");
     }
 }

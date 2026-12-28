@@ -107,7 +107,20 @@ impl AppController {
                 self.clear_pending_ai();
                 let player = self.game.next_player();
                 self.game.resign(player);
-                self.set_status(format!("{} 方认输", player.as_str()));
+                let lang = self.config.general.parsed_lang();
+                let winner = player.opponent();
+                let result = crate::i18n::format_end_result(lang, &format!("{}+R", winner.as_str()));
+                let loser_label = match lang {
+                    kata_core::Lang::ZhCn | kata_core::Lang::ZhTw => {
+                        if player == kata_core::Color::Black {
+                            "黑方"
+                        } else {
+                            "白方"
+                        }
+                    }
+                    _ => player.as_str(),
+                };
+                self.set_status(format!("{loser_label}认输 · {result}"));
                 self.bump_board();
             }
             UserAction::Undo(n) => {
