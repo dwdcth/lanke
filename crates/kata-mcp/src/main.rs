@@ -24,6 +24,7 @@ OPTIONS:\n  \
   --sync-sgf <PATH>        Atomically sync active game SGF to PATH after every move\n  \
   --records <DIR>          Root directory of the local record library (default: config records dir, then ~/.katrain/records)\n  \
   --dojo-root <DIR>        Root directory of the local Dojo problem library (default: ~/.katrain/dojo)\n  \
+  --profile <FILE>         Optional player rating profile JSON file (for player_skill_radar)\n  \
   --timeout-secs <N>       Analysis timeout in seconds (default: 45)\n  \
   -h, --help               Show this help\n  \
   -V, --version            Show version",
@@ -44,6 +45,7 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
     let mut sync_sgf_path: Option<PathBuf> = None;
     let mut records_root: Option<PathBuf> = None;
     let mut dojo_root: Option<PathBuf> = None;
+    let mut profile_path: Option<PathBuf> = None;
     let mut timeout_secs: u64 = 45;
 
     while let Some(arg) = args.next() {
@@ -71,6 +73,7 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
             "--sync-sgf" => sync_sgf_path = Some(PathBuf::from(take_val("--sync-sgf")?)),
             "--records" => records_root = Some(PathBuf::from(take_val("--records")?)),
             "--dojo-root" => dojo_root = Some(PathBuf::from(take_val("--dojo-root")?)),
+            "--profile" => profile_path = Some(PathBuf::from(take_val("--profile")?)),
             "--timeout-secs" => {
                 timeout_secs = take_val("--timeout-secs")?
                     .parse::<u64>()
@@ -131,6 +134,7 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
         rng_seed: None,
         records_root,
         dojo_root,
+        profile_path,
     }))
 }
 

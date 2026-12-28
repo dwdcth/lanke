@@ -50,7 +50,11 @@ fn payload(resp: &Value) -> Value {
 #[test]
 fn wave_b_registers_27_tools_and_9_resources() {
     let tools = list_tools();
-    assert_eq!(tools.len(), 27, "expected 23 Wave A + 4 Wave B tools");
+    assert_eq!(
+        tools.len(),
+        if cfg!(feature = "ogs") { 29 } else { 28 },
+        "expected Wave A + Wave B + Wave C tools"
+    );
     let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
     for expected in [
         "joseki_lookup",
@@ -62,7 +66,7 @@ fn wave_b_registers_27_tools_and_9_resources() {
     }
 
     let resources = list_resources();
-    assert_eq!(resources.len(), 9, "expected 7 Wave A + 2 Wave B resources");
+    assert_eq!(resources.len(), 10, "expected 7 Wave A + 2 Wave B + 1 Wave C resources");
     let uris: Vec<&str> = resources.iter().map(|r| r.uri).collect();
     assert!(uris.contains(&"kata://joseki/current"));
     assert!(uris.contains(&"kata://dojo/queue"));

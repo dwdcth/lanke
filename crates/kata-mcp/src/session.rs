@@ -11,8 +11,9 @@ use kata_ai::{AiMovePlan, AiRegistry, format_rank_label};
 use kata_core::types::GTP_COLS;
 use kata_core::{
     AnalysisData, AnalysisResponse, BoardSize, BranchTrash, Color, Config, Coord, DojoLibrary,
-    EngineConfig, Game, GameTree, JosekiIndex, Lang, Move, MoveInfo, NodeId, PlayerType,
-    RecordLibrary, RootInfo, Ruleset, SgfSaveOptions, format_visits, parse_sgf, serialize_sgf,
+    EngineConfig, Game, GameTree, JosekiIndex, Lang, Move, MoveInfo, NodeId, PlayerProfile,
+    PlayerType, RecordLibrary, RootInfo, Ruleset, SgfSaveOptions, format_visits, parse_sgf,
+    serialize_sgf,
 };
 use kata_engine::{
     AnalysisEngine, EngineError, EngineEvent, EngineStatus, ProtocolCapabilities, QueryId,
@@ -65,6 +66,8 @@ pub struct McpConfig {
     pub records_root: Option<PathBuf>,
     /// Optional root directory for the Tsumego/Tesuji Dojo library (`dojo_*` tools).
     pub dojo_root: Option<PathBuf>,
+    /// Optional path to the local `PlayerProfile` JSON file (`player_skill_radar`).
+    pub profile_path: Option<PathBuf>,
 }
 
 impl Default for McpConfig {
@@ -77,6 +80,7 @@ impl Default for McpConfig {
             rng_seed: None,
             records_root: None,
             dojo_root: None,
+            profile_path: None,
         }
     }
 }
@@ -93,6 +97,9 @@ pub struct McpGameSession {
     pub joseki: JosekiIndex,
     /// Local Dojo problem repository (`dojo_*` tools & `kata://dojo/queue`).
     pub dojo: DojoLibrary,
+    /// Local player rating & 5-axis skill profile (`player_skill_radar` / `kata://profile/rating`).
+    pub profile: PlayerProfile,
+    pub profile_path: Option<PathBuf>,
     /// Most recent undoable branch deletion of the active slot (single undo
     /// slot for `branch_action`'s `undo_delete_branch`).
     pub last_trash: Option<BranchTrash>,
@@ -162,6 +169,18 @@ impl McpGameSession {
             .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("dojo")))
             .unwrap_or_else(|| PathBuf::from(".katrain/dojo"));
 
+        let profile_path = mcp_cfg.profile_path.or_else(|| {
+            let p = config.rating.rating_file.trim();
+            (!p.is_empty()).then(|| PathBuf::from(p))
+        });
+        let profile = profile_path
+            .as_deref()
+            .and_then(|p| PlayerProfile::load_from(p).ok())
+            .unwrap_or_else(|| PlayerProfile {
+                player_name: config.rating.player_name.clone(),
+                ..PlayerProfile::default()
+            });
+
         Ok(Self {
             config,
             games,
@@ -170,6 +189,8 @@ impl McpGameSession {
             records: RecordLibrary::new(records_root),
             joseki: JosekiIndex::with_builtin_starter(),
             dojo: DojoLibrary::new(dojo_root),
+            profile,
+            profile_path,
             last_trash: None,
             engine,
             events_rx,

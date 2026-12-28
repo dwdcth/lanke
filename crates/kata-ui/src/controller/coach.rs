@@ -86,6 +86,11 @@ impl AppController {
     /// queue a streaming LLM explanation when `config.coach.backend` is enabled.
     pub(crate) fn explain_current_move(&mut self) {
         self.cancel_coach();
+        if self.is_ogs_analysis_blocked() {
+            self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         if self.coach.saved_game_gen != self.game.game_gen {
             self.coach.saved_entries.clear();
             self.coach.saved_game_gen = self.game.game_gen;
@@ -224,6 +229,11 @@ impl AppController {
     /// Explain the top candidate recommendation offline (and stream if enabled).
     pub(crate) fn explain_top_picks(&mut self) {
         self.cancel_coach();
+        if self.is_ogs_analysis_blocked() {
+            self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         let node_id = self.game.current;
         let candidates = self.game.tree.candidate_moves(node_id);
         let Some(top) = candidates.first() else {

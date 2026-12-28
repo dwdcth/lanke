@@ -18,10 +18,8 @@ serde_json.workspace = true
 encoding_rs.workspace = true
 rand.workspace = true
 cpui.workspace = true
-rodio = { workspace = true, optional = true }
-
-[dev-dependencies]
 png.workspace = true
+rodio = { workspace = true, optional = true }
 
 [features]
 default = []

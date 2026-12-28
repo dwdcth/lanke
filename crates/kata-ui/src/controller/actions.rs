@@ -184,6 +184,10 @@ impl AppController {
             }
             UserAction::ToggleMode => self.toggle_mode(),
             UserAction::TogglePonder => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    return;
+                }
                 self.pondering = !self.pondering;
                 if self.pondering {
                     // M7-12: enabling continuous analysis switches the current
@@ -264,6 +268,10 @@ impl AppController {
             UserAction::ApplyTsumegoFrame { ko, margin } => self.apply_tsumego_frame(ko, margin),
             UserAction::UpdateEngineConfig(config) => self.update_engine_config(config),
             UserAction::RestartEngine => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    return;
+                }
                 // M5-45: full rebuild — the old engine may be half-dead, so
                 // tear it down and go through `create_engine` again (possibly
                 // with a different backend), then redo any missing analyses
@@ -348,6 +356,10 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::RefreshEngine => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    return;
+                }
                 self.set_status("急救刷新：正在重建引擎并恢复分析…");
                 self.teardown_engine();
                 if self.ensure_engine() {
@@ -357,6 +369,10 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::RequestTerminalScore => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    return;
+                }
                 self.ensure_engine();
                 let node = self.game.current;
                 let mut opts = self.base_options(false);
@@ -409,6 +425,26 @@ impl AppController {
             UserAction::PlayDojoMove(coord) => self.play_dojo_move(coord),
             UserAction::ResetDojoProblem => self.reset_dojo_problem(),
             UserAction::RateDojoProblem(rating) => self.rate_dojo_problem(rating),
+            // --- Phase C (Glicko-2 rating, campaigns, battle card, OGS guard) ---
+            UserAction::RefreshRatingProfile => self.refresh_rating_profile(),
+            UserAction::RecordRatedGame {
+                player_color,
+                score,
+                opponent_name,
+                opponent_rating,
+            } => self.record_rated_game(player_color, score, opponent_name, opponent_rating),
+            UserAction::StartCampaignStage { campaign_id } => {
+                self.start_campaign_stage(&campaign_id);
+            }
+            UserAction::StartSelfplayPreset(preset_id) => self.start_selfplay_preset(&preset_id),
+            UserAction::FetchOgsSpectatorGame(game_id) => self.request_ogs_spectator_fetch(game_id),
+            UserAction::EnterOgsActiveGame {
+                game_id,
+                player_color,
+                opponent_name,
+            } => self.enter_ogs_active_game(game_id, player_color, opponent_name),
+            UserAction::LeaveOgsActiveGame => self.leave_ogs_active_game(),
+            UserAction::UpdateOgsConfig(cfg) => self.update_ogs_config(cfg),
         }
     }
 
@@ -486,7 +522,11 @@ impl AppController {
     }
 
     /// AI-vs-AI selfplay until the game ends (`L`).
-    fn selfplay_to_end(&mut self) {
+    pub(crate) fn selfplay_to_end(&mut self) {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         self.selfplaying = true;
         if self.game.end_result().is_none() {
             self.request_ai_move(self.game.current);
@@ -547,6 +587,10 @@ impl AppController {
     }
 
     fn toggle_mode(&mut self) {
+        if self.mode == AppMode::Play && self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         self.mode = match self.mode {
             AppMode::Play => AppMode::Analyze,
             AppMode::Analyze => AppMode::Play,
@@ -570,6 +614,10 @@ impl AppController {
     }
 
     fn analyze_extra(&mut self, kind: ExtraAnalysisKind) {
+        if self.is_ogs_analysis_blocked() && !matches!(kind, ExtraAnalysisKind::Stop) {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         match kind {
             ExtraAnalysisKind::Stop => self.stop_all_analysis(),
             ExtraAnalysisKind::ResetCurrent => self.reset_current_analysis(),
@@ -690,6 +738,7 @@ impl AppController {
         self.teaching_loss_grid = None;
         self.setup_position = None;
         self.force_overwrite_nodes.clear();
+        self.rating.campaign_ai_kyu_override = None;
         self.clear_progressive_hint();
         self.joseki.drill = None;
         self.joseki.drill_entered_draft = false;
@@ -1052,6 +1101,10 @@ impl AppController {
     /// M2-19/M7-14: start generating a position by AI self-play
     /// (upstream `selfplay-setup` → `Game.selfplay`, game.py:690-780).
     fn start_setup_position(&mut self, until_move: usize, target_b_advantage: f64) {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         // Any pending AI move from the previous interaction is superseded.
         self.clear_pending_ai();
         let node = self.game.current;

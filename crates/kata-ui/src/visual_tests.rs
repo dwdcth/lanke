@@ -855,3 +855,62 @@ fn visual_20_sheet_dojo() {
     snapshot_scene("20_sheet_dojo.png", &mut app, false, 8.0, 500);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Phase C: Glicko-2 rating, campaign presets & self-play right sheet.
+#[test]
+fn visual_21_sheet_rating() {
+    let mut ctrl = build_midgame_controller();
+    for (i, (opp, score)) in [(1420.0, 1.0), (1540.0, 1.0), (1680.0, 0.0), (1600.0, 1.0), (1710.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        ctrl.rating.profile.record_rated_game(
+            i as u64,
+            "AI 对手".into(),
+            opp,
+            100.0,
+            score,
+            0,
+            "chinese".into(),
+            Some("handicap_ladder".into()),
+            Some(kata_core::SkillRadarPoint {
+                timestamp_ms: i as u64,
+                opening: 78.0,
+                fighting: 72.0,
+                whole_board: 81.0,
+                endgame: 69.0,
+                stability: 75.0,
+                estimated_rank_label: "2段".into(),
+            }),
+        );
+    }
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Rating);
+    snapshot_scene("21_sheet_rating.png", &mut app, false, 8.0, 500);
+}
+
+/// Phase C: Pure-CPU vector 5-axis pentagon radar Battle Card right sheet.
+#[test]
+fn visual_22_battle_card() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.rating.profile.badges.push("初登让子关".into());
+    ctrl.rating.profile.glicko.rating = 1840.0;
+    ctrl.rating.profile.glicko.rd = 86.0;
+    let mut app = studio_app(ctrl, true);
+    app.ui.modals.request(ModalId::BattleCard);
+    snapshot_scene("22_battle_card.png", &mut app, true, 8.0, 500);
+}
+
+/// Phase C: OGS optional spectator & anti-cheat kernel lock right sheet.
+#[test]
+fn visual_23_sheet_ogs() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::EnterOgsActiveGame {
+        game_id: 123456,
+        player_color: Color::Black,
+        opponent_name: "KGS_DanPlayer".into(),
+    });
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Ogs);
+    snapshot_scene("23_sheet_ogs.png", &mut app, false, 8.0, 500);
+}

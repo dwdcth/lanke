@@ -54,6 +54,8 @@ pub struct FileUiState {
     pub coach_model_request: bool,
     /// Phase B: one-shot trigger for joseki SGF import.
     pub joseki_import_request: bool,
+    /// Phase C: one-shot trigger for battle card PNG export.
+    pub export_battle_card_request: bool,
 }
 
 impl Default for AppUiState {
@@ -236,6 +238,26 @@ impl KataApp {
             self.controller
                 .dispatch(crate::actions::UserAction::LoadJosekiSgf(p.clone()));
         }
+        // Phase C: unconditional polling for battle card PNG export.
+        if let Some(paths) = ui.file_dialog_result(modals::battle_card::FD_EXPORT_BATTLE_CARD)
+            && let Some(p) = paths.first()
+        {
+            let lang = self.controller.config.general.parsed_lang();
+            let dark = self.controller.config.ui_state.dark_mode;
+            let snap = self.controller.build_battle_card_snapshot();
+            match modals::battle_card::export_battle_card_png(&snap, p, lang, dark) {
+                Ok(()) => {
+                    let msg = format!("战报卡已导出：{}", p.display());
+                    self.controller.rating.last_battle_card_status = msg.clone();
+                    self.controller.set_status_pub(msg);
+                }
+                Err(e) => {
+                    let msg = format!("导出战报卡失败：{e}");
+                    self.controller.rating.last_battle_card_status = msg.clone();
+                    self.controller.set_status_pub(msg);
+                }
+            }
+        }
 
         // One-shot triggers for opening the dialogs.
         let lang = self.controller.config.general.parsed_lang();
@@ -277,6 +299,14 @@ impl KataApp {
                 cpui::FileDialog::open_file()
                     .title(crate::i18n::tr_ui(lang, "joseki:import_title"))
                     .filter("SGF", &["sgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.export_battle_card_request) {
+            ui.show_file_dialog(
+                modals::battle_card::FD_EXPORT_BATTLE_CARD,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_ui(lang, "battle_card:export_png"))
+                    .file_name("battle_card.png"),
             );
         }
         if std::mem::take(&mut self.ui.file.save_request) {
@@ -810,6 +840,44 @@ impl KataApp {
             self.controller.coach.update_running = false;
         }
     }
+
+    fn poll_ogs_jobs(&mut self) {
+        let Some(game_id) = self.controller.ogs.pending_fetch_game_id.take() else {
+            return;
+        };
+        let Some(bus) = self.bus.clone() else {
+            self.controller.ogs.loading = false;
+            return;
+        };
+        let base_url = self.controller.config.ogs.base_url.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ogs-spectator-fetch".into())
+            .spawn(move || {
+                let res = (|| -> Result<(String, String), String> {
+                    let client = kata_engine::OgsClient::new(&base_url, "")
+                        .map_err(|e| e.to_string())?;
+                    let summary = client
+                        .fetch_public_game(game_id)
+                        .map_err(|e| e.to_string())?;
+                    let sgf = client.fetch_game_sgf(game_id).map_err(|e| e.to_string())?;
+                    let label = format!(
+                        "#{} {} vs {} ({}×{}, {})",
+                        summary.id,
+                        summary.black_player,
+                        summary.white_player,
+                        summary.width,
+                        summary.height,
+                        summary.rules
+                    );
+                    Ok((label, sgf))
+                })();
+                bus.send(AppMsg::OgsFetchFinished(res));
+            });
+        if let Err(e) = spawned {
+            self.controller.ogs.loading = false;
+            self.controller.ogs.error = Some(e.to_string());
+        }
+    }
 }
 
 impl App for KataApp {
@@ -955,6 +1023,9 @@ impl App for KataApp {
                         Err(err) => crate::i18n::tr_ui(lang, "update:failed").replace("{err}", &err),
                     });
                 }
+                AppMsg::OgsFetchFinished(res) => {
+                    self.controller.on_ogs_fetch_finished(res);
+                }
             }
         }
         if app.windows().is_empty() {
@@ -1084,6 +1155,7 @@ impl App for KataApp {
         self.poll_coach_jobs();
         self.poll_compat_check();
         self.poll_update_check();
+        self.poll_ogs_jobs();
         self.controller.end_deferred_frame();
         self.flush_pending_sounds();
     }

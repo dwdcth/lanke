@@ -63,6 +63,12 @@ pub fn list_resources() -> Vec<ResourceDefinition> {
             description: "SM-2 due count and next problem from the local Tsumego/Tesuji Dojo library.",
             mime_type: "application/json",
         },
+        ResourceDefinition {
+            uri: "kata://profile/rating",
+            name: "Player Rating & Skill Profile (JSON)",
+            description: "Local Glicko-2 rating, RD, dual-track Go rank, campaign progress, badges, and recent skill radar history.",
+            mime_type: "application/json",
+        },
     ]
 }
 
@@ -206,6 +212,16 @@ pub fn read_resource(session: &McpGameSession, uri: &str) -> Result<Value, McpEr
         }
         "kata://dojo/queue" => {
             let body = crate::tools_learn::dojo_queue_payload(session)?;
+            Ok(serde_json::json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": serde_json::to_string_pretty(&body)?,
+                }]
+            }))
+        }
+        "kata://profile/rating" => {
+            let body = crate::tools_rating::rating_resource_payload(session);
             Ok(serde_json::json!({
                 "contents": [{
                     "uri": uri,

@@ -260,6 +260,14 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Dojo);
         }
+        if menu_action_row(ui, IconName::Award, &tr_ui(lang, "rating:title"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Rating);
+        }
+        if menu_action_row(ui, IconName::Globe, &tr_ui(lang, "ogs:title"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Ogs);
+        }
         ui.row().w_fill().gap(6).py(4).children(|ui| {
             if ui
                 .button(tr_ui(lang, "copy_sgf"))

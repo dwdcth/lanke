@@ -15,4 +15,10 @@ tungstenite.workspace = true
 flate2.workspace = true
 ureq.workspace = true
 zip.workspace = true
+base64 = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[features]
+default = ["ogs"]
+ogs = ["dep:base64", "dep:rand"]

@@ -1598,9 +1598,11 @@ dependencies = [
 name = "kata-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dirs",
  "flate2",
  "kata-core",
+ "rand",
  "rustls",
  "serde",
  "serde_json",

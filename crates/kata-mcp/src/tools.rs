@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::error::McpError;
 use crate::protocol::{ToolDefinition, tool_result_error, tool_result_json};
 use crate::session::{CreateGameSpec, McpGameSession, format_rank_opt, render_board_text};
-use crate::{tools_coach, tools_learn, tools_records};
+use crate::{tools_coach, tools_learn, tools_rating, tools_records};
 
 pub fn list_tools() -> Vec<ToolDefinition> {
     let mut tools = vec![
@@ -208,6 +208,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(tools_coach::tool_definitions());
     tools.extend(tools_records::tool_definitions());
     tools.extend(tools_learn::tool_definitions());
+    tools.extend(tools_rating::rating_tool_definitions());
     tools
 }
 
@@ -244,6 +245,9 @@ pub fn call_tool(
         "progressive_hint" => tools_learn::progressive_hint(session, args),
         "dojo_extract_mistake" => tools_learn::dojo_extract_mistake(session, args),
         "dojo_next_problem" => tools_learn::dojo_next_problem(session, args),
+        "player_skill_radar" => tools_rating::player_skill_radar(session, args),
+        #[cfg(feature = "ogs")]
+        "ogs_fetch_game" => tools_rating::ogs_fetch_game(session, args),
         other => {
             return Err(McpError::InvalidParams(format!("unknown tool: {other}")));
         }

@@ -1,6 +1,6 @@
 use kata_core::{
-    BoardSize, CoachConfig, Color, Coord, EngineConfig, Move, NodeId, PlayerType, RegionOfInterest,
-    Ruleset,
+    BoardSize, CoachConfig, Color, Coord, EngineConfig, Move, NodeId, OgsConfig, PlayerType,
+    RegionOfInterest, Ruleset,
 };
 use std::path::PathBuf;
 
@@ -184,4 +184,24 @@ pub enum UserAction {
     PlayDojoMove(Coord),
     ResetDojoProblem,
     RateDojoProblem(kata_core::ReviewRating),
+    // --- Phase C (Glicko-2 rating, campaigns, battle card, OGS guard) ---
+    RefreshRatingProfile,
+    RecordRatedGame {
+        player_color: Color,
+        score: f64,
+        opponent_name: String,
+        opponent_rating: f64,
+    },
+    StartCampaignStage {
+        campaign_id: String,
+    },
+    StartSelfplayPreset(String),
+    FetchOgsSpectatorGame(u64),
+    EnterOgsActiveGame {
+        game_id: u64,
+        player_color: Color,
+        opponent_name: String,
+    },
+    LeaveOgsActiveGame,
+    UpdateOgsConfig(OgsConfig),
 }

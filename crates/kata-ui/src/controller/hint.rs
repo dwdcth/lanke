@@ -31,6 +31,11 @@ impl AppController {
 
     /// Cycle hint tier `0 -> 1 -> 2 -> 3 -> 0` for the current node.
     pub(crate) fn request_progressive_hint(&mut self) {
+        if self.is_ogs_analysis_blocked() {
+            self.hint.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         let cur = self.game.current;
         let next_tier = if self.hint.node_id == Some(cur) {
             (self.hint.tier + 1) % 4
@@ -52,6 +57,9 @@ impl AppController {
     /// Tier-1 5×5 focus-box hint (zero coordinate leak) on the parent node
     /// so the student can rethink the right area.
     pub(crate) fn attach_teaching_undo_hint(&mut self, parent_node: NodeId) {
+        if self.is_ogs_analysis_blocked() {
+            return;
+        }
         if self.game.tree.candidate_moves(parent_node).is_empty() {
             return;
         }

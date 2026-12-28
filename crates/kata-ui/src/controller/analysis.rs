@@ -39,6 +39,10 @@ impl AppController {
     /// Request an analysis of `node`. Returns false (with a status message)
     /// when no engine is available.
     pub fn request_node_analysis(&mut self, node: NodeId, opts: QueryOptions) -> bool {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return false;
+        }
         if !self.ensure_engine() {
             self.set_status("引擎未启动，无法分析");
             return false;
@@ -102,6 +106,11 @@ impl AppController {
     }
 
     pub(crate) fn request_ponder(&mut self) -> bool {
+        if self.is_ogs_analysis_blocked() {
+            self.pondering = false;
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return false;
+        }
         let node = self.game.current;
         let mut opts = self.base_options(false);
         opts.ponder = true;
@@ -258,6 +267,10 @@ impl AppController {
         mistakes_only: bool,
         move_range: Option<(usize, usize)>,
     ) {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         // Upstream swaps a reversed range (game.py:616-617).
         let move_range = move_range.map(|(a, b)| if b < a { (b, a) } else { (a, b) });
         let nodes = self.game.tree.nodes_in_tree();
@@ -332,7 +345,13 @@ impl AppController {
             strategy_key = "ai:default".to_string();
             self.set_status(format!("未知 AI 策略 {unknown}，回退 ai:default"));
         }
-        let settings = self.config.ai.settings_for(&strategy_key);
+        let mut settings = self.config.ai.settings_for(&strategy_key);
+        if strategy_key == "ai:p:rank"
+            && let Some(kyu) = self.rating.campaign_ai_kyu_override
+            && let Some(obj) = settings.as_object_mut()
+        {
+            obj.insert("kyu_rank".into(), serde_json::json!(kyu));
+        }
         // P0-6 preflight: a human-model strategy without a configured model
         // fails cleanly instead of deep inside the engine.
         let uses_human_model = self
@@ -481,6 +500,11 @@ impl AppController {
 
     /// Ask the current player's AI strategy for a move at `node`.
     pub fn request_ai_move(&mut self, node: NodeId) {
+        if self.is_ogs_analysis_blocked() {
+            self.selfplaying = false;
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         if self.selfplaying {
             // Drive Ready strategies iteratively (no recursion); a needed
             // engine query returns and continues from `on_analysis_result`.
@@ -502,6 +526,9 @@ impl AppController {
 
     /// In Play mode, hand the turn to the AI when it is its move.
     pub fn maybe_trigger_ai_turn(&mut self) {
+        if self.is_ogs_analysis_blocked() {
+            return;
+        }
         if self.mode != AppMode::Play
             || self.pending_ai_query.is_some()
             || self.pending_ai_node.is_some()
@@ -526,6 +553,9 @@ impl AppController {
     // ------------------------------------------------------------------
 
     pub fn handle_engine_event(&mut self, event: EngineEvent) {
+        if self.is_ogs_analysis_blocked() {
+            return;
+        }
         match event {
             EngineEvent::AnalysisResult {
                 node_id,
@@ -610,6 +640,10 @@ impl AppController {
         ai_request_id: Option<u64>,
         find_alternatives: bool,
     ) {
+        // Kernel OGS hard lock: drop any late in-flight analysis even after teardown_engine().
+        if self.is_ogs_analysis_blocked() {
+            return;
+        }
         // Discard results from a previous game / terminated generation.
         if let Some(engine) = &self.engine
             && generation != engine.generation()

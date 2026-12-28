@@ -449,6 +449,20 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             {
                 state.modals.request(ModalId::Dojo);
             }
+            if ui
+                .menu_item(tr_ui(lang, "rating:title"))
+                .icon(IconName::Award)
+                .clicked()
+            {
+                state.modals.request(ModalId::Rating);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "ogs:title"))
+                .icon(IconName::Globe)
+                .clicked()
+            {
+                state.modals.request(ModalId::Ogs);
+            }
             ui.menu_separator();
             if ui
                 .menu_item(tr_ui(lang, "engine:terminal_score"))

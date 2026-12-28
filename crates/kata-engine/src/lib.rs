@@ -8,6 +8,8 @@ pub mod error;
 pub mod events;
 pub mod local;
 pub mod mock;
+#[cfg(feature = "ogs")]
+pub mod ogs;
 pub mod protocol;
 pub mod remote;
 pub mod traits;
@@ -40,6 +42,12 @@ pub use local::{
     DiscoveredAsset, LocalProcessTransport, discover_local_binaries, discover_local_models,
 };
 pub use mock::MockEngine;
+#[cfg(feature = "ogs")]
+pub use ogs::{
+    OGS_MAX_BODY_BYTES, OgsActiveGameState, OgsClient, OgsGameSummary, PkceChallenge,
+    build_authorize_url, generate_pkce, pkce_from_verifier, sha256, url_encode,
+    validate_ogs_base_url,
+};
 pub use protocol::{AnalysisQuery, AvoidMoves, QueryId, QueryOptions, build_analysis_query};
 pub use remote::WebSocketTransport;
 pub use traits::AnalysisEngine;

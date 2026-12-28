@@ -84,6 +84,10 @@ impl AppController {
     /// M5-52/M5-54: start contributing. Credentials are required (upstream
     /// would just fail to log in server-side; we refuse up front).
     pub(crate) fn start_contribute(&mut self) {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
         let cc = self.config.contribute.clone();
         let lang = self.config.general.parsed_lang();
         if cc.username.trim().is_empty() || cc.password.trim().is_empty() {

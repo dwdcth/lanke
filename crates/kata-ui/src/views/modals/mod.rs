@@ -13,10 +13,13 @@
 //! `.w_fill().items_center()`, and every button footer is
 //! `.w_fill().gap(8).justify_end()`.
 
+pub mod battle_card;
 pub mod coach;
 pub mod contribute;
 pub mod dojo;
 pub mod joseki;
+pub mod ogs;
+pub mod rating;
 pub mod records;
 pub mod report;
 pub mod settings;
@@ -52,6 +55,12 @@ pub const DLG_COACH_SETTINGS: &str = "coach-settings";
 pub const DLG_JOSEKI: &str = "joseki";
 /// Phase B: Tsumego/Tesuji/Endgame Dojo right sheet (760px).
 pub const DLG_DOJO: &str = "dojo";
+/// Phase C: Glicko-2 Rating, Campaigns & Self-play presets right sheet (760px).
+pub const DLG_RATING: &str = "rating";
+/// Phase C: Pure-CPU vector 5-axis radar Battle Card right sheet (720px).
+pub const DLG_BATTLE_CARD: &str = "battle-card";
+/// Phase C: Optional OGS spectator & active-game lock right sheet (680px).
+pub const DLG_OGS: &str = "ogs";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -70,6 +79,9 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_COACH_SETTINGS,
     DLG_JOSEKI,
     DLG_DOJO,
+    DLG_RATING,
+    DLG_BATTLE_CARD,
+    DLG_OGS,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +102,9 @@ pub enum ModalId {
     CoachSettings,
     Joseki,
     Dojo,
+    Rating,
+    BattleCard,
+    Ogs,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -195,6 +210,8 @@ pub struct ModalState {
     pub coach: coach::CoachDraft,
     pub joseki: joseki::JosekiDraft,
     pub dojo: dojo::DojoDraft,
+    pub rating: rating::RatingDraft,
+    pub ogs: ogs::OgsDraft,
 }
 
 impl Default for ModalState {
@@ -240,6 +257,8 @@ impl ModalState {
             coach: coach::CoachDraft::default(),
             joseki: joseki::JosekiDraft::default(),
             dojo: dojo::DojoDraft::default(),
+            rating: rating::RatingDraft::default(),
+            ogs: ogs::OgsDraft::default(),
         }
     }
 
@@ -398,6 +417,19 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ctrl.dispatch(UserAction::RefreshDojo);
         ui.open_dialog(DLG_DOJO);
     }
+    if state.modals.consume_open(ModalId::Rating) {
+        state.modals.rating.reset();
+        ctrl.dispatch(UserAction::RefreshRatingProfile);
+        ui.open_dialog(DLG_RATING);
+    }
+    if state.modals.consume_open(ModalId::BattleCard) {
+        ctrl.rating.last_battle_card_status.clear();
+        ui.open_dialog(DLG_BATTLE_CARD);
+    }
+    if state.modals.consume_open(ModalId::Ogs) {
+        ogs::sync_from_config(ctrl, state);
+        ui.open_dialog(DLG_OGS);
+    }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
     // already on screen a new error is dropped instead of resetting the
@@ -424,6 +456,9 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     coach::coach_dialog(ui, ctrl, state);
     joseki::joseki_sheet(ui, ctrl, state);
     dojo::dojo_sheet(ui, ctrl, state);
+    rating::rating_sheet(ui, ctrl, state);
+    battle_card::battle_card_sheet(ui, ctrl, state);
+    ogs::ogs_sheet(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 

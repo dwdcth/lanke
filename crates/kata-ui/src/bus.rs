@@ -26,6 +26,7 @@ pub enum AppMsg {
     },
     CompatCheckFinished(Vec<String>),
     UpdateCheckFinished(Result<ReleaseCheckResult, String>),
+    OgsFetchFinished(Result<(String, String), String>),
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

@@ -159,6 +159,13 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     });
                 });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "battle_card:open"))
+                        .icon(cpui::IconName::FileText)
+                        .clicked()
+                    {
+                        state.modals.request(super::ModalId::BattleCard);
+                    }
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {
                         ui.close_dialog(DLG_REPORT);
                     }

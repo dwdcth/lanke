@@ -19,12 +19,16 @@ mod dojo;
 mod draft;
 mod hint;
 mod joseki;
+mod ogs;
+mod rating;
 mod records;
 
 pub use coach::{CoachChunkUpdate, CoachControllerState, PendingCoachJob};
 pub use dojo::DojoControllerState;
 pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
+pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
+pub use rating::{BattleCardSnapshot, RatingControllerState};
 pub use records::RecordsControllerState;
 
 /// Error report for the engine-recovery dialog.
@@ -177,6 +181,9 @@ pub struct AppController {
     pub hint: HintControllerState,
     pub joseki: JosekiControllerState,
     pub dojo: DojoControllerState,
+    // --- Phase C (Glicko-2 Rating, Campaigns, Battle Card, OGS Guard) ---
+    pub rating: RatingControllerState,
+    pub ogs: OgsControllerState,
 }
 
 impl AppController {
@@ -237,6 +244,8 @@ impl AppController {
             hint: HintControllerState::default(),
             joseki: JosekiControllerState::default(),
             dojo: DojoControllerState::default(),
+            rating: RatingControllerState::default(),
+            ogs: OgsControllerState::default(),
             config,
         }
     }
@@ -273,7 +282,12 @@ impl AppController {
     }
 
     /// Lazily start the configured engine. Returns whether an engine is ready.
+    /// Hard-blocked while an active OGS game is registered.
     pub fn ensure_engine(&mut self) -> bool {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(OGS_LOCK_MESSAGE);
+            return false;
+        }
         if self.engine.is_some() {
             return true;
         }
@@ -564,6 +578,8 @@ mod tests_nav;
 mod tests_phase_a;
 #[cfg(test)]
 mod tests_phase_b;
+#[cfg(test)]
+mod tests_phase_c;
 #[cfg(test)]
 mod tests_track4;
 #[cfg(test)]

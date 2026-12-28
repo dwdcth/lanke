@@ -6,6 +6,7 @@ pub mod error;
 pub mod game;
 pub mod i18n;
 pub mod joseki;
+pub mod rating;
 pub mod records;
 pub mod sgf;
 pub mod tree;
@@ -19,8 +20,8 @@ pub use analysis::{
 pub use board::BoardState;
 pub use config::{
     AiConfig, CoachBackend, CoachConfig, Config, ContributeConfig, DojoConfig, EngineBackend,
-    EngineConfig, GameConfig, GeneralConfig, JosekiConfig, RecordsConfig, TimerConfig,
-    TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
+    EngineConfig, GameConfig, GeneralConfig, JosekiConfig, OgsConfig, RatingConfig, RecordsConfig,
+    TimerConfig, TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
 };
 pub use dojo::{
     DojoLibrary, DojoProblem, DojoTopic, ReviewRating, SrsCard, builtin_starter_problems,
@@ -34,6 +35,12 @@ pub use joseki::{
     CornerQuadrant, CornerTransform, D4Transform, DrillOutcome, JosekiBranch, JosekiCategory,
     JosekiDrillSession, JosekiIndex, JosekiMatch, JosekiPackMeta, apply_d4, canonicalize_corner,
     canonicalize_local_stones, inverse_d4,
+};
+pub use rating::{
+    CampaignKind, CampaignOutcome, CampaignPreset, CampaignStage, CampaignState, DEFAULT_RATING,
+    DEFAULT_RD, DEFAULT_TAU, DEFAULT_VOLATILITY, GLICKO2_SCALE, Glicko2Match, Glicko2Rating,
+    MAX_HISTORY_ENTRIES, PROFILE_SCHEMA_VERSION, PlayerProfile, RatedGameEntry, SkillRadarPoint,
+    builtin_campaigns, find_campaign, format_go_rank_en, format_go_rank_zh, rating_to_kyu_rank,
 };
 pub use records::{RecordEntry, RecordLibrary, RecordText};
 pub use sgf::formats::{

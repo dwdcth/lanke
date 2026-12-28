@@ -387,6 +387,75 @@ impl Default for DojoConfig {
     }
 }
 
+/// Glicko-2 rating, campaign progress, and growth history settings (Phase C).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RatingConfig {
+    #[serde(default = "default_rating_player_name")]
+    pub player_name: String,
+    #[serde(default)]
+    pub rating_file: String,
+    #[serde(default = "default_true")]
+    pub track_game_history: bool,
+    #[serde(default = "default_campaign_id")]
+    pub default_campaign_id: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_rating_player_name() -> String {
+    "棋手".into()
+}
+fn default_campaign_id() -> String {
+    "handicap_ladder".into()
+}
+
+impl Default for RatingConfig {
+    fn default() -> Self {
+        Self {
+            player_name: default_rating_player_name(),
+            rating_file: String::new(),
+            track_game_history: true,
+            default_campaign_id: default_campaign_id(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Optional OGS integration settings (Phase C). Never stores plaintext tokens —
+/// only the name of the environment variable holding the bearer token.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OgsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_ogs_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub token_env: String,
+    #[serde(default = "default_true")]
+    pub enforce_disable_analysis: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_ogs_base_url() -> String {
+    "https://online-go.com".into()
+}
+
+impl Default for OgsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: default_ogs_base_url(),
+            client_id: String::new(),
+            token_env: String::new(),
+            enforce_disable_analysis: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 impl GeneralConfig {
     pub fn parsed_lang(&self) -> Lang {
         Lang::parse(&self.lang)
@@ -762,6 +831,10 @@ pub struct Config {
     pub joseki: JosekiConfig,
     #[serde(default)]
     pub dojo: DojoConfig,
+    #[serde(default)]
+    pub rating: RatingConfig,
+    #[serde(default)]
+    pub ogs: OgsConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
     /// Preserve unknown top-level sections from upstream KaTrain config.json.

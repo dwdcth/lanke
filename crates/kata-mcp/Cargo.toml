@@ -19,3 +19,7 @@ thiserror.workspace = true
 rand.workspace = true
 dirs.workspace = true
 encoding_rs.workspace = true
+
+[features]
+default = ["ogs"]
+ogs = ["kata-engine/ogs"]
