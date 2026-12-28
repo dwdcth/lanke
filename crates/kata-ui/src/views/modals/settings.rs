@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use cpui::Ui;
 use kata_ai::{ParamKind, ParamSpec};
-use kata_core::{Lang, TopMoveDisplay};
+use kata_core::{Color, Lang, TopMoveDisplay};
 use kata_engine::download::{
     DEFAULT_MODEL_ID, DownloadPhase, DownloadProgress, MODEL_CATALOG, model_asset_by_id,
 };
@@ -58,6 +58,7 @@ pub struct EngineDraft {
 pub struct AiDraft {
     pub selected: String,
     pub values: BTreeMap<String, serde_json::Value>,
+    pub apply_to_ai_players: bool,
 }
 
 /// Teacher settings draft.
@@ -282,16 +283,36 @@ impl SettingsDrafts {
 
     pub fn sync_ai(&mut self, ctrl: &AppController) {
         let metadata = ctrl.ai_registry.list_metadata();
-        if self.ai.selected.is_empty() || !metadata.iter().any(|m| m.key == self.ai.selected) {
-            self.ai.selected = metadata
-                .first()
-                .map(|m| m.key.to_string())
-                .unwrap_or_default();
-        }
+        let active_ai: Vec<String> = [Color::Black, Color::White]
+            .into_iter()
+            .filter_map(|c| {
+                let info = ctrl.game.player_info(c);
+                info.is_ai().then(|| info.subtype.clone())
+            })
+            .collect();
+        let has_key = |k: &str| metadata.iter().any(|m| m.key == k);
+        // Priority matches upstream `ConfigAIPopup`: active non-default AI
+        // player -> saved non-default strategy -> calibrated rank (`ai:p:rank`)
+        // -> first registered strategy.
+        self.ai.selected = active_ai
+            .iter()
+            .find(|s| s.as_str() != "ai:default" && has_key(s))
+            .cloned()
+            .or_else(|| {
+                let saved = ctrl.config.ui_state.ai_strategy.as_str();
+                (!saved.is_empty() && saved != "ai:default" && has_key(saved))
+                    .then(|| saved.to_string())
+            })
+            .or_else(|| has_key("ai:p:rank").then(|| "ai:p:rank".to_string()))
+            .or_else(|| metadata.first().map(|m| m.key.to_string()))
+            .unwrap_or_default();
+        self.ai.apply_to_ai_players = active_ai.len() == 1;
+        // Always reload from persisted config so cancelling never leaves stale
+        // edits behind when the dialog is reopened.
+        self.ai.values.clear();
         for meta in &metadata {
             for param in &meta.params {
                 let key = format!("{}/{}", meta.key, param.key);
-                // Load the user's saved override first (P0-4), else default.
                 let saved = ctrl
                     .config
                     .ai
@@ -301,8 +322,7 @@ impl SettingsDrafts {
                     .cloned();
                 self.ai
                     .values
-                    .entry(key)
-                    .or_insert_with(|| saved.unwrap_or_else(|| param.default.clone()));
+                    .insert(key, saved.unwrap_or_else(|| param.default.clone()));
             }
         }
     }
@@ -794,6 +814,12 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
         .children(|ui| {
             // Build the strategy list from the registry metadata (dynamic!).
             let metadata = ctrl.ai_registry.list_metadata();
+            let active_ai_colors: Vec<Color> = [Color::Black, Color::White]
+                .into_iter()
+                .filter(|&c| ctrl.game.player_info(c).is_ai())
+                .collect();
+            let has_human_model = !ctrl.config.engine.humanlike_model.trim().is_empty()
+                || kata_engine::local::env_file_override(&["KATAGO_HUMAN_MODEL"]).is_some();
             let draft = &mut state.modals.settings.ai;
             if metadata.is_empty() {
                 ui.text(tr(
@@ -814,11 +840,42 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .iter()
                 .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
                 .collect();
+            let lw = if matches!(lang, Lang::ZhCn) {
+                88.0
+            } else {
+                104.0
+            };
             let t = ui.theme();
             ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
-                let mut selected = draft.selected.clone();
-                ui.select(&mut selected, &options).w_fill();
-                draft.selected = selected;
+                // Strategy selector row.
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr(lang, "AI 策略", "AI strategy")).text_sm().w(lw);
+                    let mut selected = draft.selected.clone();
+                    ui.select(&mut selected, &options).w_fill();
+                    draft.selected = selected;
+                });
+                // Live estimated rank readout (+ missing human model badge).
+                let selected_meta = metadata.iter().find(|m| m.key == draft.selected);
+                let settings = ai_settings_of(ctrl, draft);
+                let rank = ctrl
+                    .ai_registry
+                    .estimate_rank(&draft.selected, &settings)
+                    .map(|r| kata_ai::format_rank_label(r, lang))
+                    .unwrap_or_else(|| "-".to_string());
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(tr(lang, "预计棋力", "Est. strength"))
+                        .text_sm()
+                        .w(lw);
+                    crate::cpui_compat::badge_pill(ui, &rank, t.accent, t.foreground);
+                    if selected_meta.is_some_and(|m| m.uses_human_model) && !has_human_model {
+                        crate::cpui_compat::badge_pill(
+                            ui,
+                            &tr(lang, "需配置人类模型", "Needs human model"),
+                            cpui::Color::hex(0xD97706),
+                            t.foreground,
+                        );
+                    }
+                });
                 // Localized strategy explanation card.
                 let help_key = draft.selected.replacen("ai:", "aihelp:", 1);
                 let help_text = kata_core::tr(lang, &help_key);
@@ -826,51 +883,87 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     ui.container(
                         cpui::Style::column()
                             .w_fill()
-                            .p(8)
+                            .p(10)
                             .bg(t.background)
                             .border(1, t.border)
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(help_text).text_size(11.0).muted();
+                        ui.text(help_text).text_size(11.5).muted();
                     });
                 }
-                // Live estimated rank readout.
-                let settings = ai_settings_of(ctrl, draft);
-                let rank = ctrl
-                    .ai_registry
-                    .estimate_rank(&draft.selected, &settings)
-                    .map(|r| kata_ai::format_rank_label(r, lang))
-                    .unwrap_or_else(|| "-".to_string());
-                crate::cpui_compat::badge_pill(
-                    ui,
-                    &format!("{} {rank}", tr(lang, "估计棋力", "Est. rank")),
-                    t.accent,
-                    t.foreground,
-                );
-                // Render the selected strategy's params (scroll when > 4 params).
-                if let Some(meta) = metadata.iter().find(|m| m.key == draft.selected) {
-                    ui.key(meta.key, |ui| {
-                        if meta.params.len() > 4 {
-                            ui.scroll().w_fill().h(260.0).gap(8).children(|ui| {
-                                for param in &meta.params {
-                                    param_row(ui, draft, meta.key, param, lang);
-                                }
-                            });
+                // Parameters card (key properties sorted first, scrollable > 4).
+                if let Some(meta) = selected_meta {
+                    let mut sorted_params: Vec<&ParamSpec> = meta.params.iter().collect();
+                    sorted_params.sort_by_key(|p| !p.is_key_property);
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .p(12)
+                            .gap(10)
+                            .bg(t.background)
+                            .border(1, t.border)
+                            .rounded(t.radius_lg),
+                    )
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.text(tr(lang, "棋力与参数调节", "Strength & parameters"))
+                                .text_sm()
+                                .font_semibold();
+                            ui.spacer();
+                            if sorted_params.is_empty() {
+                                ui.text(tr(lang, "无可调参数", "No tunable params"))
+                                    .text_size(11.0)
+                                    .muted();
+                            }
+                        });
+                        if sorted_params.is_empty() {
+                            ui.text(tr(
+                                lang,
+                                "该策略无需额外参数，棋力由引擎设置中的模型与分析计算量决定。",
+                                "This strategy has no tunable parameters; strength follows the engine model and analysis visits.",
+                            ))
+                            .text_size(11.5)
+                            .muted();
                         } else {
-                            ui.column().gap(8).w_fill().children(|ui| {
-                                for param in &meta.params {
-                                    param_row(ui, draft, meta.key, param, lang);
+                            ui.key(meta.key, |ui| {
+                                if sorted_params.len() > 4 {
+                                    ui.scroll().w_fill().h(220.0).gap(10).children(|ui| {
+                                        for param in &sorted_params {
+                                            ui.key(param.key, |ui| {
+                                                param_row(ui, draft, meta.key, param, lang);
+                                            });
+                                        }
+                                    });
+                                } else {
+                                    ui.column().gap(10).w_fill().children(|ui| {
+                                        for param in &sorted_params {
+                                            ui.key(param.key, |ui| {
+                                                param_row(ui, draft, meta.key, param, lang);
+                                            });
+                                        }
+                                    });
                                 }
                             });
                         }
                     });
                 }
-                ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                    if ui.button(tr(lang, "关闭", "Close")).clicked() {
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    if !active_ai_colors.is_empty() {
+                        ui.checkbox(
+                            &mut draft.apply_to_ai_players,
+                            tr(lang, "应用到当前 AI 棋手", "Apply to active AI"),
+                        );
+                    }
+                    ui.spacer();
+                    if ui.button(tr(lang, "取消", "Cancel")).clicked() {
                         ui.close_dialog(DLG_AI);
                     }
-                    if ui.button(tr(lang, "保存", "Save")).primary().clicked() {
+                    if ui
+                        .button(tr(lang, "保存 AI 设置", "Save AI settings"))
+                        .primary()
+                        .clicked()
+                    {
                         // Write values back into config.ai.strategies + remember default.
                         for meta in &metadata {
                             let mut map = serde_json::Map::new();
@@ -886,6 +979,14 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                                 .insert(meta.key.to_string(), serde_json::Value::Object(map));
                         }
                         ctrl.config.ui_state.ai_strategy = draft.selected.clone();
+                        if draft.apply_to_ai_players && !active_ai_colors.is_empty() {
+                            for color in &active_ai_colors {
+                                let info = ctrl.game.player_info_mut(*color);
+                                info.subtype = draft.selected.clone();
+                                info.calculated_rank = None;
+                            }
+                            ctrl.bump_board();
+                        }
                         ctrl.persist_config();
                         ui.close_dialog(DLG_AI);
                     }
@@ -907,7 +1008,7 @@ fn ai_settings_of(ctrl: &AppController, draft: &AiDraft) -> serde_json::Value {
 }
 
 /// JSON equality that treats `2` and `2.0` as equal (P0-4: the Choice
-/// dropdown must not reset int-valued params like `pda` / `kyu_rank`).
+/// control must not reset int-valued params like `pda` / `kyu_rank`).
 fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(x), Some(y)) => (x - y).abs() < 1e-9,
@@ -941,14 +1042,15 @@ fn param_row(
                 .and_then(|v| v.as_f64())
                 .unwrap_or(param.default.as_f64().unwrap_or(*min))
                 as f32;
+            let range_tip = format!("{min:.2}–{max:.2}");
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(format!("{label} ({min:.1}-{max:.1})"))
-                    .text_sm()
-                    .w(180.0);
+                ui.text(label).text_sm().w(116.0).tooltip(range_tip);
                 ui.slider(&mut value, (*min as f32)..=(*max as f32))
                     .step(*step as f32)
                     .w_fill();
-                ui.text(format!("{value:.2}")).text_sm().w(52.0);
+                ui.row().w(64.0).justify_end().children(|ui| {
+                    ui.text(format!("{value:.2}")).text_sm().mono();
+                });
             });
             draft.values.insert(key, serde_json::json!(value as f64));
         }
@@ -959,11 +1061,17 @@ fn param_row(
                 .and_then(|v| v.as_f64())
                 .unwrap_or_else(|| param.default.as_f64().unwrap_or(*min as f64))
                 as i64;
+            let mut slider_val = value as f32;
+            let range_tip = format!("{min}–{max}");
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(label).text_sm().w(180.0);
-                ui.number_input(&mut value, (*min)..=(*max))
-                    .step(*step)
+                ui.text(label).text_sm().w(116.0).tooltip(range_tip);
+                ui.slider(&mut slider_val, (*min as f32)..=(*max as f32))
+                    .step((*step).max(1) as f32)
                     .w_fill();
+                value = (slider_val.round() as i64).clamp(*min, *max);
+                ui.row().w(64.0).justify_end().children(|ui| {
+                    ui.text(format!("{value}")).text_sm().mono();
+                });
             });
             draft.values.insert(key, serde_json::json!(value));
         }
@@ -980,18 +1088,37 @@ fn param_row(
                 .iter()
                 .position(|v| json_eq(v, &current))
                 .unwrap_or(0);
-            let mut selection = index;
-            let pairs: Vec<(usize, String)> = options
-                .iter()
-                .enumerate()
-                .map(|(i, (_, label))| (i, localize_choice_label(lang, label)))
-                .collect();
-            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(label).text_sm().w(180.0);
-                ui.select(&mut selection, &pairs).w_fill();
-            });
-            if let Some(v) = option_values.get(selection) {
-                draft.values.insert(key, v.clone());
+            if options.len() >= 2 {
+                let mut slider_val = index as f32;
+                let max_idx = (options.len() - 1) as f32;
+                let mut selection = index;
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(label).text_sm().w(116.0);
+                    ui.slider(&mut slider_val, 0.0..=max_idx)
+                        .step(1.0)
+                        .w_fill();
+                    selection = (slider_val.round() as usize).min(options.len() - 1);
+                    let readout = localize_choice_label(lang, &options[selection].1);
+                    ui.row().w(64.0).justify_end().children(|ui| {
+                        ui.text(readout).text_sm().mono();
+                    });
+                });
+                if let Some(v) = option_values.get(selection) {
+                    draft.values.insert(key, v.clone());
+                }
+            } else {
+                let readout = options
+                    .first()
+                    .map(|(_, l)| localize_choice_label(lang, l))
+                    .unwrap_or_default();
+                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                    ui.text(label).text_sm().w(116.0);
+                    ui.spacer();
+                    ui.text(readout).text_sm().mono();
+                });
+                if let Some(v) = option_values.first() {
+                    draft.values.insert(key, v.clone());
+                }
             }
         }
     }
@@ -1109,7 +1236,9 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 
 #[cfg(test)]
 mod tests {
-    use super::pick_matching_filename;
+    use super::{SettingsDrafts, localize_choice_label, pick_matching_filename};
+    use crate::controller::AppController;
+    use kata_core::{Color, Config, Lang, PlayerType};
 
     #[test]
     fn main_model_detection_skips_human_model() {
@@ -1134,5 +1263,49 @@ mod tests {
             pick_matching_filename(&mut only_human, &["bin.gz", "txt.gz"], &["human"]),
             None
         );
+    }
+
+    #[test]
+    fn sync_ai_defaults_to_calibrated_rank_and_reloads_on_reopen() {
+        let ctrl = AppController::new(Config::default());
+        let mut drafts = SettingsDrafts::default();
+        drafts.sync_ai(&ctrl);
+        assert_eq!(drafts.ai.selected, "ai:p:rank");
+        assert!(!drafts.ai.apply_to_ai_players);
+        assert_eq!(
+            drafts.ai.values.get("ai:p:rank/kyu_rank"),
+            Some(&serde_json::json!(4))
+        );
+
+        // Simulate cancelled edit followed by reopening the dialog.
+        drafts
+            .ai
+            .values
+            .insert("ai:p:rank/kyu_rank".to_string(), serde_json::json!(12));
+        drafts.ai.selected = "ai:policy".to_string();
+        drafts.sync_ai(&ctrl);
+        assert_eq!(drafts.ai.selected, "ai:p:rank");
+        assert_eq!(
+            drafts.ai.values.get("ai:p:rank/kyu_rank"),
+            Some(&serde_json::json!(4))
+        );
+
+        // Active non-default AI player takes priority and auto-checks apply.
+        let mut ctrl_ai = AppController::new(Config::default());
+        let white = ctrl_ai.game.player_info_mut(Color::White);
+        white.player_type = PlayerType::Ai;
+        white.subtype = "ai:simple".to_string();
+        drafts.sync_ai(&ctrl_ai);
+        assert_eq!(drafts.ai.selected, "ai:simple");
+        assert!(drafts.ai.apply_to_ai_players);
+    }
+
+    #[test]
+    fn localize_choice_label_formats_ranks_and_pda() {
+        assert_eq!(localize_choice_label(Lang::ZhCn, "4k"), "4级");
+        assert_eq!(localize_choice_label(Lang::ZhCn, "3d"), "3段");
+        assert_eq!(localize_choice_label(Lang::ZhCn, "W+1.5"), "白+1.5");
+        assert_eq!(localize_choice_label(Lang::ZhCn, "B+0.0"), "黑+0.0");
+        assert_eq!(localize_choice_label(Lang::En, "4k"), "4k");
     }
 }

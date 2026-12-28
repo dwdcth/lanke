@@ -523,11 +523,17 @@ fn visual_05b_modal_engine_downloading() {
 #[test]
 fn visual_06_modal_ai() {
     let mut app = studio_app(build_midgame_controller(), false);
-    // Pick a strategy with rich ParamSpecs (choice + int + float slider) so
-    // the modal shows the dynamic controls, not just the bare `ai:default`.
-    app.ui.modals.settings.ai.selected = "ai:p:pick".to_string();
+    // Open with default selection (calibrated rank `ai:p:rank`, 4k slider).
     app.ui.modals.request(ModalId::Ai);
     snapshot_scene("06_modal_ai.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
+fn visual_06b_modal_ai_simple() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    app.controller.config.ui_state.ai_strategy = "ai:simple".to_string();
+    app.ui.modals.request(ModalId::Ai);
+    snapshot_scene("06b_modal_ai_simple.png", &mut app, false, 8.0, 500);
 }
 
 #[test]
