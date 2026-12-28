@@ -612,6 +612,11 @@ pub fn known_search_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
         dirs.push(PathBuf::from("/opt/local/bin"));
+    } else if cfg!(windows) {
+        dirs.push(PathBuf::from(r"C:\Program Files\KataGo"));
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local_app_data).join("KataGo"));
+        }
     } else if cfg!(unix) {
         dirs.push(PathBuf::from("/usr/local/bin"));
     }
@@ -631,7 +636,7 @@ pub fn search_in_paths(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter().map(|d| d.join(name)).find(|p| is_executable(p))
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };

@@ -229,6 +229,63 @@ impl KataApp {
             ui.request_repaint_after(Duration::from_millis(80));
         }
     }
+
+    fn poll_download_requests(&mut self) {
+        let dl = &mut self.ui.modals.settings.download;
+        if std::mem::take(&mut dl.cancel_requested)
+            && let Some(flag) = &dl.cancel_flag
+        {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if !std::mem::take(&mut dl.start_requested) || dl.running {
+            return;
+        }
+        let Some(bus) = self.bus.clone() else {
+            dl.last_error = Some("后台消息通道尚未就绪，请重试".to_string());
+            return;
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let include_human_model = dl.include_human_model;
+        let target_dir = kata_engine::local::katrain_data_dir();
+        dl.running = true;
+        dl.cancel_flag = Some(Arc::clone(&cancel));
+        dl.last_error = None;
+        dl.last_summary = None;
+        dl.progress = Some(kata_engine::download::DownloadProgress {
+            item: "检测网络区域".to_string(),
+            step_index: 0,
+            step_total: if include_human_model { 4 } else { 3 },
+            downloaded: 0,
+            total: None,
+            mirror_label: String::new(),
+            phase: kata_engine::download::DownloadPhase::DetectingRegion,
+            is_cn_ip: None,
+        });
+
+        let opts = kata_engine::download::DownloadOptions {
+            target_dir,
+            include_human_model,
+            overwrite: false,
+        };
+        let spawned = std::thread::Builder::new()
+            .name("katago-downloader".into())
+            .spawn(move || {
+                let progress_bus = bus.clone();
+                let res = kata_engine::download::install_katago_bundle(
+                    &opts,
+                    &cancel,
+                    move |progress| progress_bus.send(AppMsg::DownloadProgress(progress)),
+                )
+                .map_err(|e| e.to_string());
+                bus.send(AppMsg::DownloadFinished(res));
+            });
+        if let Err(e) = spawned {
+            dl.running = false;
+            dl.cancel_flag = None;
+            dl.progress = None;
+            dl.last_error = Some(format!("无法启动下载线程: {e}"));
+        }
+    }
 }
 
 impl App for KataApp {
@@ -249,6 +306,69 @@ impl App for KataApp {
             match msg {
                 AppMsg::Engine(ev) => self.controller.handle_engine_event(ev),
                 AppMsg::Toast { message, .. } => self.controller.status_message = message,
+                AppMsg::DownloadProgress(progress) => {
+                    self.ui.modals.settings.download.progress = Some(progress);
+                }
+                AppMsg::DownloadFinished(result) => {
+                    let dl = &mut self.ui.modals.settings.download;
+                    dl.running = false;
+                    dl.cancel_flag = None;
+                    dl.progress = None;
+                    match result {
+                        Ok(bundle) => {
+                            let katago = bundle.katago.display().to_string();
+                            let model = bundle.model.display().to_string();
+                            let human = bundle
+                                .human_model
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default();
+                            let config_path = bundle.config.display().to_string();
+
+                            let draft = &mut self.ui.modals.settings.engine;
+                            draft.backend = 0;
+                            draft.katago = katago.clone();
+                            draft.katago_autofilled = true;
+                            draft.model = model.clone();
+                            draft.model_autofilled = true;
+                            if !human.is_empty() {
+                                draft.human_model = human.clone();
+                                draft.human_autofilled = true;
+                            }
+                            draft.config_path = config_path.clone();
+                            draft.config_autofilled = true;
+
+                            let mut engine_cfg = self.controller.config.engine.clone();
+                            engine_cfg.backend = "local".to_string();
+                            engine_cfg.katago = katago;
+                            engine_cfg.model = model;
+                            if !human.is_empty() {
+                                engine_cfg.humanlike_model = human;
+                            }
+                            engine_cfg.config = config_path;
+                            self.controller
+                                .dispatch(crate::actions::UserAction::UpdateEngineConfig(engine_cfg));
+
+                            let region = if bundle.is_cn_ip { "国内 IP" } else { "海外 IP" };
+                            let summary =
+                                format!("下载完成（{region} · {}）", bundle.mirror_used);
+                            dl.last_error = None;
+                            dl.last_summary = Some(summary.clone());
+                            self.controller.status_message = summary;
+                        }
+                        Err(err) => {
+                            if err == "下载已取消" {
+                                dl.last_error = None;
+                                dl.last_summary = Some("已取消下载".to_string());
+                                self.controller.status_message = "已取消 KataGo 下载".to_string();
+                            } else {
+                                dl.last_summary = None;
+                                dl.last_error = Some(err.clone());
+                                self.controller.status_message = format!("下载失败: {err}");
+                            }
+                        }
+                    }
+                }
             }
         }
         if app.windows().is_empty() {
@@ -318,10 +438,14 @@ impl App for KataApp {
                 modals::declare_all(ui, &mut self.controller, &mut self.ui);
             });
         self.sidebar_w = sidebar_w;
+        self.poll_download_requests();
         self.controller.end_deferred_frame();
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        if let Some(flag) = &self.ui.modals.settings.download.cancel_flag {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
         // Persist settings and shut the engine down cleanly (P0-9).
         self.controller.persist_config();
         if let Some(engine) = &self.controller.engine {

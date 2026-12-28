@@ -1,0 +1,1009 @@
+//! Automatic KataGo binary, model, and config downloader with CN IP detection
+//! and GitHub mirror fallback.
+//!
+//! * Checks `KATAGO_GITHUB_MIRROR` first (`none`/`direct`/`off` disables mirrors,
+//!   any other non-empty URL is prepended as a custom proxy prefix).
+//! * Otherwise probes `api.ip.sb/geoip` and `www.cloudflare.com/cdn-cgi/trace`
+//!   with a short timeout: CN IPs try `[gh-proxy.com, ghproxy.net, direct]`;
+//!   non-CN IPs (and probe failures) try `[direct, gh-proxy.com, ghproxy.net]`.
+//! * Streams downloads to a `.part` temp file with cancellation support,
+//!   bounded size guards, and atomic rename; extracts `.zip` archives with
+//!   strict Zip Slip and symlink rejection.
+//! * Writes a built-in `analysis_config.cfg` matching KaTrain defaults without
+//!   any network request.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::error::EngineError;
+use crate::local::is_executable;
+use crate::remote::ensure_crypto_provider;
+
+/// Environment variable overriding automatic mirror selection.
+pub const GITHUB_MIRROR_ENV: &str = "KATAGO_GITHUB_MIRROR";
+
+/// Verified GitHub release proxy prefixes tried in order when in CN (or as
+/// fallback outside CN).
+pub const DEFAULT_GITHUB_MIRRORS: &[&str] = &["https://gh-proxy.com", "https://ghproxy.net"];
+
+/// Default small transformer model (same architecture bundled by KaTrain, ~37 MB).
+pub const DEFAULT_MODEL_FILENAME: &str = "b10c384h6nbttflrs.bin.gz";
+pub const DEFAULT_MODEL_URL: &str =
+    "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b10c384h6nbttflrs.bin.gz";
+
+/// Optional Human SL model (~37 MB+ depending on release; KataGo v1.15.0).
+pub const HUMAN_SL_MODEL_FILENAME: &str = "b18c384nbt-humanv0.bin.gz";
+pub const HUMAN_SL_MODEL_URL: &str =
+    "https://github.com/lightvector/KataGo/releases/download/v1.15.0/b18c384nbt-humanv0.bin.gz";
+
+/// Default config filename written locally (zero download required).
+pub const DEFAULT_CONFIG_FILENAME: &str = "analysis_config.cfg";
+
+/// Upper bound on a single downloaded or extracted file (512 MiB) to guard
+/// against runaway responses or zip bombs.
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Upper bound on GeoIP probe responses.
+const MAX_PROBE_BYTES: u64 = 64 * 1024;
+/// Timeout for each GeoIP probe endpoint.
+const GEOIP_TIMEOUT: Duration = Duration::from_secs(3);
+/// Streaming copy chunk size.
+const CHUNK_SIZE: usize = 64 * 1024;
+/// Minimum existing model size to treat as already downloaded (1 MiB).
+const MIN_EXISTING_MODEL_BYTES: u64 = 1024 * 1024;
+
+/// Built-in default KataGo analysis config derived from KaTrain upstream
+/// (`katrain/KataGo/analysis_config.cfg`).
+pub const DEFAULT_ANALYSIS_CONFIG: &str = r#"# Default KataGo analysis configuration for KaTrain RS
+# Derived from KaTrain upstream analysis_config.cfg
+
+# Report winrates as BLACK (required by KaTrain / KaTrain RS).
+reportAnalysisWinratesAs = BLACK
+
+# Do not assume passing ends the game under Tromp-Taylor scoring.
+conservativePass = true
+
+# Default search limits when omitted by an individual query.
+maxVisits = 500
+
+# Threading and batching defaults (balanced for interactive analysis).
+numAnalysisThreads = 12
+numSearchThreads = 8
+nnMaxBatchSize = 96
+
+# Neural net cache and symmetry randomization.
+nnCacheSizePowerOfTwo = 20
+nnMutexPoolSizePowerOfTwo = 16
+nnRandomize = true
+"#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveKind {
+    RawExecutable,
+    Zip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KatagoAsset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub url: &'static str,
+    pub archive: ArchiveKind,
+    pub exe_name: &'static str,
+}
+
+/// Platform KataGo release assets (verified against upstream GitHub releases).
+///
+/// macOS uses `sanderland/katrain` v1.21.0 standalone Metal+CoreML binaries
+/// (no Homebrew required; `lightvector/KataGo` does not ship macOS binaries).
+/// Linux and Windows use `lightvector/KataGo` v1.19.0 zips.
+pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
+    match (os, arch) {
+        ("macos", "aarch64") => vec![KatagoAsset {
+            id: "macos-arm64-metal",
+            label: "macOS Apple Silicon (Metal + CoreML, 免 Homebrew)",
+            url: "https://github.com/sanderland/katrain/releases/download/v1.21.0/KaTrain-KataGo-1.21.0-macos-arm64",
+            archive: ArchiveKind::RawExecutable,
+            exe_name: "katago",
+        }],
+        ("macos", "x86_64") => vec![KatagoAsset {
+            id: "macos-x86_64-metal",
+            label: "macOS Intel (Metal + CoreML, 免 Homebrew)",
+            url: "https://github.com/sanderland/katrain/releases/download/v1.21.0/KaTrain-KataGo-1.21.0-macos-x86_64",
+            archive: ArchiveKind::RawExecutable,
+            exe_name: "katago",
+        }],
+        ("linux", "x86_64") => vec![
+            KatagoAsset {
+                id: "linux-x64-opencl",
+                label: "Linux x86_64 (OpenCL GPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-linux-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
+            KatagoAsset {
+                id: "linux-x64-eigenavx2",
+                label: "Linux x86_64 (Eigen AVX2 CPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-eigenavx2-linux-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
+            KatagoAsset {
+                id: "linux-x64-eigen",
+                label: "Linux x86_64 (Eigen 通用 CPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-eigen-linux-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
+        ],
+        ("windows", "x86_64") => vec![
+            KatagoAsset {
+                id: "windows-x64-opencl",
+                label: "Windows x86_64 (OpenCL GPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            KatagoAsset {
+                id: "windows-x64-eigenavx2",
+                label: "Windows x86_64 (Eigen AVX2 CPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-eigenavx2-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            KatagoAsset {
+                id: "windows-x64-eigen",
+                label: "Windows x86_64 (Eigen 通用 CPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-eigen-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Recommended KataGo asset for the current OS and CPU architecture.
+pub fn recommended_katago_asset() -> Option<KatagoAsset> {
+    available_katago_assets_for(std::env::consts::OS, std::env::consts::ARCH)
+        .into_iter()
+        .next()
+}
+
+/// Phase reported during bundle installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadPhase {
+    DetectingRegion,
+    Downloading,
+    Extracting,
+    WritingConfig,
+    Completed,
+}
+
+/// Progress snapshot emitted during download/install.
+#[derive(Debug, Clone)]
+pub struct DownloadProgress {
+    pub item: String,
+    pub step_index: usize,
+    pub step_total: usize,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub mirror_label: String,
+    pub phase: DownloadPhase,
+    pub is_cn_ip: Option<bool>,
+}
+
+/// Options controlling one-click KataGo bundle installation.
+#[derive(Debug, Clone)]
+pub struct DownloadOptions {
+    pub target_dir: PathBuf,
+    pub include_human_model: bool,
+    pub overwrite: bool,
+}
+
+/// Paths installed (or reused) by [`install_katago_bundle`].
+#[derive(Debug, Clone)]
+pub struct InstalledBundle {
+    pub katago: PathBuf,
+    pub model: PathBuf,
+    pub human_model: Option<PathBuf>,
+    pub config: PathBuf,
+    pub is_cn_ip: bool,
+    pub mirror_used: String,
+}
+
+/// Parse `"country_code"` from an `https://api.ip.sb/geoip` JSON payload.
+pub fn parse_country_code_from_ip_sb(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let code = val.get("country_code")?.as_str()?.trim();
+    if code.is_empty() {
+        None
+    } else {
+        Some(code.to_ascii_uppercase())
+    }
+}
+
+/// Parse `loc=XX` from a `https://www.cloudflare.com/cdn-cgi/trace` response.
+pub fn parse_loc_from_cf_trace(body: &str) -> Option<String> {
+    for line in body.lines() {
+        if let Some(rest) = line.trim().strip_prefix("loc=") {
+            let code = rest.trim();
+            if !code.is_empty() {
+                return Some(code.to_ascii_uppercase());
+            }
+        }
+    }
+    None
+}
+
+/// Read the optional `KATAGO_GITHUB_MIRROR` override from the environment.
+pub fn read_mirror_override() -> Option<String> {
+    std::env::var(GITHUB_MIRROR_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Build ordered candidate download URLs for a GitHub asset URL.
+///
+/// * `custom_mirror` = `Some("none" | "direct" | "off")` -> direct only.
+/// * `custom_mirror` = `Some("https://example.com")` -> `[mirror/raw, raw]`.
+/// * `is_cn = true` -> `[gh-proxy.com/raw, ghproxy.net/raw, raw]`.
+/// * `is_cn = false` -> `[raw, gh-proxy.com/raw, ghproxy.net/raw]`.
+pub fn github_candidate_urls(
+    raw_url: &str,
+    is_cn: bool,
+    custom_mirror: Option<&str>,
+) -> Vec<String> {
+    if let Some(mirror) = custom_mirror.map(str::trim).filter(|m| !m.is_empty()) {
+        if matches!(
+            mirror.to_ascii_lowercase().as_str(),
+            "none" | "direct" | "off"
+        ) {
+            return vec![raw_url.to_string()];
+        }
+        let prefix = mirror.trim_end_matches('/');
+        return vec![format!("{prefix}/{raw_url}"), raw_url.to_string()];
+    }
+
+    let mut candidates = Vec::with_capacity(DEFAULT_GITHUB_MIRRORS.len() + 1);
+    if is_cn {
+        for prefix in DEFAULT_GITHUB_MIRRORS {
+            candidates.push(format!("{prefix}/{raw_url}"));
+        }
+        candidates.push(raw_url.to_string());
+    } else {
+        candidates.push(raw_url.to_string());
+        for prefix in DEFAULT_GITHUB_MIRRORS {
+            candidates.push(format!("{prefix}/{raw_url}"));
+        }
+    }
+    candidates
+}
+
+/// Friendly display label describing whether a candidate URL is direct or a mirror.
+pub fn mirror_label(candidate_url: &str, raw_url: &str) -> String {
+    if candidate_url == raw_url {
+        return "GitHub 直连".to_string();
+    }
+    let prefix = candidate_url
+        .strip_suffix(raw_url)
+        .unwrap_or(candidate_url)
+        .trim_end_matches('/');
+    let without_scheme = prefix
+        .strip_prefix("https://")
+        .or_else(|| prefix.strip_prefix("http://"))
+        .unwrap_or(prefix);
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    if host.is_empty() {
+        "GitHub 镜像".to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+/// Detect whether the current public IP is located in mainland China (`CN`).
+/// Fails safe to `false` (direct first with automatic mirror fallback).
+pub fn detect_is_china_ip() -> bool {
+    ensure_crypto_provider();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(GEOIP_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+
+    if let Some(body) = fetch_probe_text(&agent, "https://api.ip.sb/geoip")
+        && let Some(code) = parse_country_code_from_ip_sb(&body)
+    {
+        return code == "CN";
+    }
+    if let Some(body) = fetch_probe_text(&agent, "https://www.cloudflare.com/cdn-cgi/trace")
+        && let Some(code) = parse_loc_from_cf_trace(&body)
+    {
+        return code == "CN";
+    }
+    false
+}
+
+fn fetch_probe_text(agent: &ureq::Agent, url: &str) -> Option<String> {
+    let resp = agent.get(url).call().ok()?;
+    let mut reader = resp.into_body().into_reader().take(MAX_PROBE_BYTES);
+    let mut text = String::new();
+    reader.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn build_download_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(None)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
+        .timeout_recv_body(Some(Duration::from_secs(600)))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// Write the embedded default `analysis_config.cfg` to `path` atomically.
+pub fn write_default_analysis_config(path: &Path) -> Result<(), EngineError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            EngineError::Transport(format!("failed to create config dir `{}`: {e}", parent.display()))
+        })?;
+    }
+    let tmp = path.with_extension("cfg.part");
+    fs::write(&tmp, DEFAULT_ANALYSIS_CONFIG).map_err(|e| {
+        EngineError::Transport(format!("failed to write `{}`: {e}", tmp.display()))
+    })?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        EngineError::Transport(format!("failed to install `{}`: {e}", path.display()))
+    })?;
+    Ok(())
+}
+
+/// Download `raw_url` to `dest` by trying candidate mirrors in order.
+/// Returns the label of the mirror that succeeded.
+pub fn download_to_path<F>(
+    raw_url: &str,
+    dest: &Path,
+    is_cn: bool,
+    custom_mirror: Option<&str>,
+    cancel: &AtomicBool,
+    mut on_chunk: F,
+) -> Result<String, EngineError>
+where
+    F: FnMut(u64, Option<u64>, &str),
+{
+    ensure_crypto_provider();
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            EngineError::Transport(format!(
+                "failed to create download dir `{}`: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    let agent = build_download_agent();
+    let candidates = github_candidate_urls(raw_url, is_cn, custom_mirror);
+    let part_path = temp_part_path(dest);
+    let mut errors = Vec::new();
+
+    for candidate in &candidates {
+        if cancel.load(Ordering::Acquire) {
+            let _ = fs::remove_file(&part_path);
+            return Err(EngineError::Transport("下载已取消".into()));
+        }
+        let label = mirror_label(candidate, raw_url);
+        match stream_single_url(&agent, candidate, &part_path, &label, cancel, &mut on_chunk) {
+            Ok(()) => {
+                fs::rename(&part_path, dest).map_err(|e| {
+                    let _ = fs::remove_file(&part_path);
+                    EngineError::Transport(format!(
+                        "failed to move downloaded file to `{}`: {e}",
+                        dest.display()
+                    ))
+                })?;
+                return Ok(label);
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&part_path);
+                if cancel.load(Ordering::Acquire) {
+                    return Err(EngineError::Transport("下载已取消".into()));
+                }
+                errors.push(format!("{label}: {err}"));
+            }
+        }
+    }
+
+    Err(EngineError::Transport(format!(
+        "所有下载源均失败 ({})",
+        errors.join("; ")
+    )))
+}
+
+fn temp_part_path(dest: &Path) -> PathBuf {
+    let mut name = dest
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+fn stream_single_url<F>(
+    agent: &ureq::Agent,
+    url: &str,
+    part_path: &Path,
+    mirror: &str,
+    cancel: &AtomicBool,
+    on_chunk: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>, &str),
+{
+    let resp = agent.get(url).call().map_err(|e| e.to_string())?;
+    let total = resp.body().content_length();
+    if let Some(len) = total
+        && len > MAX_DOWNLOAD_BYTES
+    {
+        return Err(format!("文件过大 ({len} bytes)"));
+    }
+
+    let mut reader = resp.into_body().into_reader();
+    let mut file = File::create(part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+    on_chunk(0, total, mirror);
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        downloaded = downloaded
+            .checked_add(n as u64)
+            .ok_or_else(|| "文件大小溢出".to_string())?;
+        if downloaded > MAX_DOWNLOAD_BYTES {
+            return Err("下载内容超过安全上限".into());
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("写入失败: {e}"))?;
+        if last_emit.elapsed() >= Duration::from_millis(80) {
+            on_chunk(downloaded, total, mirror);
+            last_emit = Instant::now();
+        }
+    }
+    if downloaded == 0 {
+        return Err("下载内容为空".into());
+    }
+    file.flush().map_err(|e| format!("刷盘失败: {e}"))?;
+    on_chunk(downloaded, total.or(Some(downloaded)), mirror);
+    Ok(())
+}
+
+/// Safely extract a KataGo `.zip` archive into `target_dir`.
+///
+/// Rejects path traversal (`..` / absolute paths / drive prefixes), symlinks,
+/// and excessive total uncompressed size. Strips the parent directory of
+/// `exe_name` inside the archive so the executable and companion DLLs/configs
+/// land together in `target_dir`.
+pub fn extract_zip_safely(
+    zip_path: &Path,
+    target_dir: &Path,
+    exe_name: &str,
+) -> Result<PathBuf, EngineError> {
+    fs::create_dir_all(target_dir).map_err(|e| {
+        EngineError::Transport(format!(
+            "failed to create target dir `{}`: {e}",
+            target_dir.display()
+        ))
+    })?;
+    let file = File::open(zip_path).map_err(|e| {
+        EngineError::Transport(format!("failed to open zip `{}`: {e}", zip_path.display()))
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        EngineError::Transport(format!("invalid zip `{}`: {e}", zip_path.display()))
+    })?;
+
+    // First pass: validate every entry and locate the parent directory of `exe_name`.
+    let mut exe_prefix: Option<PathBuf> = None;
+    let mut declared_total: u64 = 0;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| EngineError::Transport(format!("zip entry error: {e}")))?;
+        if entry.is_symlink() {
+            return Err(EngineError::Transport(format!(
+                "refusing symlink in zip: {}",
+                entry.name()
+            )));
+        }
+        if let Some(mode) = entry.unix_mode()
+            && (mode & 0o170000) == 0o120000
+        {
+            return Err(EngineError::Transport(format!(
+                "refusing unix symlink in zip: {}",
+                entry.name()
+            )));
+        }
+        let enclosed = entry.enclosed_name().ok_or_else(|| {
+            EngineError::Transport(format!("refusing unsafe path in zip: {}", entry.name()))
+        })?;
+        // Double-check components for absolute/parent traversal.
+        if enclosed
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(EngineError::Transport(format!(
+                "refusing non-normal path in zip: {}",
+                entry.name()
+            )));
+        }
+        declared_total = declared_total
+            .checked_add(entry.size())
+            .ok_or_else(|| EngineError::Transport("zip size overflow".into()))?;
+        if declared_total > MAX_DOWNLOAD_BYTES {
+            return Err(EngineError::Transport("zip exceeds safety size limit".into()));
+        }
+        if !entry.is_dir()
+            && enclosed
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(exe_name))
+        {
+            exe_prefix = Some(
+                enclosed
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+
+    let prefix = exe_prefix.ok_or_else(|| {
+        EngineError::Transport(format!("zip archive did not contain `{exe_name}`"))
+    })?;
+
+    // Second pass: extract files under `prefix` into `target_dir`.
+    let mut extracted_total: u64 = 0;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| EngineError::Transport(format!("zip entry error: {e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(EngineError::Transport("unsafe zip entry path".into()));
+        };
+        let rel = if prefix.as_os_str().is_empty() {
+            enclosed.as_path()
+        } else if let Ok(stripped) = enclosed.strip_prefix(&prefix) {
+            stripped
+        } else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out_path = target_dir.join(rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                EngineError::Transport(format!("failed to create `{}`: {e}", parent.display()))
+            })?;
+        }
+        let remaining = MAX_DOWNLOAD_BYTES.saturating_sub(extracted_total);
+        let mut limited = (&mut entry).take(remaining.saturating_add(1));
+        let mut out_file = File::create(&out_path).map_err(|e| {
+            EngineError::Transport(format!("failed to create `{}`: {e}", out_path.display()))
+        })?;
+        let copied = io::copy(&mut limited, &mut out_file).map_err(|e| {
+            let _ = fs::remove_file(&out_path);
+            EngineError::Transport(format!("failed to extract `{}`: {e}", out_path.display()))
+        })?;
+        extracted_total = extracted_total.saturating_add(copied);
+        if extracted_total > MAX_DOWNLOAD_BYTES {
+            let _ = fs::remove_file(&out_path);
+            return Err(EngineError::Transport(
+                "extracted zip contents exceed safety size limit".into(),
+            ));
+        }
+    }
+
+    let exe_path = target_dir.join(exe_name);
+    if !exe_path.is_file() {
+        return Err(EngineError::Transport(format!(
+            "extracted executable missing at `{}`",
+            exe_path.display()
+        )));
+    }
+    set_executable(&exe_path)?;
+    Ok(exe_path)
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<(), EngineError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| {
+        EngineError::Transport(format!("failed to chmod `{}`: {e}", path.display()))
+    })
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) -> Result<(), EngineError> {
+    Ok(())
+}
+
+/// One-click install of KataGo executable + default model + optional Human SL
+/// model + built-in `analysis_config.cfg` into `opts.target_dir`.
+pub fn install_katago_bundle<F>(
+    opts: &DownloadOptions,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<InstalledBundle, EngineError>
+where
+    F: FnMut(DownloadProgress),
+{
+    let asset = recommended_katago_asset().ok_or_else(|| {
+        EngineError::Transport(format!(
+            "当前平台 ({}/{}) 暂不支持自动下载，请手动指定 KataGo 路径",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+    })?;
+
+    fs::create_dir_all(&opts.target_dir).map_err(|e| {
+        EngineError::Transport(format!(
+            "无法创建目录 `{}`: {e}",
+            opts.target_dir.display()
+        ))
+    })?;
+
+    let step_total = if opts.include_human_model { 4 } else { 3 };
+    let custom_mirror = read_mirror_override();
+
+    on_progress(DownloadProgress {
+        item: "检测网络区域".to_string(),
+        step_index: 0,
+        step_total,
+        downloaded: 0,
+        total: None,
+        mirror_label: String::new(),
+        phase: DownloadPhase::DetectingRegion,
+        is_cn_ip: None,
+    });
+
+    let is_cn = if let Some(ref m) = custom_mirror {
+        !matches!(
+            m.to_ascii_lowercase().as_str(),
+            "none" | "direct" | "off"
+        )
+    } else {
+        detect_is_china_ip()
+    };
+    let mut mirror_used = if let Some(ref m) = custom_mirror {
+        if matches!(m.to_ascii_lowercase().as_str(), "none" | "direct" | "off") {
+            "GitHub 直连".to_string()
+        } else {
+            mirror_label(&format!("{}/{DEFAULT_MODEL_URL}", m.trim_end_matches('/')), DEFAULT_MODEL_URL)
+        }
+    } else if is_cn {
+        "gh-proxy.com".to_string()
+    } else {
+        "GitHub 直连".to_string()
+    };
+
+    // 1. KataGo binary
+    let katago_path = opts.target_dir.join(asset.exe_name);
+    if opts.overwrite || !is_executable(&katago_path) {
+        match asset.archive {
+            ArchiveKind::RawExecutable => {
+                mirror_used = download_to_path(
+                    asset.url,
+                    &katago_path,
+                    is_cn,
+                    custom_mirror.as_deref(),
+                    cancel,
+                    |downloaded, total, mirror| {
+                        on_progress(DownloadProgress {
+                            item: "KataGo 引擎".to_string(),
+                            step_index: 1,
+                            step_total,
+                            downloaded,
+                            total,
+                            mirror_label: mirror.to_string(),
+                            phase: DownloadPhase::Downloading,
+                            is_cn_ip: Some(is_cn),
+                        });
+                    },
+                )?;
+                set_executable(&katago_path)?;
+            }
+            ArchiveKind::Zip => {
+                let zip_path = opts.target_dir.join(format!("{}.zip", asset.id));
+                mirror_used = download_to_path(
+                    asset.url,
+                    &zip_path,
+                    is_cn,
+                    custom_mirror.as_deref(),
+                    cancel,
+                    |downloaded, total, mirror| {
+                        on_progress(DownloadProgress {
+                            item: "KataGo 引擎".to_string(),
+                            step_index: 1,
+                            step_total,
+                            downloaded,
+                            total,
+                            mirror_label: mirror.to_string(),
+                            phase: DownloadPhase::Downloading,
+                            is_cn_ip: Some(is_cn),
+                        });
+                    },
+                )?;
+                on_progress(DownloadProgress {
+                    item: "解压 KataGo 引擎".to_string(),
+                    step_index: 1,
+                    step_total,
+                    downloaded: 0,
+                    total: None,
+                    mirror_label: mirror_used.clone(),
+                    phase: DownloadPhase::Extracting,
+                    is_cn_ip: Some(is_cn),
+                });
+                let extract_res = extract_zip_safely(&zip_path, &opts.target_dir, asset.exe_name);
+                let _ = fs::remove_file(&zip_path);
+                extract_res?;
+            }
+        }
+    }
+
+    // 2. Default transformer model (b10c384)
+    let model_path = opts.target_dir.join(DEFAULT_MODEL_FILENAME);
+    if opts.overwrite || !is_existing_model(&model_path) {
+        mirror_used = download_to_path(
+            DEFAULT_MODEL_URL,
+            &model_path,
+            is_cn,
+            custom_mirror.as_deref(),
+            cancel,
+            |downloaded, total, mirror| {
+                on_progress(DownloadProgress {
+                    item: "默认模型 (b10c384)".to_string(),
+                    step_index: 2,
+                    step_total,
+                    downloaded,
+                    total,
+                    mirror_label: mirror.to_string(),
+                    phase: DownloadPhase::Downloading,
+                    is_cn_ip: Some(is_cn),
+                });
+            },
+        )?;
+    }
+
+    // 3. Optional Human SL model
+    let human_model = if opts.include_human_model {
+        let hp = opts.target_dir.join(HUMAN_SL_MODEL_FILENAME);
+        if opts.overwrite || !is_existing_model(&hp) {
+            mirror_used = download_to_path(
+                HUMAN_SL_MODEL_URL,
+                &hp,
+                is_cn,
+                custom_mirror.as_deref(),
+                cancel,
+                |downloaded, total, mirror| {
+                    on_progress(DownloadProgress {
+                        item: "人类风格模型 (b18)".to_string(),
+                        step_index: 3,
+                        step_total,
+                        downloaded,
+                        total,
+                        mirror_label: mirror.to_string(),
+                        phase: DownloadPhase::Downloading,
+                        is_cn_ip: Some(is_cn),
+                    });
+                },
+            )?;
+        }
+        Some(hp)
+    } else {
+        None
+    };
+
+    // 4. Built-in analysis_config.cfg (no network needed)
+    let config_path = opts.target_dir.join(DEFAULT_CONFIG_FILENAME);
+    if opts.overwrite || !config_path.is_file() {
+        on_progress(DownloadProgress {
+            item: "写入默认配置文件".to_string(),
+            step_index: step_total,
+            step_total,
+            downloaded: 0,
+            total: None,
+            mirror_label: mirror_used.clone(),
+            phase: DownloadPhase::WritingConfig,
+            is_cn_ip: Some(is_cn),
+        });
+        write_default_analysis_config(&config_path)?;
+    }
+
+    on_progress(DownloadProgress {
+        item: "安装完成".to_string(),
+        step_index: step_total,
+        step_total,
+        downloaded: 0,
+        total: None,
+        mirror_label: mirror_used.clone(),
+        phase: DownloadPhase::Completed,
+        is_cn_ip: Some(is_cn),
+    });
+
+    Ok(InstalledBundle {
+        katago: katago_path,
+        model: model_path,
+        human_model,
+        config: config_path,
+        is_cn_ip: is_cn,
+        mirror_used,
+    })
+}
+
+fn is_existing_model(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= MIN_EXISTING_MODEL_BYTES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kata-engine-dl-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn parse_ip_sb_country_code() {
+        assert_eq!(
+            parse_country_code_from_ip_sb(r#"{"country_code":"cn","ip":"1.2.3.4"}"#),
+            Some("CN".to_string())
+        );
+        assert_eq!(
+            parse_country_code_from_ip_sb(r#"{"country_code":"SG"}"#),
+            Some("SG".to_string())
+        );
+        assert_eq!(parse_country_code_from_ip_sb("{}"), None);
+        assert_eq!(parse_country_code_from_ip_sb("not-json"), None);
+    }
+
+    #[test]
+    fn parse_cf_trace_loc() {
+        let sample = "fl=123\nh=www.cloudflare.com\nloc=CN\ntls=TLSv1.3\n";
+        assert_eq!(parse_loc_from_cf_trace(sample), Some("CN".to_string()));
+        assert_eq!(parse_loc_from_cf_trace("loc=sg\n"), Some("SG".to_string()));
+        assert_eq!(parse_loc_from_cf_trace("fl=123\n"), None);
+    }
+
+    #[test]
+    fn github_candidate_urls_respects_region_and_override() {
+        let raw = "https://github.com/lightvector/KataGo/releases/download/v1.19.0/a.zip";
+        let cn = github_candidate_urls(raw, true, None);
+        assert_eq!(cn[0], format!("https://gh-proxy.com/{raw}"));
+        assert_eq!(cn[1], format!("https://ghproxy.net/{raw}"));
+        assert_eq!(cn[2], raw);
+
+        let global = github_candidate_urls(raw, false, None);
+        assert_eq!(global[0], raw);
+        assert_eq!(global[1], format!("https://gh-proxy.com/{raw}"));
+        assert_eq!(global[2], format!("https://ghproxy.net/{raw}"));
+
+        let custom = github_candidate_urls(raw, false, Some("https://mirror.example.com/"));
+        assert_eq!(
+            custom,
+            vec![format!("https://mirror.example.com/{raw}"), raw.to_string()]
+        );
+
+        let direct = github_candidate_urls(raw, true, Some("direct"));
+        assert_eq!(direct, vec![raw.to_string()]);
+        assert_eq!(github_candidate_urls(raw, true, Some("NONE")), vec![raw.to_string()]);
+    }
+
+    #[test]
+    fn mirror_label_formats_direct_and_mirrors() {
+        let raw = "https://github.com/a/b";
+        assert_eq!(mirror_label(raw, raw), "GitHub 直连");
+        assert_eq!(
+            mirror_label("https://gh-proxy.com/https://github.com/a/b", raw),
+            "gh-proxy.com"
+        );
+        assert_eq!(
+            mirror_label("https://custom.local:8443/proxy/https://github.com/a/b", raw),
+            "custom.local:8443"
+        );
+    }
+
+    #[test]
+    fn platform_assets_cover_macos_linux_windows() {
+        let mac_arm = available_katago_assets_for("macos", "aarch64");
+        assert_eq!(mac_arm.len(), 1);
+        assert_eq!(mac_arm[0].archive, ArchiveKind::RawExecutable);
+        assert!(mac_arm[0].url.contains("macos-arm64"));
+
+        let mac_x64 = available_katago_assets_for("macos", "x86_64");
+        assert_eq!(mac_x64.len(), 1);
+        assert!(mac_x64[0].url.contains("macos-x86_64"));
+
+        let linux = available_katago_assets_for("linux", "x86_64");
+        assert!(linux.len() >= 2);
+        assert_eq!(linux[0].archive, ArchiveKind::Zip);
+
+        let win = available_katago_assets_for("windows", "x86_64");
+        assert!(win.len() >= 2);
+        assert_eq!(win[0].exe_name, "katago.exe");
+    }
+
+    #[test]
+    fn write_default_analysis_config_creates_file() {
+        let dir = temp_dir("cfg");
+        let cfg_path = dir.join("analysis_config.cfg");
+        write_default_analysis_config(&cfg_path).expect("write config");
+        let text = fs::read_to_string(&cfg_path).expect("read config");
+        assert!(text.contains("reportAnalysisWinratesAs = BLACK"));
+        assert!(text.contains("conservativePass = true"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extract_zip_safely_extracts_nested_katago_and_siblings() {
+        let dir = temp_dir("zip-ok");
+        let zip_path = dir.join("katago.zip");
+        {
+            let file = File::create(&zip_path).expect("create zip");
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("pkg/katago.exe", opts).unwrap();
+            zw.write_all(b"exe-bytes").unwrap();
+            zw.start_file("pkg/libopencl.dll", opts).unwrap();
+            zw.write_all(b"dll-bytes").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = dir.join("out");
+        let exe = extract_zip_safely(&zip_path, &out_dir, "katago.exe").expect("extract");
+        assert_eq!(exe, out_dir.join("katago.exe"));
+        assert_eq!(fs::read(out_dir.join("katago.exe")).unwrap(), b"exe-bytes");
+        assert_eq!(fs::read(out_dir.join("libopencl.dll")).unwrap(), b"dll-bytes");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extract_zip_safely_rejects_zip_slip() {
+        let dir = temp_dir("zip-slip");
+        let zip_path = dir.join("evil.zip");
+        {
+            let file = File::create(&zip_path).expect("create zip");
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"nope").unwrap();
+            zw.start_file("katago", opts).unwrap();
+            zw.write_all(b"bin").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = dir.join("out");
+        let err = extract_zip_safely(&zip_path, &out_dir, "katago").unwrap_err();
+        assert!(matches!(err, EngineError::Transport(_)));
+        assert!(!dir.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+}

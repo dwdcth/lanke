@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use kata_ui::KataApp;
 use std::path::PathBuf;
 

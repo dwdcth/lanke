@@ -9,10 +9,13 @@
 //! `.w_fill().gap(8).justify_end()`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use cpui::Ui;
 use kata_ai::{ParamKind, ParamSpec};
 use kata_core::TopMoveDisplay;
+use kata_engine::download::{DownloadPhase, DownloadProgress};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -93,11 +96,26 @@ impl TeacherDraft {
     }
 }
 
+/// One-click KataGo downloader UI state (kept outside `EngineDraft` so
+/// cancelling form edits never discards an active background download).
+#[derive(Debug, Default)]
+pub struct DownloadUiState {
+    pub running: bool,
+    pub include_human_model: bool,
+    pub start_requested: bool,
+    pub cancel_requested: bool,
+    pub cancel_flag: Option<Arc<AtomicBool>>,
+    pub progress: Option<DownloadProgress>,
+    pub last_error: Option<String>,
+    pub last_summary: Option<String>,
+}
+
 #[derive(Default)]
 pub struct SettingsDrafts {
     pub engine: EngineDraft,
     pub ai: AiDraft,
     pub teacher: TeacherDraft,
+    pub download: DownloadUiState,
 }
 
 /// Auto-detect a local KataGo binary via env vars (`KATAGO_PATH`, `KATAGO_BIN`,
@@ -343,13 +361,54 @@ fn path_row(
     });
 }
 
+fn format_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn format_download_status(p: &DownloadProgress) -> String {
+    match p.phase {
+        DownloadPhase::DetectingRegion => "正在检测网络区域以选择最佳下载源…".to_string(),
+        DownloadPhase::Downloading => {
+            let size = match p.total {
+                Some(total) if total > 0 => {
+                    let pct = (p.downloaded as f64 * 100.0 / total as f64).min(100.0);
+                    format!("{} / {} ({pct:.0}%)", format_mb(p.downloaded), format_mb(total))
+                }
+                _ => format_mb(p.downloaded),
+            };
+            let region = match p.is_cn_ip {
+                Some(true) => "国内",
+                Some(false) => "海外",
+                None => "",
+            };
+            let src = if p.mirror_label.is_empty() {
+                String::new()
+            } else if region.is_empty() {
+                format!(" · {}", p.mirror_label)
+            } else {
+                format!(" · {region}/{}", p.mirror_label)
+            };
+            format!("[{}/{}] {} · {size}{src}", p.step_index, p.step_total, p.item)
+        }
+        DownloadPhase::Extracting => {
+            format!("[{}/{}] {}…", p.step_index, p.step_total, p.item)
+        }
+        DownloadPhase::WritingConfig => {
+            format!("[{}/{}] {}…", p.step_index, p.step_total, p.item)
+        }
+        DownloadPhase::Completed => "安装完成".to_string(),
+    }
+}
+
 fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     ui.dialog(DLG_ENGINE).title("引擎设置").children(|ui| {
+        let t = ui.theme();
         let draft = &mut state.modals.settings.engine;
+        let dl = &mut state.modals.settings.download;
         // Cancelled drafts reload from config on re-open.
         let mut cancelled = false;
         let mut redetect = false;
-        ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
+        ui.column().gap(8).w_fill().children(|ui| {
             let mut backend = draft.backend;
             let changed = ui.segmented(&mut backend).children(|group| {
                 group.item(0, "本地 KataGo");
@@ -386,7 +445,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         "katago",
                         &mut draft.katago,
                         FD_KATAGO,
-                        "留空自动识别 PATH / 环境变量 / Homebrew",
+                        "留空自动识别",
                         kg_status,
                     );
                     let model_status = file_path_status(&draft.model, &["KATAGO_MODEL"]);
@@ -395,7 +454,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         "模型",
                         &mut draft.model,
                         FD_MODEL,
-                        "模型路径 (.bin.gz) 或 KATAGO_MODEL",
+                        "权重 .bin.gz",
                         model_status,
                     );
                     let human_status =
@@ -405,7 +464,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         "人类模型",
                         &mut draft.human_model,
                         FD_HUMAN_MODEL,
-                        "可选 (.bin.gz) 或 KATAGO_HUMAN_MODEL",
+                        "可选 .bin.gz",
                         human_status,
                     );
                     let cfg_status = file_path_status(&draft.config_path, &["KATAGO_CONFIG"]);
@@ -414,9 +473,72 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         "配置文件",
                         &mut draft.config_path,
                         FD_CONFIG,
-                        "analysis_config.cfg 或 KATAGO_CONFIG",
+                        "analysis.cfg",
                         cfg_status,
                     );
+                    ui.text("环境变量: KATAGO_{PATH, MODEL, HUMAN_MODEL, CONFIG}")
+                        .text_size(11.0)
+                        .muted()
+                        .truncate();
+                    let need_install = !kg_status.1 || !model_status.1;
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .p(10)
+                            .gap(6)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius),
+                    )
+                    .children(|ui| {
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            let mut include_human = dl.include_human_model;
+                            ui.checkbox(&mut include_human, "含人类模型 (b18)");
+                            dl.include_human_model = include_human;
+                            ui.spacer();
+                            if dl.running {
+                                if ui.button("取消下载").small().clicked() {
+                                    dl.cancel_requested = true;
+                                }
+                            } else if need_install {
+                                if ui.button("一键下载 KataGo + 模型").primary().small().clicked() {
+                                    dl.start_requested = true;
+                                }
+                            } else if ui.button("检查/补全下载").small().clicked() {
+                                dl.start_requested = true;
+                            }
+                        });
+                        if let Some(p) = &dl.progress {
+                            ui.text(format_download_status(p))
+                                .text_size(11.0)
+                                .muted()
+                                .truncate();
+                            let frac = match p.phase {
+                                DownloadPhase::Downloading => p
+                                    .total
+                                    .filter(|&tot| tot > 0)
+                                    .map(|tot| p.downloaded as f64 / tot as f64),
+                                DownloadPhase::Completed => Some(1.0),
+                                _ => None,
+                            };
+                            ui.progress(frac);
+                        } else if let Some(err) = &dl.last_error {
+                            ui.text(err.clone())
+                                .text_size(11.0)
+                                .text_color(t.danger)
+                                .truncate();
+                        } else if let Some(summary) = &dl.last_summary {
+                            ui.text(summary.clone())
+                                .text_size(11.0)
+                                .text_color(t.success)
+                                .truncate();
+                        } else {
+                            ui.text("自动识别国内 IP 并优先走 GitHub 镜像 (gh-proxy.com / ghproxy.net)")
+                                .text_size(11.0)
+                                .muted()
+                                .truncate();
+                        }
+                    });
                 }
             }
             ui.separator();
@@ -446,7 +568,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
                 draft.wide_root_noise = noise as f64;
             });
-            ui.row().gap(8).w_fill().justify_end().children(|ui| {
+            ui.row().gap(8).w_fill().items_center().justify_end().children(|ui| {
                 if ui.button("自动识别").small().clicked() {
                     redetect = true;
                 }

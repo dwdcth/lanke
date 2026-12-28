@@ -438,6 +438,29 @@ fn visual_05_modal_engine() {
 }
 
 #[test]
+fn visual_05b_modal_engine_downloading() {
+    let mut app = studio_app(build_midgame_controller(), false);
+    // Keep all 4 path fields empty so we verify zero placeholder truncation.
+    app.ui.modals.settings.engine.katago_autofilled = true;
+    app.ui.modals.settings.engine.model_autofilled = true;
+    app.ui.modals.settings.engine.human_autofilled = true;
+    app.ui.modals.settings.engine.config_autofilled = true;
+    app.ui.modals.settings.download.running = true;
+    app.ui.modals.settings.download.progress = Some(kata_engine::download::DownloadProgress {
+        item: "KataGo 引擎".to_string(),
+        step_index: 1,
+        step_total: 3,
+        downloaded: 12_400_000,
+        total: Some(18_754_424),
+        mirror_label: "gh-proxy.com".to_string(),
+        phase: kata_engine::download::DownloadPhase::Downloading,
+        is_cn_ip: Some(true),
+    });
+    app.ui.modals.request(ModalId::Engine);
+    snapshot_scene("05b_modal_engine_downloading.png", &mut app, false, 8.0, 500);
+}
+
+#[test]
 fn visual_06_modal_ai() {
     let mut app = studio_app(build_midgame_controller(), false);
     // Pick a strategy with rich ParamSpecs (choice + int + float slider) so

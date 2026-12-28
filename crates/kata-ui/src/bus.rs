@@ -1,3 +1,4 @@
+use kata_engine::download::{DownloadProgress, InstalledBundle};
 use kata_engine::EngineEvent;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -7,6 +8,8 @@ use std::sync::Arc;
 pub enum AppMsg {
     Engine(EngineEvent),
     Toast { message: String, is_error: bool },
+    DownloadProgress(DownloadProgress),
+    DownloadFinished(Result<InstalledBundle, String>),
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

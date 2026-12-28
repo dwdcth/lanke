@@ -25,7 +25,7 @@ use tungstenite::client_tls_with_config;
 /// Install the `ring` CryptoProvider exactly once: without a provider
 /// `wss://` handshakes panic at runtime ("no process-level CryptoProvider
 /// available"), and rustls only auto-installs one with its default features.
-fn ensure_crypto_provider() {
+pub(crate) fn ensure_crypto_provider() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
         // ring (not aws-lc): matches tungstenite's rustls feature set; the

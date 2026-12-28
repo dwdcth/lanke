@@ -1,4 +1,5 @@
 pub mod client;
+pub mod download;
 pub mod error;
 pub mod events;
 pub mod local;
