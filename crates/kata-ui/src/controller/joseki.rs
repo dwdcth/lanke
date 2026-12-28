@@ -1,8 +1,14 @@
-//! Joseki dictionary lookup, SGF pack import, and drill session controller (ZERO `cpui`).
+//! Joseki dictionary lookup, SGF pack import, live AI health-check, and drill
+//! session controller (ZERO `cpui`).
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use kata_core::{Coord, DrillOutcome, JosekiDrillSession, JosekiIndex, JosekiMatch, Move};
+use kata_core::{
+    AnalysisResponse, Color, Coord, DrillOutcome, JosekiDrillSession, JosekiIndex, JosekiMatch,
+    Move, NodeId, PRIORITY_EQUALIZE,
+};
+use kata_engine::{QueryId, QueryOptions};
 
 use crate::controller::AppController;
 
@@ -13,6 +19,13 @@ pub struct JosekiControllerState {
     pub drill: Option<JosekiDrillSession>,
     pub drill_entered_draft: bool,
     pub drill_feedback: String,
+    pub live_deltas: HashMap<Coord, f64>,
+    pub pending_health_queries: HashMap<QueryId, (Coord, Color, u64, NodeId, u64)>,
+    pub health_checking: bool,
+    pub last_refresh_key: Option<(u64, NodeId)>,
+    pub pending_pack_download: Option<String>,
+    pub downloading_pack: bool,
+    pub pack_status: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -24,6 +37,13 @@ impl Default for JosekiControllerState {
             drill: None,
             drill_entered_draft: false,
             drill_feedback: String::new(),
+            live_deltas: HashMap::new(),
+            pending_health_queries: HashMap::new(),
+            health_checking: false,
+            last_refresh_key: None,
+            pending_pack_download: None,
+            downloading_pack: false,
+            pack_status: None,
             last_error: None,
         }
     }
@@ -31,6 +51,20 @@ impl Default for JosekiControllerState {
 
 impl AppController {
     pub(crate) fn refresh_joseki(&mut self) {
+        let key = (self.game.game_gen, self.game.current);
+        if self.joseki.last_refresh_key != Some(key) {
+            self.joseki.live_deltas.clear();
+            // Keep in-flight `pending_health_queries` so late responses get swallowed cleanly
+            // by `(game_gen, node_id)` instead of leaking into `self.game` (P0-1).
+            if self.joseki.pending_health_queries.len() > 64 {
+                let (gg, cur) = key;
+                self.joseki
+                    .pending_health_queries
+                    .retain(|_, (_, _, g, n, _)| *g == gg && *n == cur);
+            }
+            self.joseki.health_checking = false;
+            self.joseki.last_refresh_key = Some(key);
+        }
         let win = self.config.joseki.corner_window_size;
         self.joseki.matches = self.joseki.index.lookup_corners(&self.game.board, win);
     }
@@ -47,6 +81,138 @@ impl AppController {
                 self.set_status(format!("导入定式库失败: {e}"));
             }
         }
+    }
+
+    pub(crate) fn request_joseki_pack_download(&mut self, pack_id: String) {
+        if self.joseki.downloading_pack {
+            return;
+        }
+        if kata_engine::resource_pack_by_id(&pack_id).is_none() {
+            self.joseki.last_error = Some(format!("未知定式资源包: {pack_id}"));
+            return;
+        }
+        self.joseki.downloading_pack = true;
+        self.joseki.pending_pack_download = Some(pack_id);
+        self.joseki.pack_status = Some("正在下载定式库（自动识别国内镜像）…".into());
+        self.joseki.last_error = None;
+    }
+
+    pub fn on_resource_pack_finished(&mut self, res: Result<PathBuf, String>) {
+        self.joseki.downloading_pack = false;
+        match res {
+            Ok(path) => {
+                self.load_joseki_sgf(&path);
+                self.joseki.pack_status = Some(format!("已下载并导入：{}", path.display()));
+            }
+            Err(e) => {
+                self.joseki.pack_status = None;
+                self.joseki.last_error = Some(e.clone());
+                self.set_status(format!("下载定式库失败: {e}"));
+            }
+        }
+    }
+
+    /// Dispatch fast `next_move` queries for up to 6 matched corner branches.
+    pub(crate) fn analyze_joseki_branches(&mut self) {
+        if self.is_ogs_analysis_blocked() {
+            self.joseki.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
+            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            return;
+        }
+        if !self.ensure_engine() {
+            self.joseki.last_error = Some("引擎未启动，无法进行定式 AI 体检".into());
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let mut targets: Vec<(Coord, Color)> = Vec::new();
+        for m in &self.joseki.matches {
+            for b in &m.branches {
+                if let Some(coord) = b.board_coord
+                    && seen.insert(coord)
+                {
+                    targets.push((coord, b.color));
+                    if targets.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            if targets.len() >= 6 {
+                break;
+            }
+        }
+        if targets.is_empty() {
+            self.set_status("当前角落暂无可体检的定式分支");
+            return;
+        }
+        let cur = self.game.current;
+        let game_gen = self.game.game_gen;
+        let engine_epoch = self.engine_instance_epoch;
+        let visits = self.config.engine.fast_visits.max(30);
+        self.joseki.live_deltas.clear();
+        let mut sent = 0usize;
+        for (coord, color) in targets {
+            let mut opts = QueryOptions::standard();
+            opts.next_move = Some(Move::play(color, coord.x, coord.y));
+            opts.visits = Some(visits);
+            opts.priority = PRIORITY_EQUALIZE;
+            opts.time_limit = false;
+            if let Ok(qid) = engine.request_analysis(&self.game.tree, cur, opts, None) {
+                self.joseki
+                    .pending_health_queries
+                    .insert(qid, (coord, color, game_gen, cur, engine_epoch));
+                sent += 1;
+            }
+        }
+        self.joseki.health_checking = sent > 0;
+        self.joseki.last_error = None;
+        self.set_status(format!("正在进行 {sent} 个定式分支 AI 体检…"));
+    }
+
+    pub(crate) fn on_joseki_health_result(
+        &mut self,
+        query_id: &QueryId,
+        response: &AnalysisResponse,
+        partial: bool,
+    ) -> bool {
+        if !self.joseki.pending_health_queries.contains_key(query_id) {
+            return false;
+        }
+        if partial {
+            return true;
+        }
+        let Some((coord, color, game_gen, node_id, engine_epoch)) =
+            self.joseki.pending_health_queries.remove(query_id)
+        else {
+            return true;
+        };
+        let cur_epoch = self.engine_instance_epoch;
+        let cur_gen = self.game.game_gen;
+        let cur_node = self.game.current;
+        self.joseki.health_checking = self
+            .joseki
+            .pending_health_queries
+            .values()
+            .any(|(_, _, g, n, e)| *g == cur_gen && *n == cur_node && *e == cur_epoch);
+        if game_gen != cur_gen || node_id != cur_node || engine_epoch != cur_epoch {
+            return true;
+        }
+        // P2-7: only compute delta when root score exists (never display absolute scoreLead as delta).
+        if let (Some(rs), Some(bs)) = (
+            self.game.tree.node(node_id).analysis.score(),
+            response.root_info.as_ref().map(|r| r.score_lead),
+        ) {
+            self.joseki
+                .live_deltas
+                .insert(coord, color.sign() * (bs - rs));
+            self.bump_board();
+        }
+        if !self.joseki.health_checking {
+            self.set_status("定式分支 AI 体检完成");
+        }
+        true
     }
 
     pub(crate) fn start_joseki_drill(&mut self, family: Option<String>) {

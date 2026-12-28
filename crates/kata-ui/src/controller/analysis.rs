@@ -235,6 +235,7 @@ impl AppController {
     pub(crate) fn stop_all_analysis(&mut self) {
         self.pondering = false;
         self.selfplaying = false;
+        self.coach.waiting_for_review_before_batch = false;
         self.clear_pending_ai();
         // A stopped engine cannot feed the setup-position self-play driver.
         self.setup_position = None;
@@ -558,6 +559,7 @@ impl AppController {
         }
         match event {
             EngineEvent::AnalysisResult {
+                query_id,
                 node_id,
                 generation,
                 response,
@@ -567,21 +569,55 @@ impl AppController {
                 region_of_interest,
                 ai_request_id,
                 ..
-            } => self.on_analysis_result(
-                node_id,
-                generation,
-                *response,
-                partial,
-                refine_move,
-                region_of_interest,
-                ai_request_id,
-                find_alternatives,
-            ),
+            } => {
+                if self.on_dojo_analysis_result(&query_id, &response, partial) {
+                    return;
+                }
+                if self.on_joseki_health_result(&query_id, &response, partial) {
+                    return;
+                }
+                self.on_analysis_result(
+                    node_id,
+                    generation,
+                    *response,
+                    partial,
+                    refine_move,
+                    region_of_interest,
+                    ai_request_id,
+                    find_alternatives,
+                );
+            }
             EngineEvent::QueryError {
+                query_id,
                 message,
                 ai_request_id,
                 ..
             } => {
+                if self.dojo.pending_queries.remove(&query_id).is_some() {
+                    let cur_epoch = self.dojo.problem_epoch;
+                    let cur_eng = self.engine_instance_epoch;
+                    self.dojo.judging = self
+                        .dojo
+                        .pending_queries
+                        .values()
+                        .any(|p| p.problem_epoch == cur_epoch && p.engine_epoch == cur_eng);
+                    self.dojo.last_error = Some(message);
+                    self.bump_board();
+                    return;
+                }
+                if self.joseki.pending_health_queries.remove(&query_id).is_some() {
+                    let cur_gen = self.game.game_gen;
+                    let cur_node = self.game.current;
+                    let cur_eng = self.engine_instance_epoch;
+                    self.joseki.health_checking = self
+                        .joseki
+                        .pending_health_queries
+                        .values()
+                        .any(|(_, _, g, n, e)| *g == cur_gen && *n == cur_node && *e == cur_eng);
+                    self.joseki.last_error = Some(message);
+                    self.bump_board();
+                    return;
+                }
                 if let Some(id) = ai_request_id
                     && self
                         .pending_ai_query
@@ -603,6 +639,7 @@ impl AppController {
                 allow_recovery,
             } => {
                 self.pondering = false;
+                self.coach.waiting_for_review_before_batch = false;
                 self.clear_pending_ai();
                 self.engine_status = EngineStatus::Error(message.clone());
                 if allow_recovery && self.config.engine.allow_recovery {
@@ -835,6 +872,13 @@ impl AppController {
                 self.request_ponder();
             }
         }
+        if !partial
+            && self.queries_remaining == 0
+            && self.coach.waiting_for_review_before_batch
+        {
+            self.coach.waiting_for_review_before_batch = false;
+            self.start_batch_coach(true);
+        }
     }
 
     /// One setup-position step (upstream `analyze_and_play`, game.py:713-780).
@@ -968,7 +1012,7 @@ fn setup_targets(setup: &SetupPositionState, node_depth: usize) -> (f64, f64, f6
 /// Build a standalone [`kata_core::AnalysisData`] straight from a response,
 /// WITHOUT touching any node's stored analysis (P0-6: AI selection reads
 /// this transient view).
-fn standalone_analysis(response: &kata_core::AnalysisResponse) -> kata_core::AnalysisData {
+pub(crate) fn standalone_analysis(response: &kata_core::AnalysisResponse) -> kata_core::AnalysisData {
     let mut data = kata_core::AnalysisData {
         root: response.root_info.clone(),
         ownership: response.ownership.clone(),

@@ -47,6 +47,21 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         );
                         ui.spacer();
                         if ui
+                            .button(tr_ui(
+                                lang,
+                                if ctrl.dojo.board_mode {
+                                    "dojo:board_mode_exit"
+                                } else {
+                                    "dojo:board_mode_enter"
+                                },
+                            ))
+                            .icon(IconName::Move)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::SetDojoBoardMode(!ctrl.dojo.board_mode));
+                        }
+                        if ui
                             .button(tr_ui(lang, "dojo:extract_mistake"))
                             .icon(IconName::PlusCircle)
                             .small()
@@ -78,6 +93,22 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         state.modals.dojo.topic_filter = filter;
                     }
 
+                    if ctrl.dojo.board_mode {
+                        badge_pill(
+                            ui,
+                            &tr_ui(lang, "dojo:board_mode_banner"),
+                            t.accent,
+                            t.foreground,
+                        );
+                    }
+                    if ctrl.dojo.judging {
+                        badge_pill(
+                            ui,
+                            &tr_ui(lang, "dojo:judging"),
+                            t.warning,
+                            t.foreground,
+                        );
+                    }
                     if let Some(err) = ctrl.dojo.last_error.clone() {
                         ui.text(err).text_sm().text_color(t.danger);
                     }

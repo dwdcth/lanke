@@ -415,6 +415,7 @@ impl RecordLibrary {
         suffix: &str,
         value: &serde_json::Value,
     ) -> Result<(), CoreError> {
+        std::fs::create_dir_all(&self.root)?;
         let path = self.sidecar_path(name, suffix)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -436,9 +437,26 @@ impl RecordLibrary {
         }
     }
 
-    /// 把 `from` 目录下的所有棋谱文件移入根目录（根目录已有同名则跳过），
-    /// 返回移动数。跨文件系统时退化为拷贝 + 删除源文件。
+    /// 把 `from` 目录下的所有棋谱文件及伴随 sidecar（`.review.json` /
+    /// `.coach.json` / `.bak`）移入根目录（根目录已有同名则跳过），返回
+    /// 移动的棋谱数。跨文件系统时退化为拷贝 + 删除源文件。
     pub fn migrate_dir(&self, from: &Path) -> Result<usize, CoreError> {
+        if !from.is_dir() {
+            return Ok(0);
+        }
+        std::fs::create_dir_all(&self.root)?;
+        if let (Ok(canon_from), Ok(canon_root)) = (from.canonicalize(), self.root.canonicalize())
+            && canon_from == canon_root
+        {
+            return Ok(0);
+        }
+        let move_file = |src: &Path, dst: &Path| -> Result<(), CoreError> {
+            if std::fs::rename(src, dst).is_err() {
+                std::fs::copy(src, dst)?;
+                std::fs::remove_file(src)?;
+            }
+            Ok(())
+        };
         let mut moved = 0usize;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -453,15 +471,23 @@ impl RecordLibrary {
             if self.safe_record_name(&name).is_err() {
                 continue;
             }
-            std::fs::create_dir_all(&self.root)?;
             let dst = self.root.join(&name);
             if dst.exists() {
                 continue;
             }
             let src = entry.path();
-            if std::fs::rename(&src, &dst).is_err() {
-                std::fs::copy(&src, &dst)?;
-                std::fs::remove_file(&src)?;
+            move_file(&src, &dst)?;
+            let stem = file_stem_of(&name);
+            for companion in [
+                format!("{stem}.review.json"),
+                format!("{stem}.coach.json"),
+                format!("{name}.bak"),
+            ] {
+                let csrc = from.join(&companion);
+                let cdst = self.root.join(&companion);
+                if csrc.is_file() && !cdst.exists() {
+                    let _ = move_file(&csrc, &cdst);
+                }
             }
             moved += 1;
         }

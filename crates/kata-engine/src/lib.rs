@@ -32,9 +32,10 @@ pub use diagnostics::{
     probe_katago_backend, probe_llama_devices,
 };
 pub use download::{
-    COACH_MODEL_CATALOG, CoachModelEntry, RESOURCE_PACK_CATALOG, RemoteModelInfo,
-    ResourcePackEntry, coach_model_by_id, coach_model_candidate_urls,
-    fetch_katagotraining_models, parse_katagotraining_response, verify_attribution_header,
+    COACH_MODEL_CATALOG, CoachModelEntry, MAX_RESOURCE_PACK_BYTES, RESOURCE_PACK_CATALOG,
+    RemoteModelInfo, ResourcePackEntry, coach_model_by_id, coach_model_candidate_urls,
+    download_resource_pack, download_resource_pack_from_urls, fetch_katagotraining_models,
+    parse_katagotraining_response, resource_pack_by_id, verify_attribution_header,
 };
 pub use error::EngineError;
 pub use events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
@@ -44,9 +45,9 @@ pub use local::{
 pub use mock::MockEngine;
 #[cfg(feature = "ogs")]
 pub use ogs::{
-    OGS_MAX_BODY_BYTES, OgsActiveGameState, OgsClient, OgsGameSummary, PkceChallenge,
-    build_authorize_url, generate_pkce, pkce_from_verifier, sha256, url_encode,
-    validate_ogs_base_url,
+    OGS_MAX_BODY_BYTES, OgsActiveGameState, OgsClient, OgsGameSummary, OgsLoopbackCallback,
+    OgsTokenResponse, PkceChallenge, build_authorize_url, generate_oauth_state, generate_pkce,
+    pkce_from_verifier, sha256, url_encode, validate_ogs_base_url,
 };
 pub use protocol::{AnalysisQuery, AvoidMoves, QueryId, QueryOptions, build_analysis_query};
 pub use remote::WebSocketTransport;

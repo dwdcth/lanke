@@ -15,6 +15,7 @@
 
 pub mod battle_card;
 pub mod coach;
+pub mod coach_ask;
 pub mod contribute;
 pub mod dojo;
 pub mod joseki;
@@ -23,6 +24,7 @@ pub mod rating;
 pub mod records;
 pub mod report;
 pub mod settings;
+pub mod tree_zoom;
 
 use cpui::Ui;
 use kata_core::{PlayerType, Ruleset};
@@ -61,6 +63,12 @@ pub const DLG_RATING: &str = "rating";
 pub const DLG_BATTLE_CARD: &str = "battle-card";
 /// Phase C: Optional OGS spectator & active-game lock right sheet (680px).
 pub const DLG_OGS: &str = "ogs";
+/// Phase D: Batch Coach Ask Review / Ask Coach modals.
+pub const DLG_BATCH_ASK_REVIEW: &str = "batch-ask-review";
+pub const DLG_BATCH_ASK_COACH: &str = "batch-ask-coach";
+/// Phase D: Enlarged MoveTree sheet (820px) and generic confirmation dialog.
+pub const DLG_TREE_ZOOM: &str = "tree-zoom";
+pub const DLG_CONFIRM: &str = "confirm";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -82,6 +90,10 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_RATING,
     DLG_BATTLE_CARD,
     DLG_OGS,
+    DLG_BATCH_ASK_REVIEW,
+    DLG_BATCH_ASK_COACH,
+    DLG_TREE_ZOOM,
+    DLG_CONFIRM,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +117,10 @@ pub enum ModalId {
     Rating,
     BattleCard,
     Ogs,
+    BatchAskReview,
+    BatchAskCoach,
+    TreeZoom,
+    Confirm,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -212,6 +228,7 @@ pub struct ModalState {
     pub dojo: dojo::DojoDraft,
     pub rating: rating::RatingDraft,
     pub ogs: ogs::OgsDraft,
+    pub pending_confirm: Option<tree_zoom::ConfirmAction>,
 }
 
 impl Default for ModalState {
@@ -259,6 +276,7 @@ impl ModalState {
             dojo: dojo::DojoDraft::default(),
             rating: rating::RatingDraft::default(),
             ogs: ogs::OgsDraft::default(),
+            pending_confirm: None,
         }
     }
 
@@ -430,6 +448,24 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ogs::sync_from_config(ctrl, state);
         ui.open_dialog(DLG_OGS);
     }
+    if state.modals.consume_open(ModalId::BatchAskReview) {
+        ui.open_dialog(DLG_BATCH_ASK_REVIEW);
+    }
+    if state.modals.consume_open(ModalId::BatchAskCoach) {
+        ui.open_dialog(DLG_BATCH_ASK_COACH);
+    }
+    if let Some(kind) = ctrl.coach.open_ask_modal.take() {
+        match kind {
+            crate::controller::BatchAskModalKind::Review => ui.open_dialog(DLG_BATCH_ASK_REVIEW),
+            crate::controller::BatchAskModalKind::Coach => ui.open_dialog(DLG_BATCH_ASK_COACH),
+        }
+    }
+    if state.modals.consume_open(ModalId::TreeZoom) {
+        ui.open_dialog(DLG_TREE_ZOOM);
+    }
+    if state.modals.consume_open(ModalId::Confirm) {
+        ui.open_dialog(DLG_CONFIRM);
+    }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
     // already on screen a new error is dropped instead of resetting the
@@ -459,6 +495,10 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     rating::rating_sheet(ui, ctrl, state);
     battle_card::battle_card_sheet(ui, ctrl, state);
     ogs::ogs_sheet(ui, ctrl, state);
+    coach_ask::batch_ask_review_dialog(ui, ctrl);
+    coach_ask::batch_ask_coach_dialog(ui, ctrl);
+    tree_zoom::tree_zoom_sheet(ui, ctrl, state);
+    tree_zoom::confirm_dialog(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 
@@ -788,7 +828,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                                     let trimmed = raw.trim();
                                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                                 };
-                                ctrl.dispatch(UserAction::NewGame(NewGameParams {
+                                let params = NewGameParams {
                                     board_size: size,
                                     komi: draft.komi,
                                     handicap: draft.handicap.clamp(0, 9) as u8,
@@ -799,7 +839,14 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                                     white_subtype,
                                     black_name: name(&draft.black_name),
                                     white_name: name(&draft.white_name),
-                                }));
+                                };
+                                if ctrl.game.tree.nodes.len() > 1 {
+                                    state.modals.pending_confirm =
+                                        Some(tree_zoom::ConfirmAction::NewGameWithMoves(params));
+                                    state.modals.request(ModalId::Confirm);
+                                } else {
+                                    ctrl.dispatch(UserAction::NewGame(params));
+                                }
                             }
                         }
                         ui.close_dialog(DLG_NEW_GAME);

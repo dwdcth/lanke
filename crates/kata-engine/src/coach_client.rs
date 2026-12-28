@@ -82,7 +82,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::error::EngineError;
-use kata_core::CoachConfig;
+use kata_core::{CoachApiMode, CoachConfig};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -339,11 +339,6 @@ fn build_llama_prompt(req: &CoachRequest) -> String {
     prompt
 }
 
-/// OpenAI message content for the user turn (user text + prefill).
-fn build_openai_user_content(req: &CoachRequest) -> String {
-    format!("{}{}", req.user_prompt, req.prefill)
-}
-
 /// Shared SSE pump: reads `data:`-framed JSON events line by line and
 /// forwards content deltas through `on_chunk`; returns the concatenated
 /// text. The cooperative `cancel` flag is checked between reads — a
@@ -453,61 +448,163 @@ pub(crate) fn parse_openai_sse_data(line: &str) -> Option<(String, bool)> {
     Some((delta, done))
 }
 
-/// Streaming client for any OpenAI-compatible `/chat/completions` endpoint.
+/// Parse one OpenAI-compatible `/v1/completions` SSE line into `(text_delta, done)`.
+pub(crate) fn parse_openai_completions_sse_data(line: &str) -> Option<(String, bool)> {
+    let trimmed = line.trim();
+    let payload = trimmed.strip_prefix("data:")?.trim();
+    if payload == "[DONE]" {
+        return Some((String::new(), true));
+    }
+    if payload.is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let choice = value.get("choices").and_then(|c| c.get(0))?;
+    let text = choice
+        .get("text")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    let done = choice
+        .get("finish_reason")
+        .and_then(|f| f.as_str())
+        .is_some_and(|f| !f.is_empty());
+    Some((text, done))
+}
+
+const MAX_MODELS_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Streaming client for any OpenAI-compatible `/chat/completions` or
+/// `/completions` endpoint (supports decoupled deployment on `llama-server`,
+/// `vLLM`, `SGLang`, `Ollama`, or cloud HTTPS APIs).
 ///
 /// Security invariants:
-/// * the API key is read once from the env var named by
-///   [`CoachConfig::api_key_env`] and never persisted, never passed via
-///   argv, and never appears in error text (only the env var NAME may);
-/// * plaintext `http://` is rejected for non-loopback hosts at
-///   construction time;
-/// * [`std::fmt::Debug`] masks the key as `"***"`.
+/// * `api_key_env` empty means unauthenticated self-hosted mode (omits the
+///   `Authorization` header); when set, the key is read ONLY from that env
+///   var and never persisted, passed via argv, or printed in errors;
+/// * plaintext `http://` is rejected for public hosts (loopback is always
+///   allowed; RFC1918 private LAN IPv4s require `allow_lan_http = true`);
+/// * [`std::fmt::Debug`] masks any key as `"***"`.
 pub struct OpenAiCompatClient {
     base_url: String,
-    api_key: String,
+    api_key: Option<String>,
     api_model: String,
+    api_mode: CoachApiMode,
+    assistant_prefill: bool,
 }
 
 impl std::fmt::Debug for OpenAiCompatClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAiCompatClient")
             .field("base_url", &self.base_url)
-            .field("api_key", &"***")
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
             .field("api_model", &self.api_model)
+            .field("api_mode", &self.api_mode)
+            .field("assistant_prefill", &self.assistant_prefill)
             .finish()
     }
 }
 
 impl OpenAiCompatClient {
     pub fn new(cfg: &CoachConfig) -> Result<Self, EngineError> {
-        let base_url = validate_base_url(&cfg.api_base_url)?;
+        let base_url = validate_base_url_with_lan(&cfg.api_base_url, cfg.allow_lan_http)?;
         let api_model = cfg.api_model.trim().to_string();
         if api_model.is_empty() {
             return Err(EngineError::InvalidConfig(
                 "coach api_model 为空：请填写服务端要求的模型 id".into(),
             ));
         }
-        let api_key = resolve_api_key(&cfg.api_key_env)?;
+        let api_key = resolve_optional_api_key(&cfg.api_key_env)?;
         Ok(Self {
             base_url,
             api_key,
             api_model,
+            api_mode: cfg.api_endpoint_mode,
+            assistant_prefill: cfg.api_assistant_prefill,
         })
+    }
+
+    /// Construct a probe client for `/models` discovery without requiring
+    /// `api_model` to be filled in first.
+    pub fn for_probe(cfg: &CoachConfig) -> Result<Self, EngineError> {
+        let base_url = validate_base_url_with_lan(&cfg.api_base_url, cfg.allow_lan_http)?;
+        let api_key = resolve_optional_api_key(&cfg.api_key_env)?;
+        Ok(Self {
+            base_url,
+            api_key,
+            api_model: cfg.api_model.trim().to_string(),
+            api_mode: cfg.api_endpoint_mode,
+            assistant_prefill: cfg.api_assistant_prefill,
+        })
+    }
+
+    /// Fetch available model IDs from `GET {base_url}/models`.
+    pub fn list_models(&self) -> Result<Vec<String>, EngineError> {
+        use std::io::Read as _;
+        crate::remote::ensure_crypto_provider();
+        let url = format!("{}/models", self.base_url);
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(5)))
+                .timeout_global(Some(Duration::from_secs(10)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build(),
+        );
+        let mut req = agent.get(&url);
+        if let Some(key) = &self.api_key {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+        let resp = req
+            .call()
+            .map_err(|e| EngineError::Transport(redact_secrets(&format!("探测 {url} 失败: {e}"))))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(EngineError::Transport(redact_secrets(&format!(
+                "探测 {url} 返回 HTTP {status}"
+            ))));
+        }
+        let mut reader = resp
+            .into_body()
+            .into_reader()
+            .take(MAX_MODELS_RESPONSE_BYTES + 1);
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|e| EngineError::Transport(format!("读取 /models 响应失败: {e}")))?;
+        if bytes.len() as u64 > MAX_MODELS_RESPONSE_BYTES {
+            return Err(EngineError::Protocol("/models 响应超过 2 MiB 限制".into()));
+        }
+        let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(EngineError::Json)?;
+        let mut ids: Vec<String> = if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+            arr.iter()
+                .filter_map(|item| item.get("id").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        } else if let Some(arr) = val.as_array() {
+            arr.iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .or_else(|| item.get("id").and_then(|v| v.as_str()))
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
     }
 }
 
 impl CoachTransport for OpenAiCompatClient {
     fn health_check(&self) -> Result<(), EngineError> {
-        crate::remote::ensure_crypto_provider();
-        let url = format!("{}/models", self.base_url);
-        stream_agent()
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .call()
-            .map_err(|e| {
-                EngineError::Transport(redact_secrets(&format!("探测 {url} 失败: {e}")))
-            })?;
-        Ok(())
+        self.list_models().map(|_| ())
     }
 
     fn stream_completion(
@@ -517,35 +614,93 @@ impl CoachTransport for OpenAiCompatClient {
         on_chunk: &mut dyn FnMut(CoachChunk),
     ) -> Result<String, EngineError> {
         crate::remote::ensure_crypto_provider();
-        let url = format!("{}/chat/completions", self.base_url);
-        let body = serde_json::json!({
-            "model": self.api_model,
-            "messages": [
-                {"role": "system", "content": req.system_prompt},
-                {"role": "user", "content": build_openai_user_content(req)},
-            ],
-            "temperature": req.temperature,
-            "max_tokens": req.max_tokens,
-            "stream": true,
-        });
-        let resp = stream_agent()
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_recv_body(Some(STREAM_BODY_BUDGET))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build(),
+        );
+        let (url, body, use_completions) = match self.api_mode {
+            CoachApiMode::Completions => (
+                format!("{}/completions", self.base_url),
+                serde_json::json!({
+                    "model": self.api_model,
+                    "prompt": build_llama_prompt(req),
+                    "temperature": req.temperature,
+                    "max_tokens": req.max_tokens,
+                    "cache_prompt": req.cache_prompt,
+                    "stream": true,
+                }),
+                true,
+            ),
+            CoachApiMode::ChatCompletions => {
+                let mut messages = vec![
+                    serde_json::json!({"role": "system", "content": req.system_prompt}),
+                    serde_json::json!({"role": "user", "content": req.user_prompt}),
+                ];
+                let mut payload = serde_json::json!({
+                    "model": self.api_model,
+                    "temperature": req.temperature,
+                    "max_tokens": req.max_tokens,
+                    "stream": true,
+                });
+                if self.assistant_prefill && !req.prefill.is_empty() {
+                    messages.push(serde_json::json!({"role": "assistant", "content": req.prefill}));
+                    payload["continue_final_message"] = serde_json::json!(true);
+                    payload["add_generation_prompt"] = serde_json::json!(false);
+                }
+                payload["messages"] = serde_json::Value::Array(messages);
+                (
+                    format!("{}/chat/completions", self.base_url),
+                    payload,
+                    false,
+                )
+            }
+        };
+        let mut http_req = agent
             .post(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json");
+        if let Some(key) = &self.api_key {
+            http_req = http_req.header("Authorization", format!("Bearer {key}"));
+        }
+        let resp = http_req
             .send(json_body(&body)?)
             .map_err(|e| {
-                EngineError::Transport(redact_secrets(&format!("chat/completions 请求失败: {e}")))
+                EngineError::Transport(redact_secrets(&format!("OpenAI 接口请求失败: {e}")))
             })?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(EngineError::Transport(redact_secrets(&format!(
+                "OpenAI 接口返回 HTTP {status}（{url}）"
+            ))));
+        }
         let reader = BufReader::new(resp.into_body().into_reader());
-        stream_sse(reader, cancel, on_chunk, parse_openai_sse_data)
+        if use_completions {
+            stream_sse(reader, cancel, on_chunk, parse_openai_completions_sse_data)
+        } else {
+            stream_sse(reader, cancel, on_chunk, parse_openai_sse_data)
+        }
     }
 }
 
+/// Check if `host` is an RFC1918 private LAN IPv4 address.
+fn is_private_lan_ipv4(host: &str) -> bool {
+    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let [a, b, _, _] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
 /// Normalize and validate an OpenAI-compatible base URL:
-/// * must carry an `http://` / `https://` scheme;
-/// * plaintext `http://` is allowed ONLY for loopback hosts;
-/// * trailing slashes are trimmed so `/chat/completions` can be appended.
-fn validate_base_url(raw: &str) -> Result<String, EngineError> {
+/// * must carry an `http://` / `https://` scheme and host (no userinfo/query/fragment);
+/// * plaintext `http://` is allowed for loopback hosts, or RFC1918 private LAN
+///   IPv4s when `allow_lan_http` is enabled;
+/// * public domains/IPs always require `https://`.
+fn validate_base_url_with_lan(raw: &str, allow_lan_http: bool) -> Result<String, EngineError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(EngineError::InvalidConfig(
@@ -558,17 +713,29 @@ fn validate_base_url(raw: &str) -> Result<String, EngineError> {
             "coach api_base_url 缺少 http(s):// 前缀: {trimmed}"
         )));
     }
-    if host_of(trimmed).is_none() {
+    if let Some(after) = strip_scheme(trimmed)
+        && (after.contains('@') || after.contains('?') || after.contains('#'))
+    {
+        return Err(EngineError::InvalidConfig(format!(
+            "coach api_base_url 不允许包含 userinfo / query / fragment: {trimmed}"
+        )));
+    }
+    let Some(host) = host_of(trimmed) else {
         return Err(EngineError::InvalidConfig(
             "coach api_base_url 缺少主机名".into(),
         ));
-    }
-    if !is_https && !is_loopback_host(trimmed) {
+    };
+    if !is_https && !is_loopback_host(trimmed) && !(allow_lan_http && is_private_lan_ipv4(host)) {
         return Err(EngineError::InvalidConfig(format!(
-            "coach api_base_url 使用明文 http:// 且主机非回环地址，必须使用 https://: {trimmed}"
+            "coach api_base_url 使用明文 http:// 且主机非回环地址（内网 IP 需开启局域网 HTTP），公网必须使用 https://: {trimmed}"
         )));
     }
     Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+#[cfg(test)]
+fn validate_base_url(raw: &str) -> Result<String, EngineError> {
+    validate_base_url_with_lan(raw, false)
 }
 
 /// Case-insensitive ASCII prefix test that never panics on multibyte input.
@@ -625,17 +792,16 @@ pub fn is_loopback_host(url: &str) -> bool {
     })
 }
 
-/// Read the API key from the env var named `env_name`. Errors mention only
-/// the variable NAME — never a key value.
-fn resolve_api_key(env_name: &str) -> Result<String, EngineError> {
+/// Read an optional API key from the env var named `env_name`. Empty
+/// `env_name` means unauthenticated self-hosted deployment (`Ok(None)`).
+/// Errors mention only the variable NAME — never a key value.
+fn resolve_optional_api_key(env_name: &str) -> Result<Option<String>, EngineError> {
     let name = env_name.trim();
     if name.is_empty() {
-        return Err(EngineError::InvalidConfig(
-            "coach api_key_env 未配置：请填写存放 API key 的环境变量名（而不是 key 本身）".into(),
-        ));
+        return Ok(None);
     }
     match std::env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Ok(value.trim().to_string()),
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_string())),
         Ok(_) => Err(EngineError::InvalidConfig(format!("环境变量 {name} 为空"))),
         Err(std::env::VarError::NotPresent) => Err(EngineError::InvalidConfig(format!(
             "环境变量 {name} 未设置（请配置后重启应用）"
@@ -958,7 +1124,6 @@ mod tests {
         let mut no_system = CoachRequest::new("", "user");
         no_system.prefill = "p".into();
         assert_eq!(build_llama_prompt(&no_system), "userp");
-        assert_eq!(build_openai_user_content(&req), "user如果黑棋下在C3，");
     }
 
     // ---- construction-time validation (no process spawn, no env mutation) ---
@@ -1035,13 +1200,12 @@ mod tests {
             OpenAiCompatClient::new(&config_with("https://api.example.com/v1", "", "K")),
             Err(EngineError::InvalidConfig(_))
         ));
-        // model id set; the key env var NAME is unconfigured
-        let err =
+        // model id set; empty api_key_env is allowed for unauthenticated self-hosted endpoints
+        let unauth =
             OpenAiCompatClient::new(&config_with("https://api.example.com/v1", "logos-7b", ""))
-                .unwrap_err();
-        assert!(matches!(err, EngineError::InvalidConfig(_)));
-        // a var that is never set anywhere in this workspace: reading it is
-        // safe (no set_var/remove_var race in edition 2024 tests)
+                .expect("optional empty api_key_env allowed");
+        assert!(format!("{unauth:?}").contains("None"));
+        // a named var that is never set still errors cleanly with NAME only
         let err = OpenAiCompatClient::new(&config_with(
             "https://api.example.com/v1",
             "logos-7b",
@@ -1054,14 +1218,23 @@ mod tests {
             "{msg}"
         );
         assert!(!msg.contains("Bearer"), "{msg}");
+        // LAN HTTP policy: rejected by default, allowed for RFC1918 only when opted in
+        assert!(validate_base_url_with_lan("http://192.168.1.50:8080/v1", false).is_err());
+        assert!(validate_base_url_with_lan("http://192.168.1.50:8080/v1", true).is_ok());
+        assert!(validate_base_url_with_lan("http://10.0.0.5:8000/v1", true).is_ok());
+        assert!(validate_base_url_with_lan("http://8.8.8.8:8000/v1", true).is_err());
+        assert!(validate_base_url_with_lan("http://api.example.com/v1", true).is_err());
+        assert!(validate_base_url_with_lan("https://user@api.example.com/v1", true).is_err());
     }
 
     #[test]
     fn openai_debug_masks_the_key() {
         let client = OpenAiCompatClient {
             base_url: "https://api.example.com/v1".into(),
-            api_key: "super-secret-key-123456".into(),
+            api_key: Some("super-secret-key-123456".into()),
             api_model: "logos-7b".into(),
+            api_mode: CoachApiMode::ChatCompletions,
+            assistant_prefill: false,
         };
         let rendered = format!("{client:?}");
         assert!(rendered.contains("\"***\""), "{rendered}");
@@ -1122,8 +1295,10 @@ mod tests {
 
         let client = OpenAiCompatClient {
             base_url: format!("http://127.0.0.1:{port}/v1"),
-            api_key: "test-key-1234567890".into(),
+            api_key: Some("test-key-1234567890".into()),
             api_model: "logos-7b-test".into(),
+            api_mode: CoachApiMode::ChatCompletions,
+            assistant_prefill: false,
         };
         let mut req = CoachRequest::new("你是围棋老师", "讲解这手棋");
         req.prefill = "如果黑棋下在C3，".into();
@@ -1229,5 +1404,138 @@ mod tests {
         assert!(matches!(result, Err(EngineError::Cancelled)));
         assert_eq!(seen, vec!["如果黑棋".to_string()]);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn openai_completions_and_chat_prefill_and_list_models() {
+        // 1. /v1/completions exact prefill without Authorization header
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind completions");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
+                    let cl = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + cl {
+                        let req_body = String::from_utf8_lossy(&buf[pos + 4..]).into_owned();
+                        let sse = concat!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                            "data: {\"choices\":[{\"text\":\"黑棋抢占大场\"}]}\n\n",
+                            "data: {\"choices\":[{\"text\":\"\",\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n",
+                        );
+                        stream.write_all(sse.as_bytes()).unwrap();
+                        return (head, req_body);
+                    }
+                }
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    return (String::new(), String::new());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+        });
+        let client = OpenAiCompatClient {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: None,
+            api_model: "LoGos-7B".into(),
+            api_mode: CoachApiMode::Completions,
+            assistant_prefill: false,
+        };
+        let mut req = CoachRequest::new("sys", "usr");
+        req.prefill = "如果黑棋下在Q16，".into();
+        let mut out = Vec::new();
+        let text = client
+            .stream_completion(&req, &AtomicBool::new(false), &mut |c| out.push(c))
+            .expect("completions ok");
+        let (head, body) = server.join().unwrap();
+        assert_eq!(text, "黑棋抢占大场");
+        assert!(head.starts_with("POST /v1/completions HTTP/1.1"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("authorization:"), "{head}");
+        assert!(body.contains("如果黑棋下在Q16，"), "{body}");
+
+        // 2. /v1/chat/completions with assistant_prefill extension
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind chat prefill");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
+                    let cl = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + cl {
+                        let req_body = String::from_utf8_lossy(&buf[pos + 4..]).into_owned();
+                        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"好棋\"}}]}\n\ndata: [DONE]\n\n";
+                        stream.write_all(sse.as_bytes()).unwrap();
+                        return req_body;
+                    }
+                }
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    return String::new();
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+        });
+        let client = OpenAiCompatClient {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: None,
+            api_model: "LoGos-7B".into(),
+            api_mode: CoachApiMode::ChatCompletions,
+            assistant_prefill: true,
+        };
+        let text = client
+            .stream_completion(&req, &AtomicBool::new(false), &mut |_| {})
+            .expect("chat prefill ok");
+        let body = server.join().unwrap();
+        assert_eq!(text, "好棋");
+        assert!(body.contains("\"role\":\"assistant\""), "{body}");
+        assert!(body.contains("\"continue_final_message\":true"), "{body}");
+        assert!(body.contains("\"add_generation_prompt\":false"), "{body}");
+
+        // 3. list_models discovery
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind models");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = read_http_request(&mut stream);
+            let payload = r#"{"data":[{"id":"qwen2.5-7b"},{"id":"LoGos-7B"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let probe = OpenAiCompatClient::for_probe(&CoachConfig {
+            api_base_url: format!("http://127.0.0.1:{port}/v1"),
+            ..CoachConfig::default()
+        })
+        .expect("for_probe ok");
+        let models = probe.list_models().expect("list_models ok");
+        assert_eq!(models, vec!["LoGos-7B".to_string(), "qwen2.5-7b".to_string()]);
+        server.join().unwrap();
     }
 }

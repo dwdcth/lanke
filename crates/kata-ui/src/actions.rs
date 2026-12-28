@@ -204,4 +204,24 @@ pub enum UserAction {
     },
     LeaveOgsActiveGame,
     UpdateOgsConfig(OgsConfig),
+    // --- Phase D (full-loop closures) ---
+    RequestBatchCoach,
+    ConfirmBatchReviewChoice {
+        run_review_first: bool,
+    },
+    StartBatchCoach {
+        resume: bool,
+    },
+    StopBatchCoach,
+    MigrateRecordsDir(PathBuf),
+    RenamePlayer {
+        color: Color,
+        name: String,
+    },
+    SetDojoBoardMode(bool),
+    AnalyzeJosekiBranches,
+    DownloadJosekiPack(String),
+    StartOgsOAuthLogin,
+    CancelOgsOAuthLogin,
+    FetchOgsActiveGames,
 }

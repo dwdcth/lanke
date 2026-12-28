@@ -87,10 +87,12 @@ impl AppController {
         match Game::from_tree(tree, Some(path.clone())) {
             Ok(game) => {
                 let sig = (kata_core::mainline_sig(&game.tree), game.tree.nodes.len());
+                // P0-3: switch `active_name` AFTER `start_game` so `cancel_coach()` flushes
+                // the previous game's sidecar to the previous file, never to the newly opened one.
+                self.start_game(game, Some(path), AppMode::Analyze);
                 self.records.active_name = Some(safe_name.clone());
                 self.records.loaded_sig = Some(sig);
                 self.records.last_error = None;
-                self.start_game(game, Some(path), AppMode::Analyze);
                 let fast = self.config.general.load_fast_analysis;
                 let rewind = self.config.general.load_sgf_rewind;
                 self.after_sgf_load_impl_pub(fast, rewind);
@@ -225,6 +227,33 @@ impl AppController {
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
                 self.set_status(format!("更新棋手失败: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn migrate_records_dir(&mut self, target_dir: &std::path::Path) {
+        let old_root = self.records_library().root;
+        let target_lib = RecordLibrary::new(target_dir.to_path_buf());
+        match target_lib.migrate_dir(&old_root) {
+            Ok(moved) => {
+                self.config.records.dir = target_dir.to_string_lossy().into_owned();
+                if self.records.dir_override.is_some() {
+                    self.records.dir_override = Some(target_dir.to_path_buf());
+                }
+                if let Some(active) = &self.records.active_name
+                    && !old_root.join(active).exists()
+                    && target_dir.join(active).is_file()
+                {
+                    self.game.sgf_filename = Some(target_dir.join(active));
+                }
+                self.persist_config();
+                self.records.last_error = None;
+                self.refresh_records();
+                self.set_status(format!("已迁移 {moved} 份棋谱至新目录"));
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(format!("迁移棋谱目录失败: {e}"));
             }
         }
     }

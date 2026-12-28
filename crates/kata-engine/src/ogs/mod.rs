@@ -4,8 +4,10 @@
 pub mod client;
 pub mod pkce;
 
-pub use client::{OGS_MAX_BODY_BYTES, OgsActiveGameState, OgsClient, OgsGameSummary};
+pub use client::{
+    OGS_MAX_BODY_BYTES, OgsActiveGameState, OgsClient, OgsGameSummary, OgsTokenResponse,
+};
 pub use pkce::{
-    PkceChallenge, build_authorize_url, generate_pkce, pkce_from_verifier, sha256, url_encode,
-    validate_ogs_base_url,
+    OgsLoopbackCallback, PkceChallenge, build_authorize_url, generate_oauth_state, generate_pkce,
+    pkce_from_verifier, sha256, url_encode, validate_ogs_base_url,
 };

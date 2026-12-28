@@ -182,6 +182,9 @@ pub struct ResourcePackEntry {
     pub label: &'static str,
     pub kind: &'static str,
     pub url: &'static str,
+    pub download_urls: &'static [&'static str],
+    pub filename: &'static str,
+    pub require_attribution: bool,
     pub license_notice: &'static str,
     pub attribution_url: &'static str,
 }
@@ -192,6 +195,11 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
         label: "Kogo's Joseki Dictionary（经典定式辞典，按需导入）",
         kind: "joseki-sgf",
         url: "https://www.waterfire.us/joseki.htm",
+        download_urls: &[
+            "https://waterfire.us/Kogo's%20Joseki%20Dictionary.sgf",
+        ],
+        filename: "kogo-joseki.sgf",
+        require_attribution: true,
         license_notice: "非商业社区条款：保留 SGF 原始版权头与署名回链",
         attribution_url: "https://www.waterfire.us/joseki.htm",
     },
@@ -200,6 +208,9 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
         label: "kata_rs 内置基础定式起步树",
         kind: "joseki-builtin",
         url: "",
+        download_urls: &[],
+        filename: "",
+        require_attribution: false,
         license_notice: "CC0-1.0（公有领域原创基础定式）",
         attribution_url: "",
     },
@@ -208,10 +219,142 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
         label: "kata_rs 内置入门死活/手筋/官子题（6 题）",
         kind: "dojo-builtin",
         url: "",
+        download_urls: &[],
+        filename: "",
+        require_attribution: false,
         license_notice: "CC0-1.0（公有领域原创入门题）",
         attribution_url: "",
     },
 ];
+
+/// Hard cap for downloaded SGF resource packs (16 MiB).
+pub const MAX_RESOURCE_PACK_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Look up an optional learning resource pack by id.
+pub fn resource_pack_by_id(id: &str) -> Option<&'static ResourcePackEntry> {
+    let trimmed = id.trim();
+    RESOURCE_PACK_CATALOG.iter().find(|p| p.id == trimmed)
+}
+
+/// Download an SGF resource pack from ordered candidate URLs, verifying it
+/// starts with `(` and (when `require_attribution`) preserves copyright /
+/// attribution header markers. Writes atomically via a `.part` temp file.
+pub fn download_resource_pack_from_urls(
+    urls: &[String],
+    dest_path: &Path,
+    require_attribution: bool,
+) -> Result<PathBuf, EngineError> {
+    if urls.is_empty() {
+        return Err(EngineError::InvalidConfig(
+            "该资源包没有可用的直链下载地址".into(),
+        ));
+    }
+    ensure_crypto_provider();
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            EngineError::Transport(format!(
+                "无法创建资源包目录 `{}`: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(60)))
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let part_path = temp_part_path(dest_path);
+    let mut errors = Vec::new();
+    for url in urls {
+        let resp = match agent
+            .get(url)
+            .header("User-Agent", concat!("KaTrain-RS/", env!("CARGO_PKG_VERSION")))
+            .call()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("{url}: {e}"));
+                continue;
+            }
+        };
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            errors.push(format!("{url}: HTTP {status}"));
+            continue;
+        }
+        if let Some(len) = resp.body().content_length()
+            && len > MAX_RESOURCE_PACK_BYTES
+        {
+            errors.push(format!("{url}: 文件超过 16 MiB 安全上限 ({len})"));
+            continue;
+        }
+        let mut reader = resp
+            .into_body()
+            .into_reader()
+            .take(MAX_RESOURCE_PACK_BYTES + 1);
+        let mut bytes = Vec::new();
+        if let Err(e) = reader.read_to_end(&mut bytes) {
+            errors.push(format!("{url}: 读取失败: {e}"));
+            continue;
+        }
+        if bytes.len() as u64 > MAX_RESOURCE_PACK_BYTES {
+            errors.push(format!("{url}: 响应超过 16 MiB 安全上限"));
+            continue;
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(t) => t,
+            Err(_) => {
+                errors.push(format!("{url}: 内容不是有效的 UTF-8 SGF"));
+                continue;
+            }
+        };
+        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+        if !trimmed.starts_with('(') {
+            errors.push(format!("{url}: 内容不是有效的 SGF（未以 '(' 开头）"));
+            continue;
+        }
+        if require_attribution && !verify_attribution_header(&text) {
+            errors.push(format!("{url}: 缺少版权/署名头（kogo/copyright/waterfire/cc0）"));
+            continue;
+        }
+        if let Err(e) = fs::write(&part_path, text.as_bytes()) {
+            let _ = fs::remove_file(&part_path);
+            return Err(EngineError::Transport(format!("写入临时文件失败: {e}")));
+        }
+        fs::rename(&part_path, dest_path).map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            EngineError::Transport(format!("原子落盘失败: {e}"))
+        })?;
+        return Ok(dest_path.to_path_buf());
+    }
+    Err(EngineError::Transport(format!(
+        "资源包下载失败 ({})",
+        errors.join("; ")
+    )))
+}
+
+/// Download a cataloged [`ResourcePackEntry`] into `dest_dir`, expanding GitHub
+/// raw links through CN mirrors when `is_cn` is true or `custom_mirror` is set.
+pub fn download_resource_pack(
+    entry: &ResourcePackEntry,
+    dest_dir: &Path,
+    is_cn: bool,
+    custom_mirror: Option<&str>,
+) -> Result<PathBuf, EngineError> {
+    if entry.download_urls.is_empty() || entry.filename.trim().is_empty() {
+        return Err(EngineError::InvalidConfig(format!(
+            "资源包 `{}` 为内置资源，无需下载",
+            entry.id
+        )));
+    }
+    let mut candidates = Vec::new();
+    for raw in entry.download_urls {
+        candidates.extend(github_candidate_urls(raw, is_cn, custom_mirror));
+    }
+    let dest = dest_dir.join(entry.filename);
+    download_resource_pack_from_urls(&candidates, &dest, entry.require_attribution)
+}
 
 /// Verify an imported KJD SGF preserves copyright/attribution header info.
 pub fn verify_attribution_header(sgf: &str) -> bool {
@@ -1599,6 +1742,59 @@ mod tests {
         let err = extract_zip_safely(&zip_path, &out_dir, "katago").unwrap_err();
         assert!(matches!(err, EngineError::Transport(_)));
         assert!(!dir.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn download_resource_pack_validates_sgf_attribution_and_size() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        fn spawn_once(code: u16, body: String) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                    let reply = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            });
+            format!("http://{addr}/kogo.sgf")
+        }
+
+        let dir = temp_dir("res-pack");
+        let dest = dir.join("kogo.sgf");
+
+        // Rejects non-SGF HTML payload.
+        let html_url = spawn_once(200, "<html>not sgf</html>".into());
+        assert!(download_resource_pack_from_urls(&[html_url], &dest, true).is_err());
+        assert!(!dest.exists());
+
+        // Rejects SGF missing attribution header.
+        let stripped_url = spawn_once(200, "(;GM[1]FF[4]SZ[19];B[pd])".into());
+        assert!(download_resource_pack_from_urls(&[stripped_url], &dest, true).is_err());
+        assert!(!dest.exists());
+
+        // Accepts valid attributed SGF and writes atomically.
+        let ok_sgf = "(;GM[1]FF[4]SZ[19]GC[Kogo's Joseki Dictionary - waterfire.us];B[pd];W[qf])";
+        let ok_url = spawn_once(200, ok_sgf.into());
+        let saved = download_resource_pack_from_urls(&[ok_url], &dest, true).expect("download ok");
+        assert_eq!(saved, dest);
+        assert_eq!(fs::read_to_string(&dest).unwrap(), ok_sgf);
+        assert!(!temp_part_path(&dest).exists());
+        assert!(resource_pack_by_id("kogo-joseki").is_some());
+
         let _ = fs::remove_dir_all(dir);
     }
 }

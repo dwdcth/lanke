@@ -23,8 +23,11 @@ mod ogs;
 mod rating;
 mod records;
 
-pub use coach::{CoachChunkUpdate, CoachControllerState, PendingCoachJob};
-pub use dojo::DojoControllerState;
+pub use coach::{
+    BatchAskDialogPrompt, BatchAskModalKind, BatchCoachState, CoachChunkUpdate,
+    CoachControllerState, PendingCoachJob,
+};
+pub use dojo::{DojoControllerState, DojoPendingQuery, DojoQueryKind};
 pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
@@ -181,6 +184,9 @@ pub struct AppController {
     pub hint: HintControllerState,
     pub joseki: JosekiControllerState,
     pub dojo: DojoControllerState,
+    /// Monotonic counter bumped on every engine install/start/teardown so
+    /// Dojo/Joseki pending `QueryId` interceptors never collide across restarts.
+    pub engine_instance_epoch: u64,
     // --- Phase C (Glicko-2 Rating, Campaigns, Battle Card, OGS Guard) ---
     pub rating: RatingControllerState,
     pub ogs: OgsControllerState,
@@ -244,6 +250,7 @@ impl AppController {
             hint: HintControllerState::default(),
             joseki: JosekiControllerState::default(),
             dojo: DojoControllerState::default(),
+            engine_instance_epoch: 0,
             rating: RatingControllerState::default(),
             ogs: OgsControllerState::default(),
             config,
@@ -296,6 +303,7 @@ impl AppController {
         };
         match create_engine(&self.config.engine, sink) {
             Ok(engine) => {
+                self.engine_instance_epoch = self.engine_instance_epoch.wrapping_add(1);
                 self.engine = Some(engine);
                 self.engine_status = EngineStatus::Starting;
                 true
@@ -315,6 +323,7 @@ impl AppController {
 
     /// Replace the engine (used by settings "Save & Restart" and by tests).
     pub fn install_engine(&mut self, engine: Arc<dyn AnalysisEngine>) {
+        self.engine_instance_epoch = self.engine_instance_epoch.wrapping_add(1);
         self.engine = Some(engine);
         self.engine_recovery = None;
         self.engine_status = EngineStatus::Ready;
@@ -580,6 +589,8 @@ mod tests_phase_a;
 mod tests_phase_b;
 #[cfg(test)]
 mod tests_phase_c;
+#[cfg(test)]
+mod tests_phase_d;
 #[cfg(test)]
 mod tests_track4;
 #[cfg(test)]

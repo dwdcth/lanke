@@ -178,6 +178,200 @@ pub fn validate_ogs_base_url(base_url: &str) -> Result<String, EngineError> {
     Ok(trimmed.to_string())
 }
 
+/// Generate a fresh cryptographic OAuth2 CSRF `state` token (16 random bytes).
+pub fn generate_oauth_state() -> String {
+    let mut bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn url_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |c: u8| match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                };
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Ephemeral `127.0.0.1:0` HTTP loopback receiver for OAuth2 PKCE redirect callbacks.
+pub struct OgsLoopbackCallback {
+    listener: std::net::TcpListener,
+    port: u16,
+}
+
+impl OgsLoopbackCallback {
+    pub fn bind() -> Result<Self, EngineError> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| EngineError::Transport(format!("无法绑定 OAuth 回调端口: {e}")))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| EngineError::Transport(format!("读取 OAuth 回调端口失败: {e}")))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| EngineError::Transport(format!("设置回调监听非阻塞失败: {e}")))?;
+        Ok(Self { listener, port })
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        format!("http://127.0.0.1:{}/callback", self.port)
+    }
+
+    /// Wait for the browser redirect carrying `code` & matching `expected_state`.
+    pub fn wait_for_code(
+        self,
+        expected_state: &str,
+        timeout: std::time::Duration,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, EngineError> {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(EngineError::Cancelled);
+            }
+            match self.listener.accept() {
+                Ok((mut stream, _)) => {
+                    use std::io::BufRead as _;
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut first_line = String::new();
+                    if let Ok(read_stream) = stream.try_clone() {
+                        let mut reader = std::io::BufReader::new(read_stream.take(8192));
+                        let _ = reader.read_line(&mut first_line);
+                    }
+                    let target = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    let reply_html = |status: &str, msg: &str| {
+                        let body = format!(
+                            "<!doctype html><html><meta charset=\"utf-8\"><body style=\"font-family:sans-serif;padding:24px\"><h2>KaTrain RS · OGS OAuth2</h2><p>{msg}</p></body></html>"
+                        );
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    // Ignore stray browser probes (e.g. /favicon.ico or port scans) instead of aborting login.
+                    if path != "/callback" {
+                        let _ = stream.write_all(
+                            reply_html("404 Not Found", "Waiting for OAuth2 /callback.").as_bytes(),
+                        );
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let mut code: Option<String> = None;
+                    let mut state: Option<String> = None;
+                    let mut oauth_err: Option<String> = None;
+                    for pair in query.split('&') {
+                        if pair.is_empty() {
+                            continue;
+                        }
+                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                        let val = url_decode(v);
+                        match k {
+                            "code" => code = Some(val),
+                            "state" => state = Some(val),
+                            "error" => oauth_err = Some(val),
+                            _ => {}
+                        }
+                    }
+                    if let Some(err) = oauth_err {
+                        let _ = stream.write_all(
+                            reply_html("400 Bad Request", "Authorization denied or cancelled.")
+                                .as_bytes(),
+                        );
+                        let _ = stream.flush();
+                        return Err(EngineError::Protocol(format!("OGS OAuth 授权被拒绝: {err}")));
+                    }
+                    let got_state = state.unwrap_or_default();
+                    if !constant_time_eq(got_state.as_bytes(), expected_state.as_bytes()) {
+                        let _ = stream.write_all(
+                            reply_html("400 Bad Request", "CSRF state mismatch.")
+                                .as_bytes(),
+                        );
+                        let _ = stream.flush();
+                        return Err(EngineError::Protocol(
+                            "OGS OAuth 回调 state 校验失败（疑似 CSRF）".into(),
+                        ));
+                    }
+                    match code.filter(|c| !c.trim().is_empty()) {
+                        Some(c) => {
+                            let _ = stream.write_all(
+                                reply_html(
+                                    "200 OK",
+                                    "Authorization received. You may close this browser tab.",
+                                )
+                                .as_bytes(),
+                            );
+                            let _ = stream.flush();
+                            return Ok(c);
+                        }
+                        None => {
+                            let _ = stream.write_all(
+                                reply_html("400 Bad Request", "Missing authorization code.")
+                                    .as_bytes(),
+                            );
+                            let _ = stream.flush();
+                            return Err(EngineError::Protocol(
+                                "OGS OAuth 回调缺少 authorization code".into(),
+                            ));
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(EngineError::Transport("OGS OAuth 登录等待超时".into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    return Err(EngineError::Transport(format!("OGS OAuth 回调接收失败: {e}")));
+                }
+            }
+        }
+    }
+}
+
 /// Construct an OAuth2 + PKCE authorization URL for OGS.
 pub fn build_authorize_url(
     base_url: &str,
@@ -247,5 +441,51 @@ mod tests {
         .unwrap();
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A9000%2Fcb"));
+    }
+
+    #[test]
+    fn loopback_callback_accepts_valid_state_and_rejects_csrf_or_cancel() {
+        use std::io::Write;
+        use std::net::TcpStream;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        // Happy path
+        let cb = OgsLoopbackCallback::bind().unwrap();
+        let port = cb.port;
+        let state = generate_oauth_state();
+        let state_c = state.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_c = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            cb.wait_for_code(&state_c, Duration::from_secs(3), &cancel_c)
+        });
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET /callback?code=abc123&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        s.flush().unwrap();
+        assert_eq!(handle.join().unwrap().unwrap(), "abc123");
+
+        // CSRF mismatch
+        let cb = OgsLoopbackCallback::bind().unwrap();
+        let port = cb.port;
+        let handle = std::thread::spawn(move || {
+            cb.wait_for_code("expected-state", Duration::from_secs(3), &AtomicBool::new(false))
+        });
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET /callback?code=abc123&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        s.flush().unwrap();
+        let err = handle.join().unwrap().unwrap_err();
+        assert!(err.to_string().contains("state"), "{err}");
+
+        // Cancel flag
+        let cb = OgsLoopbackCallback::bind().unwrap();
+        let flag = AtomicBool::new(true);
+        let err = cb
+            .wait_for_code("s", Duration::from_secs(3), &flag)
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Cancelled));
     }
 }

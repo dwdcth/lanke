@@ -272,6 +272,84 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
 
 impl BoardViewModel {
     pub fn build(ctrl: &AppController) -> Self {
+        // Phase D: project active Dojo problem board straight onto the main board.
+        if ctrl.dojo.board_mode
+            && let (Some(prob), Some(board)) =
+                (&ctrl.dojo.active_problem, &ctrl.dojo.active_board)
+        {
+            let size = prob.board_size;
+            let last_move = ctrl.dojo.last_move_coord;
+            let stones = board
+                .stones()
+                .into_iter()
+                .filter_map(|mv| {
+                    let coord = mv.coords?;
+                    Some(StoneView {
+                        coord,
+                        color: mv.player,
+                        number: None,
+                        last_move: Some(coord) == last_move,
+                        eval_class: None,
+                        eval_dot_scale: 1.0,
+                        ownership: None,
+                    })
+                })
+                .collect();
+            let next = ctrl
+                .dojo
+                .active_tree
+                .as_ref()
+                .map(|t| {
+                    if ctrl.dojo.active_node == t.root {
+                        prob.first_player
+                    } else {
+                        t.next_player(ctrl.dojo.active_node)
+                    }
+                })
+                .unwrap_or(prob.first_player);
+            let hover_ghost = ctrl
+                .hover_coord
+                .filter(|c| size.contains(*c) && board.at(*c).is_none())
+                .map(|c| (c, next));
+            return Self {
+                board_size: size,
+                rotation: ctrl.rotation,
+                show_coords: ctrl.show_coords,
+                show_move_numbers: false,
+                show_children: false,
+                show_eval_dots: false,
+                show_hints: false,
+                show_policy: false,
+                show_ownership: false,
+                stones,
+                last_move,
+                marks: Vec::new(),
+                candidates: Vec::new(),
+                policy: Vec::new(),
+                ownership: Vec::new(),
+                ghosts: Vec::new(),
+                pv_preview: Vec::new(),
+                roi: prob.roi.and_then(|(x1, x2, y1, y2)| {
+                    RegionOfInterest::normalized(x1, x2, y1, y2, size)
+                }),
+                insert_mode: false,
+                next_player: next,
+                prisoners_black: board.prisoners_black,
+                prisoners_white: board.prisoners_white,
+                hover_ghost,
+                end_badge: None,
+                dead_marks: Vec::new(),
+                last_move_is_pass: false,
+                ownership_style: OwnershipStyle::Blended,
+                teaching_loss: Vec::new(),
+                loss_marks: Vec::new(),
+                colourblind: false,
+                pass_policy: None,
+                hint_focus_box: None,
+                hint_candidates: Vec::new(),
+            };
+        }
+
         let game = &ctrl.game;
         let node_id = game.current;
         let node = game.tree.node(node_id);
@@ -753,6 +831,7 @@ pub struct TreeNodeView {
     pub auto_undo: Option<bool>,
     pub collapsed_shortcut: bool,
     pub shortcut_target: bool,
+    pub child_count: usize,
     /// Optional move annotation (`!!` / `!` / `?!` / `?` / `??`) derived by `kata_ai::annotate_game`.
     pub annotation: Option<kata_ai::MoveAnnotation>,
 }
@@ -809,6 +888,7 @@ impl MoveTreeViewModel {
                 auto_undo: node.auto_undo,
                 collapsed_shortcut: node.shortcut_from.is_some(),
                 shortcut_target: !node.shortcuts_to.is_empty(),
+                child_count: node.children.len(),
                 annotation: annotation_map.get(&nid).copied(),
             });
             let children = tree.ordered_children(nid);
@@ -827,6 +907,48 @@ impl MoveTreeViewModel {
             max_row: max_row.max(1),
             current: ctrl.game.current,
         }
+    }
+}
+
+/// Phase D: side-by-side comparison between Draft line and Actual / AI best.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftComparisonView {
+    pub origin_depth: usize,
+    pub current_depth: usize,
+    pub actual_score_lead: Option<f64>,
+    pub draft_score_lead: Option<f64>,
+    pub delta_vs_actual: Option<f64>,
+    pub ai_best_gtp: Option<String>,
+    pub ai_best_score_lead: Option<f64>,
+    pub delta_vs_ai: Option<f64>,
+}
+
+impl DraftComparisonView {
+    pub fn build(ctrl: &AppController) -> Option<Self> {
+        if !ctrl.game.is_in_draft() || ctrl.joseki.drill.is_some() || ctrl.dojo.board_mode {
+            return None;
+        }
+        let origin = ctrl.game.draft_origin_info()?;
+        let cur_node = ctrl.game.tree.node(ctrl.game.current);
+        let draft_score = cur_node.analysis.score();
+        let delta_vs_actual = match (draft_score, origin.actual_score_lead) {
+            (Some(d), Some(a)) => Some(d - a),
+            _ => None,
+        };
+        let delta_vs_ai = match (draft_score, origin.ai_best_score_lead) {
+            (Some(d), Some(b)) => Some(d - b),
+            _ => None,
+        };
+        Some(Self {
+            origin_depth: origin.origin_depth,
+            current_depth: cur_node.depth,
+            actual_score_lead: origin.actual_score_lead,
+            draft_score_lead: draft_score,
+            delta_vs_actual,
+            ai_best_gtp: origin.ai_best_gtp,
+            ai_best_score_lead: origin.ai_best_score_lead,
+            delta_vs_ai,
+        })
     }
 }
 

@@ -914,3 +914,94 @@ fn visual_23_sheet_ogs() {
     app.ui.modals.request(ModalId::Ogs);
     snapshot_scene("23_sheet_ogs.png", &mut app, false, 8.0, 500);
 }
+
+/// Phase D: Batch Coach Ask dialog + studio Coach tab progress readout.
+#[test]
+fn visual_24_dialog_batch_coach() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.coach.ask_prompt = Some(crate::controller::BatchAskDialogPrompt::CoachResume {
+        completed: 8,
+        total: 24,
+        restart_reason: None,
+    });
+    ctrl.coach.batch = Some(crate::controller::BatchCoachState {
+        active: false,
+        game_gen: ctrl.game.game_gen,
+        mainline_nodes: Vec::new(),
+        next_idx: 8,
+        completed: 8,
+        total: 24,
+        record_file: kata_ai::CoachRecordFile::new("sig"),
+        since_last_flush: 0,
+        current_grade: kata_ai::VerdictGrade::Ok,
+    });
+    let mut app = studio_app(ctrl, true);
+    app.ui.set_info_tab_index(2); // Coach tab
+    app.ui.modals.request(ModalId::BatchAskCoach);
+    snapshot_scene("24_dialog_batch_coach.png", &mut app, true, 8.0, 500);
+}
+
+/// Phase D: Enlarged MoveTree sheet (`DLG_TREE_ZOOM`) with green ancestor path & `+N` branch badges.
+#[test]
+fn visual_25_sheet_tree_zoom() {
+    let mut ctrl = build_midgame_controller();
+    let branch_root = ctrl.game.current;
+    let _ = ctrl.game.play(kata_core::Move::play(Color::Black, 2, 2), true);
+    let _ = ctrl.game.play(kata_core::Move::play(Color::White, 4, 4), true);
+    let _ = ctrl.game.set_current_node(branch_root);
+    let _ = ctrl.game.play(kata_core::Move::play(Color::Black, 16, 2), true);
+    let _ = ctrl.game.play(kata_core::Move::play(Color::White, 14, 4), true);
+    let _ = ctrl.game.set_current_node(branch_root);
+    let _ = ctrl.game.play(kata_core::Move::play(Color::Black, 9, 9), true);
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::TreeZoom);
+    snapshot_scene("25_sheet_tree_zoom.png", &mut app, false, 8.0, 500);
+}
+
+/// Phase D: Draft side-by-side comparison bar on the main 19×19 board (Draft and Dojo are mutually exclusive).
+#[test]
+fn visual_26_draft_compare_dojo_board() {
+    let mut ctrl = build_midgame_controller();
+    let origin = ctrl.game.current;
+    let resp_origin = kata_core::AnalysisResponse {
+        id: "vis-origin".into(),
+        root_info: Some(kata_core::RootInfo {
+            current_player: "B".into(),
+            score_lead: 0.4,
+            winrate: 0.52,
+            visits: 200,
+            ..kata_core::RootInfo::default()
+        }),
+        move_infos: vec![kata_core::MoveInfo {
+            move_gtp: "Q16".into(),
+            visits: 160,
+            winrate: 0.55,
+            score_lead: 1.1,
+            order: 0,
+            ..kata_core::MoveInfo::default()
+        }],
+        ..kata_core::AnalysisResponse::default()
+    };
+    ctrl.game
+        .tree
+        .set_analysis(origin, &resp_origin, None, false, None, false);
+    ctrl.dispatch(crate::actions::UserAction::ToggleDraftMode);
+    let _ = ctrl.game.play(kata_core::Move::play(Color::Black, 10, 10), true);
+    let draft_node = ctrl.game.current;
+    let resp = kata_core::AnalysisResponse {
+        id: "vis-draft".into(),
+        root_info: Some(kata_core::RootInfo {
+            current_player: "W".into(),
+            score_lead: 1.8,
+            winrate: 0.58,
+            visits: 320,
+            ..kata_core::RootInfo::default()
+        }),
+        ..kata_core::AnalysisResponse::default()
+    };
+    ctrl.game
+        .tree
+        .set_analysis(draft_node, &resp, None, false, None, false);
+    let mut app = studio_app(ctrl, true);
+    snapshot_scene("26_draft_compare_dojo_board.png", &mut app, true, 8.0, 500);
+}

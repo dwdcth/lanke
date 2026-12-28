@@ -41,6 +41,25 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         .muted();
                         ui.spacer();
                         if ui
+                            .button(tr_ui(lang, "joseki:download_kjd"))
+                            .icon(IconName::Download)
+                            .small()
+                            .primary()
+                            .disabled(ctrl.joseki.downloading_pack)
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::DownloadJosekiPack("kogo-joseki".into()));
+                        }
+                        if ui
+                            .button(tr_ui(lang, "joseki:ai_health"))
+                            .icon(IconName::Sparkle)
+                            .small()
+                            .disabled(ctrl.joseki.health_checking)
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::AnalyzeJosekiBranches);
+                        }
+                        if ui
                             .button(tr_ui(lang, "joseki:import"))
                             .icon(IconName::FolderOpen)
                             .small()
@@ -89,6 +108,9 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .text_color(t.warning);
                     });
 
+                    if let Some(status) = ctrl.joseki.pack_status.clone() {
+                        ui.text(status).text_sm().text_color(t.accent);
+                    }
                     if let Some(err) = ctrl.joseki.last_error.clone() {
                         ui.text(err).text_sm().text_color(t.danger);
                     }
@@ -226,7 +248,23 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                                     ui.text(b.label.clone())
                                                         .text_sm()
                                                         .truncate();
-                                                    if let Some(lead) = b.cached_score_lead {
+                                                    if ctrl.config.joseki.show_ai_delta
+                                                        && let Some(&delta) =
+                                                            ctrl.joseki.live_deltas.get(&coord)
+                                                    {
+                                                        ui.spacer();
+                                                        let dcol = if delta >= -0.5 {
+                                                            t.success
+                                                        } else if delta >= -2.0 {
+                                                            t.warning
+                                                        } else {
+                                                            t.danger
+                                                        };
+                                                        ui.text(format!("AI {delta:+.1}"))
+                                                            .text_sm()
+                                                            .mono()
+                                                            .text_color(dcol);
+                                                    } else if let Some(lead) = b.cached_score_lead {
                                                         ui.spacer();
                                                         ui.text(format!("{lead:+.1}"))
                                                             .text_sm()

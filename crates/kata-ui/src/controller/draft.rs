@@ -34,6 +34,7 @@ impl AppController {
                 Err(e) => self.set_status(format!("退出试下推演失败: {e}")),
             }
         } else {
+            self.dojo.board_mode = false;
             match self.game.enter_draft() {
                 Ok(()) => {
                     self.after_board_change();

@@ -101,12 +101,22 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
                 // 1. Side-by-side player cards.
                 ui.row().w_fill().gap(6).children(|ui| {
-                    player_card(ui, ctrl, kata_core::Color::Black);
-                    player_card(ui, ctrl, kata_core::Color::White);
+                    player_card(ui, ctrl, state, kata_core::Color::Black);
+                    player_card(ui, ctrl, state, kata_core::Color::White);
                 });
+                // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
+                if let Some(cmp) = crate::view_model::DraftComparisonView::build(ctrl) {
+                    draft_comparison_bar(ui, ctrl, &cmp);
+                }
                 // 2. Horizontal interactive move tree.
                 let tree_vm = crate::view_model::MoveTreeViewModel::build(ctrl);
-                crate::views::movetree::declare(ui, ctrl, tree_vm, &mut state.tree);
+                crate::views::movetree::declare(
+                    ui,
+                    ctrl,
+                    tree_vm,
+                    &mut state.tree,
+                    &mut state.modals,
+                );
                 // 3. Dual-curve graph (collapsible, M10-21).
                 let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
                 crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
@@ -118,7 +128,76 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         });
 }
 
-fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Color) {
+fn draft_comparison_bar(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    cmp: &crate::view_model::DraftComparisonView,
+) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let fmt_opt = |v: Option<f64>| v.map(|x| format!("{x:+.1}")).unwrap_or_else(|| "-".into());
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(6)
+            .gap(4)
+            .bg(t.accent.alpha(0.12))
+            .border(1, t.accent)
+            .rounded(t.radius_sm),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            badge_pill(ui, &tr_ui(lang, "draft:compare_badge"), t.accent, t.foreground);
+            ui.text(format!("#{} → #{}", cmp.origin_depth, cmp.current_depth))
+                .text_size(11.0)
+                .mono()
+                .muted();
+            ui.spacer();
+            if ui
+                .button(tr_ui(lang, "draft:exit_restore"))
+                .icon(IconName::RotateCcw)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ToggleDraftMode);
+            }
+        });
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text(format!(
+                "{}: {}",
+                tr_ui(lang, "draft:actual_score"),
+                fmt_opt(cmp.actual_score_lead)
+            ))
+            .text_size(11.0)
+            .mono();
+            ui.text(format!(
+                "{}: {} ({})",
+                tr_ui(lang, "draft:cur_score"),
+                fmt_opt(cmp.draft_score_lead),
+                fmt_opt(cmp.delta_vs_actual)
+            ))
+            .text_size(11.0)
+            .mono();
+            if let Some(gtp) = &cmp.ai_best_gtp {
+                ui.text(format!(
+                    "{}: {gtp} ({})",
+                    tr_ui(lang, "draft:ai_best"),
+                    fmt_opt(cmp.delta_vs_ai)
+                ))
+                .text_size(11.0)
+                .mono()
+                .muted();
+            }
+        });
+    });
+}
+
+fn player_card(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    color: kata_core::Color,
+) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let active = ctrl.game.next_player() == color;
@@ -161,10 +240,46 @@ fn player_card(ui: &mut Ui<'_>, ctrl: &mut AppController, color: kata_core::Colo
             };
             badge_pill(ui, &kind_label, t.muted_foreground, t.foreground);
         });
-        // M9-34: player name from PB/PW (gui.kv:312-354 shows rank + name).
+        // M9-34 / Phase D: inline editable player name (PB/PW).
         let info = ctrl.game.player_info(color).clone();
-        if !info.name.is_empty() {
-            ui.text(info.name.clone()).text_sm().truncate();
+        if state.editing_player == Some(color) {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                ui.text_input(&mut state.player_name_draft)
+                    .w_fill()
+                    .placeholder(tr_ui(lang, "player:name_hint"));
+                if ui.button(tr_ui(lang, "save")).small().primary().clicked() {
+                    let next_name = state.player_name_draft.trim().to_string();
+                    state.editing_player = None;
+                    ctrl.dispatch(UserAction::RenamePlayer {
+                        color,
+                        name: next_name,
+                    });
+                }
+                if ui.button(tr_ui(lang, "cancel")).small().ghost().clicked() {
+                    state.editing_player = None;
+                }
+            });
+        } else {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                let shown = if info.name.is_empty() {
+                    "-".to_string()
+                } else {
+                    info.name.clone()
+                };
+                ui.text(shown).text_sm().truncate();
+                ui.spacer();
+                if ui
+                    .button("")
+                    .icon(IconName::Edit)
+                    .small()
+                    .ghost()
+                    .tooltip(tr_ui(lang, "player:rename_tip"))
+                    .clicked()
+                {
+                    state.editing_player = Some(color);
+                    state.player_name_draft = info.name.clone();
+                }
+            });
         }
         ui.row().gap(4).children(|ui| {
             ui.text(ctrl.player_rank_label(color)).text_sm().muted();
@@ -745,6 +860,25 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             {
                 ctrl.dispatch(UserAction::ExplainTopPicks);
             }
+            let batch_active = ctrl.coach.batch.as_ref().is_some_and(|b| b.active)
+                || ctrl.coach.waiting_for_review_before_batch;
+            if batch_active {
+                if ui
+                    .button(tr_ui(lang, "coach:batch_stop"))
+                    .icon(IconName::Stop)
+                    .small()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::StopBatchCoach);
+                }
+            } else if ui
+                .button(tr_ui(lang, "coach:batch_start"))
+                .icon(IconName::Play)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RequestBatchCoach);
+            }
             if ui
                 .button(tr_ui(lang, "coach:stop"))
                 .icon(IconName::Stop)
@@ -774,6 +908,20 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             }
         });
 
+        if ctrl.coach.waiting_for_review_before_batch {
+            ui.text(tr_ui(lang, "coach:waiting_review"))
+                .text_sm()
+                .text_color(t.warning);
+        } else if let Some(b) = &ctrl.coach.batch {
+            ui.text(
+                tr_ui(lang, "coach:batch_progress")
+                    .replace("{done}", &b.completed.to_string())
+                    .replace("{total}", &b.total.to_string()),
+            )
+            .text_sm()
+            .mono()
+            .text_color(t.accent);
+        }
         if !ctrl.coach.title.is_empty() {
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 ui.text(ctrl.coach.title.clone()).text_sm().font_semibold();
@@ -851,6 +999,16 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                 .font_semibold();
             ui.spacer();
             if ui
+                .button(tr_ui(lang, "joseki:ai_health"))
+                .icon(IconName::Sparkle)
+                .small()
+                .ghost()
+                .disabled(ctrl.joseki.health_checking)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::AnalyzeJosekiBranches);
+            }
+            if ui
                 .button(tr_ui(lang, "records:refresh"))
                 .icon(IconName::Refresh)
                 .small()
@@ -907,6 +1065,22 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                                     }
                                     badge_pill(ui, b.category.label_zh(), col, t.foreground);
                                     ui.text(b.label.clone()).text_size(11.0).truncate();
+                                    if ctrl.config.joseki.show_ai_delta
+                                        && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)
+                                    {
+                                        ui.spacer();
+                                        let dcol = if delta >= -0.5 {
+                                            t.success
+                                        } else if delta >= -2.0 {
+                                            t.warning
+                                        } else {
+                                            t.danger
+                                        };
+                                        ui.text(format!("{delta:+.1}"))
+                                            .text_size(11.0)
+                                            .mono()
+                                            .text_color(dcol);
+                                    }
                                 });
                             });
                         }

@@ -19,16 +19,16 @@ pub use analysis::{
 };
 pub use board::BoardState;
 pub use config::{
-    AiConfig, CoachBackend, CoachConfig, Config, ContributeConfig, DojoConfig, EngineBackend,
-    EngineConfig, GameConfig, GeneralConfig, JosekiConfig, OgsConfig, RatingConfig, RecordsConfig,
-    TimerConfig, TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
+    AiConfig, CoachApiMode, CoachBackend, CoachConfig, Config, ContributeConfig, DojoConfig,
+    EngineBackend, EngineConfig, GameConfig, GeneralConfig, JosekiConfig, OgsConfig, RatingConfig,
+    RecordsConfig, TimerConfig, TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
 };
 pub use dojo::{
     DojoLibrary, DojoProblem, DojoTopic, ReviewRating, SrsCard, builtin_starter_problems,
     extract_mistake_problem,
 };
 pub use error::CoreError;
-pub use game::{Game, GameCommentOptions, MistakeNavigation};
+pub use game::{DraftOriginInfo, Game, GameCommentOptions, MistakeNavigation};
 pub use i18n::{Lang, tr};
 pub use joseki::{
     BUILTIN_JOSEKI_META_LICENSE, BUILTIN_JOSEKI_META_NAME, BUILTIN_JOSEKI_SGF, CornerCanonicalKey,

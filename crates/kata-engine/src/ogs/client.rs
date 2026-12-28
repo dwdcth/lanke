@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::EngineError;
 use crate::coach_client::redact_secrets;
 
-use super::pkce::validate_ogs_base_url;
+use super::pkce::{url_encode, validate_ogs_base_url};
 
 /// Hard upper bound on any HTTP response body fetched from OGS (4 MiB).
 pub const OGS_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -36,16 +36,40 @@ pub struct OgsActiveGameState {
     pub moves_count: usize,
 }
 
+/// OAuth2 token payload kept strictly in memory with redacted `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OgsTokenResponse {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<u64>,
+    pub token_type: String,
+}
+
+impl std::fmt::Debug for OgsTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OgsTokenResponse")
+            .field("access_token", &"***")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "***"),
+            )
+            .field("expires_in", &self.expires_in)
+            .field("token_type", &self.token_type)
+            .finish()
+    }
+}
+
 /// HTTP client targeting an OGS-compatible endpoint.
 ///
 /// Security invariants:
 /// - Non-loopback endpoints MUST use `https://`.
-/// - Bearer tokens are NEVER stored in the struct or config — they are read on
-///   demand from the environment variable named in `token_env`.
+/// - Bearer tokens are NEVER persisted to config; they come either from an
+///   in-memory OAuth session token or on demand from `token_env`.
 /// - Custom `Debug` omits/masks token values.
 pub struct OgsClient {
     base_url: String,
     token_env: String,
+    session_token: Option<String>,
     timeout: Duration,
     backoff_base: Duration,
     agent: ureq::Agent,
@@ -53,7 +77,9 @@ pub struct OgsClient {
 
 impl std::fmt::Debug for OgsClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let token_state = if self.token_env.trim().is_empty() {
+        let token_state = if self.session_token.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            "session-configured(***)"
+        } else if self.token_env.trim().is_empty() {
             "none"
         } else {
             "env-configured(***)"
@@ -77,6 +103,27 @@ impl OgsClient {
         )
     }
 
+    pub fn with_session_token(base_url: &str, token: impl Into<String>) -> Result<Self, EngineError> {
+        Self::with_session_token_timing(
+            base_url,
+            token,
+            Duration::from_secs(15),
+            Duration::from_millis(250),
+        )
+    }
+
+    pub fn with_session_token_timing(
+        base_url: &str,
+        token: impl Into<String>,
+        timeout: Duration,
+        backoff_base: Duration,
+    ) -> Result<Self, EngineError> {
+        let mut client = Self::with_timing(base_url, "", timeout, backoff_base)?;
+        let tok = token.into().trim().to_string();
+        client.session_token = (!tok.is_empty()).then_some(tok);
+        Ok(client)
+    }
+
     pub fn with_timing(
         base_url: &str,
         token_env: impl Into<String>,
@@ -93,6 +140,7 @@ impl OgsClient {
         Ok(Self {
             base_url: validated,
             token_env: token_env.into().trim().to_string(),
+            session_token: None,
             timeout,
             backoff_base,
             agent: ureq::Agent::new_with_config(config),
@@ -104,6 +152,11 @@ impl OgsClient {
     }
 
     fn bearer_token(&self) -> Result<String, EngineError> {
+        if let Some(tok) = self.session_token.as_deref().map(str::trim)
+            && !tok.is_empty()
+        {
+            return Ok(tok.to_string());
+        }
         if self.token_env.is_empty() {
             return Err(EngineError::Protocol(
                 "OGS token_env is not configured".into(),
@@ -123,6 +176,85 @@ impl OgsClient {
             )));
         }
         Ok(trimmed)
+    }
+
+    fn post_oauth_form(&self, form_body: &str) -> Result<OgsTokenResponse, EngineError> {
+        let url = format!("{}/oauth2/token/", self.base_url);
+        let resp = self
+            .agent
+            .post(&url)
+            .header("User-Agent", concat!("KaTrain-RS/", env!("CARGO_PKG_VERSION")))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send(form_body)
+            .map_err(|e| {
+                EngineError::Transport(redact_secrets(&format!("OGS OAuth token request failed: {e}")))
+            })?;
+        let status = resp.status().as_u16();
+        let body = self.read_capped_text(resp)?;
+        if !(200..300).contains(&status) {
+            return Err(EngineError::Transport(redact_secrets(&format!(
+                "OGS OAuth HTTP {status}"
+            ))));
+        }
+        let val: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|e| EngineError::Protocol(format!("OGS OAuth JSON parse error: {e}")))?;
+        let access_token = val
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| EngineError::Protocol("OGS OAuth 响应缺少 access_token".into()))?
+            .to_string();
+        let refresh_token = val
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let expires_in = val.get("expires_in").and_then(|v| v.as_u64());
+        let token_type = val
+            .get("token_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Bearer")
+            .to_string();
+        Ok(OgsTokenResponse {
+            access_token,
+            refresh_token,
+            expires_in,
+            token_type,
+        })
+    }
+
+    /// Exchange an OAuth2 + PKCE authorization code at `/oauth2/token/`.
+    pub fn exchange_oauth_code(
+        &self,
+        client_id: &str,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<OgsTokenResponse, EngineError> {
+        let form = format!(
+            "grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}",
+            url_encode(client_id.trim()),
+            url_encode(code.trim()),
+            url_encode(redirect_uri.trim()),
+            url_encode(code_verifier.trim()),
+        );
+        self.post_oauth_form(&form)
+    }
+
+    /// Refresh an OAuth2 session token at `/oauth2/token/`.
+    pub fn refresh_oauth_token(
+        &self,
+        client_id: &str,
+        refresh_token: &str,
+    ) -> Result<OgsTokenResponse, EngineError> {
+        let form = format!(
+            "grant_type=refresh_token&client_id={}&refresh_token={}",
+            url_encode(client_id.trim()),
+            url_encode(refresh_token.trim()),
+        );
+        self.post_oauth_form(&form)
     }
 
     fn read_capped_text(&self, resp: ureq::http::Response<ureq::Body>) -> Result<String, EngineError> {
@@ -374,5 +506,46 @@ mod tests {
         .unwrap();
         let err = client.fetch_game_sgf(1).unwrap_err();
         assert!(err.to_string().contains("byte limit"), "{err}");
+    }
+
+    #[test]
+    fn oauth_exchange_and_session_token_list_active_games_redact_secrets() {
+        let (base, hits) = spawn_mock(vec![
+            (
+                200,
+                "application/json",
+                r#"{"access_token":"secret-access-123","refresh_token":"secret-refresh-456","expires_in":3600,"token_type":"Bearer"}"#.into(),
+            ),
+            (
+                200,
+                "application/json",
+                r#"{"results":[{"id":99,"name":"Live","width":19,"height":19,"rules":"chinese","komi":"7.5","players":{"black":{"username":"Me"},"white":{"username":"Opp"}},"ended":null}]}"#.into(),
+            ),
+        ]);
+        let anon = OgsClient::with_timing(&base, "", Duration::from_secs(5), Duration::from_millis(5)).unwrap();
+        let tok = anon
+            .exchange_oauth_code("cid", "code1", "http://127.0.0.1:9000/callback", "verifier")
+            .unwrap();
+        let tok_dbg = format!("{tok:?}");
+        assert!(!tok_dbg.contains("secret-access-123"));
+        assert!(!tok_dbg.contains("secret-refresh-456"));
+        assert!(tok_dbg.contains("***"));
+
+        let authed = OgsClient::with_session_token_timing(
+            &base,
+            &tok.access_token,
+            Duration::from_secs(5),
+            Duration::from_millis(5),
+        )
+        .unwrap();
+        let cli_dbg = format!("{authed:?}");
+        assert!(!cli_dbg.contains("secret-access-123"));
+        assert!(cli_dbg.contains("session-configured(***)"));
+
+        let games = authed.list_active_games().unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, 99);
+        assert_eq!(games[0].white_player, "Opp");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

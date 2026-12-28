@@ -34,6 +34,16 @@ pub(crate) struct DraftSnapshot {
     board_cache: HashMap<NodeId, BoardState>,
 }
 
+/// 试下模式起点与实战/AI 推荐的只读对比信息。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftOriginInfo {
+    pub origin_depth: usize,
+    pub actual_score_lead: Option<f64>,
+    pub actual_winrate: Option<f64>,
+    pub ai_best_score_lead: Option<f64>,
+    pub ai_best_gtp: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GameCommentOptions {
     pub sgf: bool,
@@ -542,6 +552,27 @@ impl Game {
     /// 是否处于试下模式。
     pub fn is_in_draft(&self) -> bool {
         self.draft.is_some()
+    }
+
+    /// 获取试下模式起点的实战与 AI 推荐对比信息（不在试下时为 `None`）。
+    pub fn draft_origin_info(&self) -> Option<DraftOriginInfo> {
+        let snap = self.draft.as_ref()?;
+        let origin = snap.current;
+        let origin_node = snap.tree.node(origin);
+        let actual_node = origin_node
+            .children
+            .first()
+            .map(|&cid| snap.tree.node(cid))
+            .filter(|n| n.analysis.score().is_some() || n.analysis.winrate().is_some())
+            .unwrap_or(origin_node);
+        let best = snap.tree.candidate_moves(origin).into_iter().next();
+        Some(DraftOriginInfo {
+            origin_depth: origin_node.depth,
+            actual_score_lead: actual_node.analysis.score(),
+            actual_winrate: actual_node.analysis.winrate(),
+            ai_best_score_lead: best.as_ref().map(|c| c.info.score_lead),
+            ai_best_gtp: best.map(|c| c.info.move_gtp),
+        })
     }
 
     /// Navigate to the previous/next mistake (>= `threshold` points lost),

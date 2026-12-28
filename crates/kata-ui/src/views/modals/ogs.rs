@@ -114,6 +114,97 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         }
                     });
 
+                    // OAuth2 PKCE login & active correspondence games list.
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .p(10)
+                            .gap(6)
+                            .bg(t.surface)
+                            .border(1, t.border)
+                            .rounded(t.radius),
+                    )
+                    .children(|ui| {
+                        let has_mem_tok = ctrl.ogs.session_token().is_some();
+                        let has_env_tok = !ctrl.config.ogs.token_env.trim().is_empty();
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "ogs:oauth_title"))
+                                .text_sm()
+                                .font_semibold();
+                            badge_pill(
+                                ui,
+                                &tr_ui(
+                                    lang,
+                                    if has_mem_tok {
+                                        "ogs:auth_memory"
+                                    } else if has_env_tok {
+                                        "ogs:auth_env"
+                                    } else {
+                                        "ogs:auth_none"
+                                    },
+                                ),
+                                if has_mem_tok || has_env_tok {
+                                    t.success
+                                } else {
+                                    t.muted_foreground
+                                },
+                                t.foreground,
+                            );
+                            ui.spacer();
+                            if ctrl.ogs.oauth_in_progress {
+                                if ui.button(tr_ui(lang, "ogs:oauth_cancel")).small().clicked() {
+                                    ctrl.dispatch(UserAction::CancelOgsOAuthLogin);
+                                }
+                            } else if ui
+                                .button(tr_ui(lang, "ogs:oauth_login"))
+                                .icon(IconName::ExternalLink)
+                                .small()
+                                .primary()
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::StartOgsOAuthLogin);
+                            }
+                            if ui
+                                .button(tr_ui(lang, "ogs:fetch_active"))
+                                .icon(IconName::Refresh)
+                                .small()
+                                .disabled(ctrl.ogs.loading || !ctrl.has_ogs_auth())
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::FetchOgsActiveGames);
+                            }
+                        });
+                        let active_list = ctrl.ogs.active_games.clone();
+                        if !active_list.is_empty() {
+                            for g in active_list {
+                                ui.key(format!("ogs-act-{}", g.id), |ui| {
+                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                        ui.text(format!(
+                                            "#{} {} vs {} ({}×{})",
+                                            g.id, g.black_player, g.white_player, g.width, g.height
+                                        ))
+                                        .text_sm()
+                                        .mono()
+                                        .truncate();
+                                        ui.spacer();
+                                        if ui
+                                            .button(tr_ui(lang, "ogs:enter_locked"))
+                                            .small()
+                                            .disabled(locked)
+                                            .clicked()
+                                        {
+                                            ctrl.dispatch(UserAction::EnterOgsActiveGame {
+                                                game_id: g.id,
+                                                player_color: GoColor::Black,
+                                                opponent_name: g.white_player.clone(),
+                                            });
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    });
+
                     // Read-only spectator fetch.
                     ui.container(
                         Style::column()

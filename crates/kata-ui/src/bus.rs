@@ -1,9 +1,19 @@
 use kata_core::NodeId;
 use kata_engine::download::{DownloadProgress, InstalledBundle};
 use kata_engine::{EngineError, EngineEvent, ReleaseCheckResult};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+
+/// Wrapper guaranteeing OAuth access tokens are never printed by `Debug`.
+pub struct RedactedToken(pub String);
+
+impl std::fmt::Debug for RedactedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedactedToken(***)")
+    }
+}
 
 #[derive(Debug)]
 pub enum AppMsg {
@@ -27,6 +37,13 @@ pub enum AppMsg {
     CompatCheckFinished(Vec<String>),
     UpdateCheckFinished(Result<ReleaseCheckResult, String>),
     OgsFetchFinished(Result<(String, String), String>),
+    ResourcePackFinished(Result<PathBuf, String>),
+    OgsAuthFinished {
+        epoch: u64,
+        result: Result<RedactedToken, String>,
+    },
+    OgsActiveGamesFinished(Result<Vec<kata_engine::OgsGameSummary>, String>),
+    CoachProbeFinished(Result<(String, Vec<String>), String>),
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

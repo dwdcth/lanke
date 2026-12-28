@@ -16,6 +16,8 @@ use super::DLG_RECORDS;
 
 /// File-dialog key for multi-file record import (polled unconditionally in `app.rs`).
 pub const FD_RECORDS_IMPORT: &str = "records-import";
+/// File-dialog key for migrating the records library folder.
+pub const FD_RECORDS_MIGRATE: &str = "records-migrate";
 
 /// UI draft state for the records library drawer.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +63,14 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .clicked()
                     {
                         state.file.import_records_request = true;
+                    }
+                    if ui
+                        .button(tr_ui(lang, "records:migrate"))
+                        .icon(IconName::ArrowLeftRight)
+                        .small()
+                        .clicked()
+                    {
+                        state.file.migrate_records_request = true;
                     }
                     if ui
                         .button(tr_ui(lang, "records:refresh"))

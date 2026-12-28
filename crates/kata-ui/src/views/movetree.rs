@@ -3,13 +3,15 @@
 //! shortcut folding, right-click context menu (make mainline / collapse /
 //! prune / delete) and auto-scroll to the current node.
 
-use cpui::{Color, Font, Rect, Sizing, Ui};
+use cpui::{Color, Font, IconName, Rect, Sizing, Ui};
 use kata_core::NodeId;
 
 use crate::actions::UserAction;
 use crate::controller::AppController;
 use crate::i18n::{tr_key, tr_ui};
 use crate::view_model::MoveTreeViewModel;
+use crate::views::modals::tree_zoom::{ConfirmAction, subtree_node_count};
+use crate::views::modals::{ModalId, ModalState};
 
 /// Stone / spacing geometry (logical px).
 const STONE: f32 = 24.0;
@@ -22,8 +24,28 @@ const PAD: f32 = 20.0;
 pub struct MoveTreeState {
     /// Node the strip last scrolled to (auto-scroll on change only).
     last_scrolled: Option<NodeId>,
+    /// Node the zoom sheet last scrolled to.
+    zoom_last_scrolled: Option<NodeId>,
     /// Node under the right click that opened the context menu.
     menu_node: Option<NodeId>,
+}
+
+impl MoveTreeState {
+    pub fn menu_node(&self) -> Option<NodeId> {
+        self.menu_node
+    }
+
+    pub fn set_menu_node(&mut self, node: Option<NodeId>) {
+        self.menu_node = node;
+    }
+
+    pub fn zoom_last_scrolled(&self) -> Option<NodeId> {
+        self.zoom_last_scrolled
+    }
+
+    pub fn set_zoom_last_scrolled(&mut self, node: Option<NodeId>) {
+        self.zoom_last_scrolled = node;
+    }
 }
 
 /// Screen position of one tree node (strip-local canvas coordinates).
@@ -35,14 +57,20 @@ pub struct NodeDot {
     pub radius: f32,
 }
 
-fn layout(vm: &MoveTreeViewModel, _w: f32, _h: f32) -> Vec<NodeDot> {
+pub fn layout_scaled(
+    vm: &MoveTreeViewModel,
+    pad: f32,
+    step_x: f32,
+    step_y: f32,
+    stone: f32,
+) -> Vec<NodeDot> {
     vm.nodes
         .iter()
         .map(|n| NodeDot {
             node: n.node,
-            x: PAD + n.depth as f32 * STEP_X,
-            y: PAD + n.row as f32 * STEP_Y,
-            radius: STONE / 2.0,
+            x: pad + n.depth as f32 * step_x,
+            y: pad + n.row as f32 * step_y,
+            radius: stone / 2.0,
         })
         .collect()
 }
@@ -57,6 +85,7 @@ pub fn declare(
     ctrl: &mut AppController,
     vm: MoveTreeViewModel,
     state: &mut MoveTreeState,
+    modals: &mut ModalState,
 ) {
     let lang = ctrl.config.general.parsed_lang();
     let rows = vm.max_row + 1;
@@ -64,18 +93,35 @@ pub fn declare(
     let content_w = PAD * 2.0 + vm.max_depth as f32 * STEP_X + STONE;
 
     ui.column().w_fill().gap(4).children(|ui| {
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            ui.text(tr_ui(lang, "tree:header"))
+                .text_size(11.0)
+                .font_semibold()
+                .muted();
+            ui.spacer();
+            if ui
+                .button(tr_ui(lang, "tree:zoom_btn"))
+                .icon(IconName::ZoomIn)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                modals.request(ModalId::TreeZoom);
+            }
+        });
+
         let (_, canvas_resp) = ui
             .scroll()
             .flex_row()
             .w_fill()
             .h(content_h)
             .children_with_response(|ui| {
+                let vm_paint = vm.clone();
                 ui.canvas(Sizing::Fixed(content_w), content_h as u32)
                     .track_pointer()
-                    .paint(|p| {
-                        let (w, h) = p.size();
-                        let dots = layout(&vm, w, h);
-                        paint_tree(&vm, &dots, p);
+                    .paint(move |p| {
+                        let dots = layout_scaled(&vm_paint, PAD, STEP_X, STEP_Y, STONE);
+                        paint_tree_scaled(&vm_paint, &dots, STONE, p);
                     });
             });
 
@@ -85,21 +131,21 @@ pub fn declare(
         {
             let rect = canvas_resp.rect();
             let (lx, ly) = (px - rect.x, py - rect.y);
-            let dots = layout(&vm, rect.w, rect.h);
-            if let Some(dot) = hit(&dots, lx, ly)
+            let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
+            if let Some(dot) = hit_scaled(&dots, lx, ly)
                 && dot.node != ctrl.game.current
             {
                 ctrl.dispatch(UserAction::JumpToNode(dot.node));
             }
         }
         // Right click opens the branch context menu on the node under the
-        // pointer (P1-10: Make Mainline / Collapse / Prune / Delete).
+        // pointer (P1-10: Make Mainline / Collapse / Prune / Confirm Delete).
         if canvas_resp.secondary_clicked()
             && let Some((px, py)) = ui.pointer()
         {
             let rect = canvas_resp.rect();
-            let dots = layout(&vm, rect.w, rect.h);
-            state.menu_node = hit(&dots, px - rect.x, py - rect.y).map(|d| d.node);
+            let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
+            state.menu_node = hit_scaled(&dots, px - rect.x, py - rect.y).map(|d| d.node);
         }
         if let Some(node) = state.menu_node {
             ui.context_menu(&canvas_resp).children(|ui| {
@@ -117,8 +163,7 @@ pub fn declare(
                     ctrl.dispatch(UserAction::ToggleCollapseBranch(node));
                     state.menu_node = None;
                 }
-                // M9-36: drop the whole subtree below the node (upstream
-                // movetree.py:324-330 "Prune Branch", i18n key "Prune Branch").
+                // M9-36: drop the whole subtree below the node.
                 if ui.menu_item(tr_key(lang, "Prune Branch")).clicked() {
                     ctrl.dispatch(UserAction::PruneBranch(node));
                     state.menu_node = None;
@@ -128,7 +173,12 @@ pub fn declare(
                     .danger()
                     .clicked()
                 {
-                    ctrl.dispatch(UserAction::DeleteBranch(node));
+                    let count = subtree_node_count(ctrl, node);
+                    modals.pending_confirm = Some(ConfirmAction::DeleteBranch {
+                        node,
+                        subtree_count: count,
+                    });
+                    modals.request(ModalId::Confirm);
                     state.menu_node = None;
                 }
                 if ctrl.last_deleted_branch.is_some()
@@ -145,10 +195,11 @@ pub fn declare(
         let view_w = canvas_resp.rect().w;
         if view_w > 1.0
             && state.last_scrolled != Some(vm.current)
-            && let Some((x, _)) = dot_position(&layout(&vm, 0.0, 0.0), vm.current)
+            && let Some((x, _)) =
+                dot_position(&layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE), vm.current)
         {
             state.last_scrolled = Some(vm.current);
-            ui.set_scroll_offset_x(&canvas_resp, (x - view_w * 0.65).max(0.0));
+            ui.set_scroll_offset(&canvas_resp, (x - view_w * 0.65).max(0.0));
         }
         if canvas_resp.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
@@ -156,14 +207,19 @@ pub fn declare(
     });
 }
 
-fn hit(dots: &[NodeDot], x: f32, y: f32) -> Option<NodeDot> {
+pub fn hit_scaled(dots: &[NodeDot], x: f32, y: f32) -> Option<NodeDot> {
     dots.iter().copied().find(|d| {
         let (dx, dy) = (x - d.x, y - d.y);
         dx * dx + dy * dy <= d.radius * d.radius
     })
 }
 
-fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_>) {
+pub fn paint_tree_scaled(
+    vm: &MoveTreeViewModel,
+    dots: &[NodeDot],
+    stone: f32,
+    p: &mut cpui::Painter<'_>,
+) {
     let t = p.theme();
     let (accent, fg, muted, muted_fg, danger, success, warning) = (
         t.accent,
@@ -177,8 +233,14 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
     let (w, h) = p.size();
     p.rounded(Rect::new(0.0, 0.0, w, h), t.radius, muted);
 
-    // Orthogonal L-shaped edges: out of the parent, across, down, into the
-    // child (KaTrain draws strict right-then-down lines).
+    let on_path_set: std::collections::HashSet<NodeId> = vm
+        .nodes
+        .iter()
+        .filter(|n| n.is_on_current_path)
+        .map(|n| n.node)
+        .collect();
+
+    // Orthogonal L-shaped edges: highlight active ancestor path in green (`t.success`).
     for node in &vm.nodes {
         let Some(parent_id) = node.parent else {
             continue;
@@ -188,24 +250,27 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
         else {
             continue;
         };
-        let color = if node.is_mainline {
-            fg.alpha(0.55)
+        let on_active_path = node.is_on_current_path && on_path_set.contains(&parent_id);
+        let (color, width) = if on_active_path {
+            (success, 2.4)
+        } else if node.is_mainline {
+            (fg.alpha(0.55), 1.8)
         } else {
-            fg.alpha(0.25)
+            (fg.alpha(0.25), 1.0)
         };
-        let width = if node.is_mainline { 1.8 } else { 1.0 };
-        p.line((px + STONE / 2.0, py), (cx - STONE / 2.0, py), width, color);
-        p.line((cx - STONE / 2.0, py), (cx - STONE / 2.0, cy), width, color);
+        p.line((px + stone / 2.0, py), (cx - stone / 2.0, py), width, color);
+        p.line((cx - stone / 2.0, py), (cx - stone / 2.0, cy), width, color);
         p.line(
-            (cx - STONE / 2.0, cy),
-            (cx - STONE / 2.0 + 3.0, cy),
+            (cx - stone / 2.0, cy),
+            (cx - stone / 2.0 + 3.0, cy),
             width,
             color,
         );
     }
 
     // Numbered stones.
-    let font = Font::ui(10.0).bold();
+    let font_size = (stone * 0.41).clamp(9.0, 13.0);
+    let font = Font::ui(font_size).bold();
     for (node, dot) in vm.nodes.iter().zip(dots.iter()) {
         let stone_fill = match node.player {
             Some(kata_core::Color::Black) => Color::hex(0x1A1A1E),
@@ -235,7 +300,7 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
             };
             p.circle((dot.x, dot.y), s, 1.0, rim.alpha(fill_alpha * 0.75));
         }
-        // Move number centered inside the stone (`Painter::text` takes top-left).
+        // Move number centered inside the stone.
         let number = node.depth.to_string();
         let width = p.measure(font, &number);
         let ink = match node.player {
@@ -250,20 +315,30 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
                 ink,
             );
         }
-        // Current node highlight ring.
+        // Current node highlight ring; green subtle ring for ancestor path.
         if node.is_current {
             p.circle((dot.x, dot.y), s + 3.0, 2.2, accent);
         } else if node.is_on_current_path {
-            p.circle((dot.x, dot.y), s + 2.0, 1.0, accent.alpha(0.4));
+            p.circle((dot.x, dot.y), s + 2.0, 1.2, success.alpha(0.65));
         }
-        // Collapsed shortcut indicator: hollow diamond below the node.
+        // Collapsed shortcut indicator.
         if node.shortcut_target {
             p.circle((dot.x, dot.y), s + 5.0, 1.0, muted_fg.alpha(0.5));
         }
         if dimmed {
-            let s = s + 1.5;
-            p.line((dot.x - s, dot.y - s), (dot.x + s, dot.y + s), 1.4, danger);
-            p.line((dot.x - s, dot.y + s), (dot.x + s, dot.y - s), 1.4, danger);
+            let ds = s + 1.5;
+            p.line(
+                (dot.x - ds, dot.y - ds),
+                (dot.x + ds, dot.y + ds),
+                1.4,
+                danger,
+            );
+            p.line(
+                (dot.x - ds, dot.y + ds),
+                (dot.x + ds, dot.y - ds),
+                1.4,
+                danger,
+            );
         }
         if node.collapsed_shortcut {
             let (dx, dy) = (dot.x, dot.y - dot.radius - 6.0);
@@ -274,6 +349,20 @@ fn paint_tree(vm: &MoveTreeViewModel, dots: &[NodeDot], p: &mut cpui::Painter<'_
                 .line_to(dx - 3.0, dy)
                 .close();
             p.fill_path(&path, cpui::FillRule::NonZero, accent.alpha(0.8));
+        }
+        // Phase D: `+N` branch count badge at bottom-right when node forks.
+        if node.child_count > 1 {
+            let badge = format!("+{}", node.child_count - 1);
+            let bf = Font::ui(7.5).bold();
+            let bw = p.measure(bf, &badge);
+            let bx = dot.x + s - bw * 0.4;
+            let by = dot.y + s - 6.0;
+            p.rounded(
+                Rect::new(bx - 2.0, by - 1.0, bw + 4.0, 10.0),
+                4.0,
+                accent.alpha(0.92),
+            );
+            p.text(bf, (bx, by - 0.5), &badge, Color::hex(0xFFFFFF));
         }
         // Phase A: subtle annotation badge (!! / ! / ?! / ? / ??) at top-right.
         if let Some(ann) = node.annotation {

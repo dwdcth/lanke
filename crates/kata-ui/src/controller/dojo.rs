@@ -1,21 +1,52 @@
 //! Tsumego/Tesuji/Endgame Dojo controller (ZERO `cpui`).
+//!
+//! Supports both the sheet solver and full main-board solving (`board_mode`),
+//! plus asynchronous off-tree KataGo ROI dynamic refutation querying
+//! `dojo.active_tree` directly without ever touching `self.game`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kata_ai::{DojoVerdict, judge_from_solution_tree};
+use kata_ai::{DojoVerdict, judge_from_analysis, judge_from_solution_tree};
 use kata_core::{
-    BoardState, Coord, DojoLibrary, DojoProblem, GameTree, Move, NodeId, ReviewRating, Ruleset,
-    extract_mistake_problem, parse_sgf,
+    AnalysisData, AnalysisResponse, BoardState, Color, Coord, DojoLibrary, DojoProblem, GameTree,
+    Move, NodeId, PRIORITY_EXTRA_ANALYSIS, ReviewRating, Ruleset, extract_mistake_problem,
+    parse_sgf,
 };
+use kata_engine::{QueryId, QueryOptions};
 
 use crate::controller::AppController;
+use crate::controller::analysis::standalone_analysis;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[derive(Debug, Clone)]
+pub enum DojoQueryKind {
+    Before {
+        parent_node: NodeId,
+        after_node: NodeId,
+        solver: Color,
+        played: Coord,
+    },
+    After {
+        parent_node: NodeId,
+        after_node: NodeId,
+        solver: Color,
+        played: Coord,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct DojoPendingQuery {
+    pub problem_epoch: u64,
+    pub engine_epoch: u64,
+    pub kind: DojoQueryKind,
 }
 
 #[derive(Debug)]
@@ -27,6 +58,13 @@ pub struct DojoControllerState {
     pub active_tree: Option<GameTree>,
     pub active_node: NodeId,
     pub active_board: Option<BoardState>,
+    pub board_mode: bool,
+    pub last_move_coord: Option<Coord>,
+    pub judging: bool,
+    pub problem_epoch: u64,
+    pub pending_queries: HashMap<QueryId, DojoPendingQuery>,
+    pub before_analyses: HashMap<NodeId, AnalysisData>,
+    pub after_analyses: HashMap<NodeId, AnalysisData>,
     pub last_verdict: Option<DojoVerdict>,
     pub last_error: Option<String>,
 }
@@ -41,6 +79,13 @@ impl Default for DojoControllerState {
             active_tree: None,
             active_node: NodeId(0),
             active_board: None,
+            board_mode: false,
+            last_move_coord: None,
+            judging: false,
+            problem_epoch: 0,
+            pending_queries: HashMap::new(),
+            before_analyses: HashMap::new(),
+            after_analyses: HashMap::new(),
             last_verdict: None,
             last_error: None,
         }
@@ -79,6 +124,27 @@ impl AppController {
         }
     }
 
+    pub(crate) fn set_dojo_board_mode(&mut self, enabled: bool) {
+        if enabled && self.game.is_in_draft() {
+            self.toggle_draft_mode();
+        }
+        if enabled && self.dojo.active_problem.is_none() {
+            if self.dojo.problems.is_empty() {
+                self.refresh_dojo();
+            }
+            if let Some(first_id) = self.dojo.problems.first().map(|p| p.id.clone()) {
+                self.open_dojo_problem(&first_id);
+            }
+        }
+        self.dojo.board_mode = enabled && self.dojo.active_problem.is_some();
+        if self.dojo.board_mode {
+            self.set_status("已进入主棋盘做题模式（点击棋盘直接落子判题）");
+        } else {
+            self.set_status("已退出主棋盘做题模式");
+        }
+        self.bump_board();
+    }
+
     pub(crate) fn open_dojo_problem(&mut self, id: &str) {
         let lib = self.dojo_library();
         let problem = match lib.load(id) {
@@ -106,12 +172,26 @@ impl AppController {
             }
         }
         let root = tree.root;
+        self.dojo.problem_epoch = self.dojo.problem_epoch.wrapping_add(1);
+        // Keep in-flight `pending_queries` entries so late responses are still intercepted
+        // and dropped by `problem_epoch` instead of leaking into `self.game` (P0-1).
+        if self.dojo.pending_queries.len() > 64 {
+            let cur_epoch = self.dojo.problem_epoch;
+            self.dojo
+                .pending_queries
+                .retain(|_, p| p.problem_epoch == cur_epoch);
+        }
+        self.dojo.before_analyses.clear();
+        self.dojo.after_analyses.clear();
+        self.dojo.judging = false;
+        self.dojo.last_move_coord = None;
         self.dojo.active_tree = Some(tree);
         self.dojo.active_node = root;
         self.dojo.active_board = Some(board);
         self.dojo.last_verdict = None;
         self.dojo.last_error = setup_err;
         self.dojo.active_problem = Some(problem);
+        self.bump_board();
     }
 
     pub(crate) fn reset_dojo_problem(&mut self) {
@@ -143,65 +223,248 @@ impl AppController {
     }
 
     pub(crate) fn play_dojo_move(&mut self, coord: Coord) {
-        let Some(tree) = self.dojo.active_tree.as_ref() else {
+        let Some(tree_ref) = self.dojo.active_tree.as_ref() else {
             return;
         };
         let cur = self.dojo.active_node;
-        if let Some((next_node, verdict)) = judge_from_solution_tree(tree, cur, coord) {
-            let color = tree.next_player(cur);
+        if let Some((next_node, verdict)) = judge_from_solution_tree(tree_ref, cur, coord) {
+            let color = if cur == tree_ref.root {
+                self.dojo
+                    .active_problem
+                    .as_ref()
+                    .map_or_else(|| tree_ref.next_player(cur), |p| p.first_player)
+            } else {
+                tree_ref.next_player(cur)
+            };
+            let reply_child = tree_ref.node(next_node).children.first().copied();
             if let Some(board) = &mut self.dojo.active_board {
-                if let Err(e) = board.play_move(Move::play(color, coord.x, coord.y), &Ruleset::Chinese, true) {
+                if let Err(e) =
+                    board.play_move(Move::play(color, coord.x, coord.y), &Ruleset::Chinese, true)
+                {
                     self.dojo.last_error = Some(e.to_string());
                     self.dojo.last_verdict = Some(DojoVerdict::Failed {
                         refutation: None,
                         note_zh: format!("非法落子：{e}"),
                     });
+                    self.bump_board();
                     return;
                 }
+                self.dojo.last_move_coord = Some(coord);
                 if let DojoVerdict::Continue { reply: Some(r), .. }
                 | DojoVerdict::Ko { reply: Some(r), .. } = &verdict
                 {
                     if let Err(e) = board.play_move(*r, &Ruleset::Chinese, true) {
                         self.dojo.last_error = Some(e.to_string());
-                    }
-                    if let Some(&reply_child) = tree.node(next_node).children.first() {
-                        self.dojo.active_node = reply_child;
                     } else {
-                        self.dojo.active_node = next_node;
+                        self.dojo.last_move_coord = r.coords;
                     }
+                    self.dojo.active_node = reply_child.unwrap_or(next_node);
                 } else {
                     self.dojo.active_node = next_node;
                 }
             }
             self.dojo.last_verdict = Some(verdict);
+            self.bump_board();
             return;
         }
-        // Off-tree move: NEVER read unrelated main-game analysis (`self.game`).
-        // Play the student's stone onto `active_board` for visual feedback and
-        // fail cleanly until asynchronous Dojo-tree KataGo judging is wired.
-        let color = if cur == tree.root {
+        // Off-tree move: append onto `active_tree` and NEVER read `self.game`.
+        let solver = if cur == tree_ref.root {
             self.dojo
                 .active_problem
                 .as_ref()
-                .map_or_else(|| tree.next_player(cur), |p| p.first_player)
+                .map_or_else(|| tree_ref.next_player(cur), |p| p.first_player)
         } else {
-            tree.next_player(cur)
+            tree_ref.next_player(cur)
         };
+        let mv = Move::play(solver, coord.x, coord.y);
         if let Some(board) = &mut self.dojo.active_board
-            && let Err(e) = board.play_move(Move::play(color, coord.x, coord.y), &Ruleset::Chinese, true)
+            && let Err(e) = board.play_move(mv, &Ruleset::Chinese, true)
         {
             self.dojo.last_error = Some(e.to_string());
             self.dojo.last_verdict = Some(DojoVerdict::Failed {
                 refutation: None,
                 note_zh: format!("非法落子：{e}"),
             });
+            self.bump_board();
             return;
         }
+        self.dojo.last_move_coord = Some(coord);
         self.dojo.last_error = None;
+
+        let after_node = if let Some(tree) = self.dojo.active_tree.as_mut() {
+            tree.play_child(cur, mv)
+        } else {
+            return;
+        };
+
+        // Dynamic async KataGo ROI refutation when engine is available and not OGS locked.
+        if !self.is_ogs_analysis_blocked()
+            && let Some(engine) = self.engine.clone()
+            && let Some(tree) = self.dojo.active_tree.as_ref()
+        {
+            let mut opts = QueryOptions::standard();
+            opts.visits = Some(self.config.dojo.default_judge_visits.max(100));
+            opts.priority = PRIORITY_EXTRA_ANALYSIS;
+            opts.region_of_interest = self.dojo.active_problem.as_ref().and_then(|p| {
+                let (x1, x2, y1, y2) = p.roi?;
+                kata_core::RegionOfInterest::normalized(x1, x2, y1, y2, p.board_size)
+            });
+            let epoch = self.dojo.problem_epoch;
+            let engine_epoch = self.engine_instance_epoch;
+            let mut dispatched = false;
+            if !self.dojo.before_analyses.contains_key(&cur)
+                && let Ok(qid) = engine.request_analysis(tree, cur, opts.clone(), None)
+            {
+                self.dojo.pending_queries.insert(
+                    qid,
+                    DojoPendingQuery {
+                        problem_epoch: epoch,
+                        engine_epoch,
+                        kind: DojoQueryKind::Before {
+                            parent_node: cur,
+                            after_node,
+                            solver,
+                            played: coord,
+                        },
+                    },
+                );
+                dispatched = true;
+            }
+            if let Ok(qid) = engine.request_analysis(tree, after_node, opts, None) {
+                self.dojo.pending_queries.insert(
+                    qid,
+                    DojoPendingQuery {
+                        problem_epoch: epoch,
+                        engine_epoch,
+                        kind: DojoQueryKind::After {
+                            parent_node: cur,
+                            after_node,
+                            solver,
+                            played: coord,
+                        },
+                    },
+                );
+                dispatched = true;
+            }
+            if dispatched {
+                self.dojo.judging = true;
+                self.dojo.last_verdict = None;
+                self.set_status("正在调用 KataGo 局部 ROI 动态判题…");
+                self.bump_board();
+                return;
+            }
+        }
+
         self.dojo.last_verdict = Some(DojoVerdict::Failed {
             refutation: None,
             note_zh: "超出预设正解分支，请点击重做或换一手再试。".into(),
         });
+        self.bump_board();
+    }
+
+    /// Intercept a Dojo ROI analysis event BEFORE main-game `on_analysis_result`
+    /// so `self.game` is never polluted. Returns `true` when consumed.
+    pub(crate) fn on_dojo_analysis_result(
+        &mut self,
+        query_id: &QueryId,
+        response: &AnalysisResponse,
+        partial: bool,
+    ) -> bool {
+        if !self.dojo.pending_queries.contains_key(query_id) {
+            return false;
+        }
+        if partial {
+            return true;
+        }
+        let Some(pending) = self.dojo.pending_queries.remove(query_id) else {
+            return true;
+        };
+        if pending.problem_epoch != self.dojo.problem_epoch
+            || pending.engine_epoch != self.engine_instance_epoch
+        {
+            return true;
+        }
+        let data = standalone_analysis(response);
+        let (parent_node, after_node, solver) = match pending.kind {
+            DojoQueryKind::Before {
+                parent_node,
+                after_node,
+                solver,
+                ..
+            } => {
+                self.dojo.before_analyses.insert(parent_node, data);
+                (parent_node, after_node, solver)
+            }
+            DojoQueryKind::After {
+                parent_node,
+                after_node,
+                solver,
+                ..
+            } => {
+                self.dojo.after_analyses.insert(after_node, data);
+                (parent_node, after_node, solver)
+            }
+        };
+        let (Some(before), Some(after)) = (
+            self.dojo.before_analyses.get(&parent_node).cloned(),
+            self.dojo.after_analyses.remove(&after_node),
+        ) else {
+            return true;
+        };
+        let Some(prob) = self.dojo.active_problem.as_ref() else {
+            self.dojo.judging = false;
+            return true;
+        };
+        let roi = prob.roi.and_then(|(x1, x2, y1, y2)| {
+            kata_core::RegionOfInterest::normalized(x1, x2, y1, y2, prob.board_size)
+        });
+        let mut verdict = judge_from_analysis(roi, &before, &after, solver, prob.board_size);
+        // P1-3: Keep `active_board` synchronized with `active_node` (parent) on Failed/Ko
+        // verdicts so retries never play on top of ghost wrong+refutation stones.
+        let (is_rollback, refutation_mv) = match &verdict {
+            DojoVerdict::Failed { refutation, .. } => (true, *refutation),
+            DojoVerdict::Ko { reply, .. } => (true, *reply),
+            _ => (false, None),
+        };
+        if is_rollback {
+            if let Some(mv) = refutation_mv {
+                let gtp = mv.to_gtp();
+                match &mut verdict {
+                    DojoVerdict::Failed { note_zh, .. } | DojoVerdict::Ko { note_zh, .. }
+                        if !note_zh.contains(&gtp) =>
+                    {
+                        note_zh.push_str(&format!("（参考反击：{gtp}）"));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(tree) = &self.dojo.active_tree {
+                let mut rebuilt = BoardState::new(prob.board_size);
+                for mv in &prob.setup_stones {
+                    if mv.coords.is_some() {
+                        let _ = rebuilt.play_move(*mv, &Ruleset::Chinese, true);
+                    }
+                }
+                for nid in tree.nodes_from_root(parent_node) {
+                    if let Some(mv) = tree.node(nid).primary_move()
+                        && mv.coords.is_some()
+                    {
+                        let _ = rebuilt.play_move(mv, &Ruleset::Chinese, true);
+                    }
+                }
+                self.dojo.active_board = Some(rebuilt);
+                self.dojo.active_node = parent_node;
+                self.dojo.last_move_coord = tree
+                    .node(parent_node)
+                    .primary_move()
+                    .and_then(|m| m.coords);
+            }
+        }
+        self.dojo.judging = false;
+        self.dojo.last_verdict = Some(verdict);
+        self.set_status("KataGo 局部动态判题完成");
+        self.bump_board();
+        true
     }
 
     pub(crate) fn rate_dojo_problem(&mut self, rating: ReviewRating) {

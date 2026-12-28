@@ -216,6 +216,17 @@ pub enum CoachBackend {
     Disabled,
 }
 
+/// Endpoint style for [`CoachBackend::OpenAiCompat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoachApiMode {
+    /// Standard `/v1/chat/completions` (default; works with OpenAI/DeepSeek/Qwen/Ollama/vLLM).
+    #[default]
+    ChatCompletions,
+    /// Standard `/v1/completions` (exact deterministic prefill & KV prefix cache for LoGos-7B).
+    Completions,
+}
+
 /// Coach (natural-language move explanation) settings. `api_key_env` stores
 /// ONLY the name of the environment variable holding the API key — a raw key
 /// must never be persisted here. `Debug` is hand-written so any future secret
@@ -242,6 +253,17 @@ pub struct CoachConfig {
     /// (e.g. `KATA_COACH_API_KEY`). Never the key itself.
     #[serde(default)]
     pub api_key_env: String,
+    /// Standard endpoint mode (`/v1/chat/completions` vs `/v1/completions`).
+    #[serde(default)]
+    pub api_endpoint_mode: CoachApiMode,
+    /// Optional assistant-message prefill extension for `/v1/chat/completions`
+    /// (`continue_final_message: true, add_generation_prompt: false`, vLLM/SGLang).
+    #[serde(default)]
+    pub api_assistant_prefill: bool,
+    /// Allow plain `http://` to RFC1918 private LAN IPs (e.g. Mac -> local GPU box).
+    /// Public domains and public IPs always require `https://`.
+    #[serde(default)]
+    pub allow_lan_http: bool,
     #[serde(default = "default_true")]
     pub lazy_load: bool,
     #[serde(default = "default_coach_prompt_lang")]
@@ -265,6 +287,9 @@ impl std::fmt::Debug for CoachConfig {
             .field("api_base_url", &self.api_base_url)
             .field("api_model", &self.api_model)
             .field("api_key_env", &self.api_key_env)
+            .field("api_endpoint_mode", &self.api_endpoint_mode)
+            .field("api_assistant_prefill", &self.api_assistant_prefill)
+            .field("allow_lan_http", &self.allow_lan_http)
             .field("lazy_load", &self.lazy_load)
             .field("prompt_lang", &self.prompt_lang)
             .field("extra", &self.extra)
@@ -297,6 +322,9 @@ impl Default for CoachConfig {
             api_base_url: String::new(),
             api_model: String::new(),
             api_key_env: String::new(),
+            api_endpoint_mode: CoachApiMode::ChatCompletions,
+            api_assistant_prefill: false,
+            allow_lan_http: false,
             lazy_load: true,
             prompt_lang: default_coach_prompt_lang(),
             extra: BTreeMap::new(),
