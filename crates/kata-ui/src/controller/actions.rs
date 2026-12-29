@@ -48,7 +48,28 @@ impl AppController {
         // find_mistake pass through; everything else is dropped with a
         // "gui-locked" status).
         if self.contribute.gui_locked() && !allowed_during_contribute(&action) {
-            self.set_status("贡献模式已锁定");
+            self.set_status_bi("贡献模式已锁定", "Locked while contributing");
+            return;
+        }
+        if self.dojo.board_mode && blocked_during_dojo_board(&action) {
+            self.set_status_bi(
+                "当前处于死活道场作答模式，请先退出做题再操作主对局",
+                "In Dojo solving mode; exit Dojo before modifying the main game",
+            );
+            return;
+        }
+        if self.joseki.drill.is_some() && blocked_during_joseki_drill(&action) {
+            self.set_status_bi(
+                "当前处于定式闯关模式，请先退出闯关再执行此操作",
+                "In Joseki drill mode; exit drill before running this action",
+            );
+            return;
+        }
+        if self.edit.active && blocked_during_edit(&action) {
+            self.set_status_bi(
+                "当前处于棋谱编辑模式，请先退出编辑再执行此操作",
+                "In Edit Mode; exit Edit Mode before running this action",
+            );
             return;
         }
         match action {
@@ -57,6 +78,8 @@ impl AppController {
                     self.play_dojo_move(coord);
                 } else if self.joseki.drill.is_some() {
                     self.play_joseki_branch(coord);
+                } else if self.edit.active {
+                    self.edit_apply_at(coord, false);
                 } else {
                     self.play_intersection(coord);
                 }
@@ -65,7 +88,10 @@ impl AppController {
                 if self.mode == AppMode::Play
                     && !self.game.tree.ordered_children(self.game.current).is_empty()
                 {
-                    self.set_status("正在回看历史手数，请先回到最新局面再停一手");
+                    self.set_status_bi(
+                        "正在回看历史手数，请先回到最新局面再停一手",
+                        "Reviewing history; return to latest position before passing",
+                    );
                     return;
                 }
                 if self.reject_move_too_fast() {
@@ -84,13 +110,14 @@ impl AppController {
                     Ok(node) => {
                         self.after_move_played(node);
                         if prev_was_pass && game_was_running {
-                            if !self.is_ogs_analysis_blocked() && self.engine.is_some() {
+                            if !self.is_ogs_analysis_blocked() && self.ensure_engine() {
                                 let mut opts = self.base_options(false);
                                 opts.visits = Some(2000);
                                 opts.priority = kata_core::PRIORITY_EXTRA_ANALYSIS;
                                 if self.request_node_analysis(node, opts) {
-                                    self.set_status(
+                                    self.set_status_bi(
                                         "双方连续停一手，正在进行 2000 探索终局数子结算…",
+                                        "Both players passed; running 2000-visit terminal scoring…",
                                     );
                                 }
                             }
@@ -100,7 +127,10 @@ impl AppController {
                             self.maybe_trigger_ai_turn();
                         }
                     }
-                    Err(e) => self.set_status(format!("非法虚着: {e}")),
+                    Err(e) => self.set_status_bi(
+                        format!("非法虚着: {e}"),
+                        format!("Illegal pass: {e}"),
+                    ),
                 }
             }
             UserAction::Resign => {
@@ -182,7 +212,10 @@ impl AppController {
             }
             UserAction::JumpToNode(id) => {
                 if let Err(e) = self.game.set_current_node(id) {
-                    self.set_status(format!("无法跳转: {e}"));
+                    self.set_status_bi(
+                        format!("无法跳转: {e}"),
+                        format!("Cannot jump to node: {e}"),
+                    );
                 } else {
                     self.clear_pending_ai();
                     self.animating_pv = None;
@@ -215,6 +248,7 @@ impl AppController {
             }
             UserAction::MakeMainline(id) => {
                 self.game.tree.make_mainline(id);
+                self.game.tree_gen += 1;
                 self.bump_board();
             }
             UserAction::DeleteBranch(id) => self.delete_branch_undoable(id),
@@ -224,7 +258,7 @@ impl AppController {
             UserAction::ToggleMode => self.toggle_mode(),
             UserAction::TogglePonder => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.pondering = !self.pondering;
@@ -261,16 +295,19 @@ impl AppController {
             }
             UserAction::ToggleInsertMode => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.animating_pv = None;
                 match self.game.toggle_insert_mode() {
                     Ok(copied) => {
                         if self.game.insert_mode {
-                            self.set_status("进入插入模式");
+                            self.set_status_bi("进入插入模式", "Entered insert mode");
                         } else if let Some(n) = copied {
-                            self.set_status(format!("插入模式结束，复制 {n} 手"));
+                            self.set_status_bi(
+                                format!("插入模式结束，复制 {n} 手"),
+                                format!("Finished insert mode ({n} move(s) copied)"),
+                            );
                         } else {
                             self.set_status("");
                         }
@@ -278,7 +315,10 @@ impl AppController {
                             self.mode = AppMode::Analyze;
                         }
                     }
-                    Err(e) => self.set_status(format!("插入模式失败: {e}")),
+                    Err(e) => self.set_status_bi(
+                        format!("插入模式失败: {e}"),
+                        format!("Insert mode failed: {e}"),
+                    ),
                 }
                 self.after_board_change();
                 self.bump_board();
@@ -291,40 +331,52 @@ impl AppController {
             UserAction::SetNote(note) => {
                 let node = self.game.current;
                 self.game.tree.node_mut(node).note = note;
+                self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
             }
             UserAction::NewGame(params) => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.new_game(params);
             }
             UserAction::LoadSgfFile(path) => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 if let Err(e) = self.load_sgf_file(&path) {
-                    self.set_status(format!("读取 SGF 失败: {e}"));
+                    self.set_status_bi(
+                        format!("读取 SGF 失败: {e}"),
+                        format!("Failed to load SGF: {e}"),
+                    );
                 }
             }
             UserAction::LoadSgfContent(content) => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 if let Err(e) = self.load_sgf_content(&content) {
-                    self.set_status(format!("解析 SGF 失败: {e}"));
+                    self.set_status_bi(
+                        format!("解析 SGF 失败: {e}"),
+                        format!("Failed to parse SGF: {e}"),
+                    );
                 }
             }
-            UserAction::SaveSgf(path) => {
-                if let Err(e) = self.save_sgf(&path) {
-                    self.set_status(format!("保存 SGF 失败: {e}"));
-                }
-            }
+            UserAction::SaveSgf(path) => match self.save_sgf(&path) {
+                Ok(()) => self.set_status_bi(
+                    format!("已保存棋谱：{}", path.display()),
+                    format!("Saved SGF: {}", path.display()),
+                ),
+                Err(e) => self.set_status_bi(
+                    format!("保存 SGF 失败: {e}"),
+                    format!("Failed to save SGF: {e}"),
+                ),
+            },
             UserAction::ApplyTsumegoFrame { ko, margin } => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.apply_tsumego_frame(ko, margin);
@@ -332,28 +384,27 @@ impl AppController {
             UserAction::UpdateEngineConfig(config) => self.update_engine_config(config),
             UserAction::RestartEngine => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 // M5-45: full rebuild — the old engine may be half-dead, so
                 // tear it down and go through `create_engine` again (possibly
                 // with a different backend), then redo any missing analyses
                 // (upstream `restart_engine`, __main__.py:224-236).
-                self.set_status("正在重启引擎…");
+                self.set_status_bi("正在重启引擎…", "Restarting engine…");
                 self.teardown_engine();
                 if self.ensure_engine() {
-                    self.set_status("引擎已重启");
+                    self.set_status_bi("引擎已重启", "Engine restarted");
                     self.analyze_all_nodes(true, false);
                 }
             }
             UserAction::ToggleTimerPause => {
                 // M8-38/M9-48: freeze / resume the play clocks.
                 self.timer_paused = !self.timer_paused;
-                self.set_status(if self.timer_paused {
-                    "计时已暂停"
-                } else {
-                    "计时已恢复"
-                });
+                self.set_status_bi(
+                    if self.timer_paused { "计时已暂停" } else { "计时已恢复" },
+                    if self.timer_paused { "Timer paused" } else { "Timer resumed" },
+                );
             }
             UserAction::PruneBranch(id) => {
                 // M2-13: drop every branch below `id`'s path (upstream
@@ -363,9 +414,12 @@ impl AppController {
                     self.setup_position = None;
                     self.after_board_change();
                     self.bump_board();
-                    self.set_status("已剪枝");
+                    self.set_status_bi("已剪枝", "Branch pruned");
                 } else {
-                    self.set_status("剪枝失败：无法剪枝根节点");
+                    self.set_status_bi(
+                        "剪枝失败：无法剪枝根节点",
+                        "Cannot prune root node",
+                    );
                 }
             }
             UserAction::PlayPvSequence(moves) => self.play_pv_sequence(moves),
@@ -394,11 +448,14 @@ impl AppController {
                 rewind,
             } => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 if let Err(e) = self.load_sgf_file_with_options(&path, fast_analysis, rewind) {
-                    self.set_status(format!("读取棋谱失败: {e}"));
+                    self.set_status_bi(
+                        format!("读取棋谱失败: {e}"),
+                        format!("Failed to load game file: {e}"),
+                    );
                 }
             }
             UserAction::EditGameRules {
@@ -410,7 +467,7 @@ impl AppController {
                 clear_cache,
             } => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.edit_game_rules(komi, handicap, ruleset, black_name, white_name, clear_cache);
@@ -425,25 +482,31 @@ impl AppController {
             // --- Phase A (RapaceGo + Zen fusion) ---
             UserAction::UnloadEngine => {
                 self.teardown_engine();
-                self.set_status("已卸载 KataGo 引擎，显存已释放");
+                self.set_status_bi(
+                    "已卸载 KataGo 引擎，显存已释放",
+                    "KataGo engine unloaded; VRAM released",
+                );
                 self.bump_board();
             }
             UserAction::RefreshEngine => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
-                self.set_status("急救刷新：正在重建引擎并恢复分析…");
+                self.set_status_bi(
+                    "急救刷新：正在重建引擎并恢复分析…",
+                    "Refreshing engine and resuming analysis…",
+                );
                 self.teardown_engine();
                 if self.ensure_engine() {
-                    self.set_status("引擎已刷新恢复");
+                    self.set_status_bi("引擎已刷新恢复", "Engine refreshed");
                     self.analyze_current(false);
                 }
                 self.bump_board();
             }
             UserAction::RequestTerminalScore => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.ensure_engine();
@@ -452,7 +515,10 @@ impl AppController {
                 opts.visits = Some(2000);
                 opts.priority = kata_core::PRIORITY_EXTRA_ANALYSIS;
                 if self.request_node_analysis(node, opts) {
-                    self.set_status("正在进行 2000 探索终局数子结算…");
+                    self.set_status_bi(
+                        "正在进行 2000 探索终局数子结算…",
+                        "Running 2000-visit terminal scoring…",
+                    );
                 }
             }
             UserAction::ToggleDraftMode => self.toggle_draft_mode(),
@@ -462,7 +528,7 @@ impl AppController {
             UserAction::RefreshRecords => self.refresh_records(),
             UserAction::OpenRecord(name) => {
                 if self.is_ogs_analysis_blocked() {
-                    self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+                    self.set_status(self.ogs_lock_message());
                     return;
                 }
                 self.open_record(&name);
@@ -480,15 +546,28 @@ impl AppController {
             UserAction::SaveCommentAtCurrent(comment) => self.save_comment_at_current(comment),
             UserAction::ExplainCurrentMove => self.explain_current_move(),
             UserAction::ExplainTopPicks => self.explain_top_picks(),
+            UserAction::ExplainDojoProblem => self.explain_dojo_problem(),
+            UserAction::ExplainJosekiContext => self.explain_joseki_context(),
+            UserAction::ExplainGameSummary => self.explain_game_summary(),
+            UserAction::ExplainDraftComparison => self.explain_draft_comparison(),
+            UserAction::ExplainContextSmart => self.explain_context_smart(),
             UserAction::CancelCoach => {
                 self.cancel_coach();
-                self.set_status("已停止讲棋生成");
+                self.set_status_bi("已停止讲棋生成", "Stopped coach generation");
             }
             UserAction::UpdateCoachConfig(cfg) => {
                 self.cancel_coach();
                 self.config.coach = cfg;
+                self.coach.last_error = None;
+                self.coach.probe_status = None;
+                self.coach.probe_is_error = false;
                 self.persist_config();
-                self.set_status("讲棋配置已保存");
+                self.set_status_bi("讲棋配置已保存", "Coach settings saved");
+            }
+            UserAction::UpdateShortcuts(map) => {
+                self.config.shortcuts = map;
+                self.persist_config();
+                self.set_status_bi("快捷键配置已保存", "Shortcuts saved");
             }
             // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
             UserAction::RequestProgressiveHint => self.request_progressive_hint(),
@@ -554,7 +633,8 @@ impl AppController {
                 } else {
                     root_node.set_property(key, trimmed);
                 }
-                self.set_status("棋手名称已更新");
+                self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+                self.set_status_bi("棋手名称已更新", "Player name updated");
                 self.bump_board();
             }
             UserAction::SetDojoBoardMode(enabled) => self.set_dojo_board_mode(enabled),
@@ -576,6 +656,291 @@ impl AppController {
             UserAction::StartOgsOAuthLogin => self.start_ogs_oauth_login(),
             UserAction::CancelOgsOAuthLogin => self.cancel_ogs_oauth_login(),
             UserAction::FetchOgsActiveGames => self.request_ogs_active_games(),
+            // --- Phase E (Qidao Batch 1+2 & Clean-Room FoxWQ) ---
+            UserAction::ToggleEditMode => {
+                let next = !self.edit.active;
+                self.set_edit_mode(next);
+            }
+            UserAction::SetEditMode(active) => self.set_edit_mode(active),
+            UserAction::SetEditTool(tool) => {
+                self.edit.tool = tool;
+                match tool {
+                    crate::actions::EditTool::BlackStone => {
+                        self.edit.manual_color = kata_core::Color::Black;
+                    }
+                    crate::actions::EditTool::WhiteStone => {
+                        self.edit.manual_color = kata_core::Color::White;
+                    }
+                    _ => {}
+                }
+                self.bump_board();
+            }
+            UserAction::SetEditLabel(label) => {
+                self.edit.next_label = label;
+            }
+            UserAction::EditApplyAt { coord, right_click } => {
+                self.edit_apply_at(coord, right_click);
+            }
+            UserAction::EditBeginStroke => self.edit_begin_stroke(),
+            UserAction::EditToggleManualStoneColor => self.edit_toggle_manual_color(),
+            UserAction::EditPaintStone { coord, color } => self.edit_paint_stone(coord, color),
+            UserAction::EditUndo => self.edit_undo(),
+            UserAction::EditRedo => self.edit_redo(),
+            UserAction::EditSetNodeName(name) => self.edit_set_node_name(name),
+            UserAction::EditToggleAnnotation(ann) => self.edit_toggle_annotation(ann),
+            UserAction::EditToggleMoveNumberReset => self.edit_toggle_move_number_reset(),
+            UserAction::SetMoveNumberMode { show, mode } => self.set_move_number_mode(show, mode),
+            UserAction::CycleMoveNumbers => {
+                use crate::actions::MoveNumberMode;
+                let (next_show, next_mode, zh, en) = if !self.show_move_numbers {
+                    (
+                        true,
+                        MoveNumberMode::Last(10),
+                        "手数显示：近 10 手",
+                        "Move numbers: last 10 moves",
+                    )
+                } else if self.move_number_mode == MoveNumberMode::Last(10) {
+                    (
+                        true,
+                        MoveNumberMode::All,
+                        "手数显示：全部",
+                        "Move numbers: all",
+                    )
+                } else {
+                    (
+                        false,
+                        MoveNumberMode::All,
+                        "手数显示：已关闭",
+                        "Move numbers: off",
+                    )
+                };
+                self.set_move_number_mode(next_show, next_mode);
+                self.set_status_bi(zh, en);
+            }
+            UserAction::EditTransformBoard(t) => self.edit_transform_board(t),
+            UserAction::EditTruncateToSetup => self.edit_truncate_to_setup(),
+            UserAction::JumpNote(delta) => self.jump_note(delta),
+            UserAction::SaveEditedToDojo {
+                title,
+                topic,
+                rank_label,
+                open_after,
+            } => self.save_edited_to_dojo(title, topic, rank_label, open_after),
+            UserAction::StartOnboardingTour => {
+                self.onboarding.reload_guide();
+                if !self.onboarding.guide.steps.is_empty() {
+                    self.onboarding.active = true;
+                    self.onboarding.step_index = 0;
+                    self.bump_board();
+                }
+            }
+            UserAction::OnboardingNext => {
+                let total = self.onboarding.total_steps();
+                if self.onboarding.step_index + 1 < total {
+                    self.onboarding.step_index += 1;
+                } else {
+                    self.complete_onboarding(false);
+                }
+            }
+            UserAction::OnboardingPrev => {
+                self.onboarding.step_index = self.onboarding.step_index.saturating_sub(1);
+            }
+            UserAction::OnboardingSkip => self.complete_onboarding(true),
+            UserAction::OnboardingFinish => self.complete_onboarding(false),
+            UserAction::EditClearBoard => self.edit_clear_board(),
+            UserAction::EditClearAllMarks => {
+                self.push_edit_undo_snapshot();
+                self.game.edit_clear_all_marks();
+                self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+                self.bump_board();
+                self.set_status_bi("已清除当前节点全部标记", "Cleared all marks on current node");
+            }
+            UserAction::EditSetNextPlayer(color) => {
+                self.push_edit_undo_snapshot();
+                self.game.edit_set_next_player(color);
+                if let Some(engine) = &self.engine {
+                    engine.on_new_game();
+                }
+                self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+                self.bump_board();
+            }
+            UserAction::UpdateGameMetadata(meta) => self.update_game_metadata(meta),
+            UserAction::SaveEngineProfile { name, profile } => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    self.set_status_bi("请输入引擎方案名称", "Enter a profile name");
+                    return;
+                }
+                let mut entry = profile.unwrap_or_else(|| {
+                    self.config
+                        .engine
+                        .snapshot_profile(String::new(), trimmed.to_string())
+                });
+                entry.name = trimmed.to_string();
+                if let Some(existing) = self
+                    .config
+                    .engine
+                    .profiles
+                    .iter_mut()
+                    .find(|p| (!entry.id.is_empty() && p.id == entry.id) || p.name == entry.name)
+                {
+                    let keep_id = existing.id.clone();
+                    entry.id = keep_id.clone();
+                    *existing = entry;
+                    self.config.engine.active_profile_id = keep_id;
+                } else {
+                    let mut n = self.config.engine.profiles.len() + 1;
+                    let id = loop {
+                        let candidate = format!("prof-{n}");
+                        if !self
+                            .config
+                            .engine
+                            .profiles
+                            .iter()
+                            .any(|p| p.id == candidate)
+                        {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    entry.id = id.clone();
+                    self.config.engine.profiles.push(entry);
+                    self.config.engine.active_profile_id = id;
+                }
+                self.persist_config();
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Info,
+                    format!("Saved engine profile: {trimmed}"),
+                    None,
+                );
+                self.set_status_bi(
+                    format!("已保存引擎方案：{trimmed}"),
+                    format!("Saved engine profile: {trimmed}"),
+                );
+            }
+            UserAction::SwitchEngineProfile(id) => {
+                let Some(profile) = self
+                    .config
+                    .engine
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .cloned()
+                else {
+                    return;
+                };
+                self.config.engine.apply_profile(&profile);
+                self.config.engine.active_profile_id = profile.id.clone();
+                self.persist_config();
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Info,
+                    format!("Switched engine profile: {}", profile.name),
+                    None,
+                );
+                if (self.engine.is_some() || !self.config.engine.lazy_start)
+                    && !self.is_ogs_analysis_blocked()
+                {
+                    self.teardown_engine();
+                    if self.ensure_engine() {
+                        self.analyze_current(true);
+                    }
+                }
+                self.set_status_bi(
+                    format!("已切换引擎方案：{}", profile.name),
+                    format!("Switched engine profile: {}", profile.name),
+                );
+                self.bump_board();
+            }
+            UserAction::DeleteEngineProfile(id) => {
+                let was_active = self.config.engine.active_profile_id == id;
+                self.config.engine.profiles.retain(|p| p.id != id);
+                if was_active {
+                    self.config.engine.active_profile_id.clear();
+                }
+                self.persist_config();
+                if was_active {
+                    self.set_status_bi(
+                        "已删除当前方案（引擎仍保持旧参数，切换或重启后生效）",
+                        "Deleted active profile (engine keeps current settings until switched/restarted)",
+                    );
+                } else {
+                    self.set_status_bi("已删除引擎方案", "Deleted engine profile");
+                }
+            }
+            UserAction::ClearEngineLogs => {
+                self.engine_log.clear();
+            }
+            UserAction::ToggleRawEngineLogs => {
+                self.engine_log.show_raw = !self.engine_log.show_raw;
+            }
+            UserAction::ToggleWinratePerspective => {
+                self.config.ui_state.winrate_perspective_current =
+                    !self.config.ui_state.winrate_perspective_current;
+                self.persist_config();
+                self.bump_board();
+            }
+            UserAction::ToggleMiniEvalBoard => {
+                self.config.ui_state.show_mini_eval_board =
+                    !self.config.ui_state.show_mini_eval_board;
+                self.persist_config();
+                self.bump_board();
+            }
+            UserAction::FoxStartSearch {
+                query,
+                opponent,
+                full_history,
+            } => self.fox_start_search(query, opponent, full_history),
+            UserAction::FoxCancelSearch => self.fox_cancel_search(),
+            UserAction::FoxToggleSelect(chessid) => self.fox_toggle_select(&chessid),
+            UserAction::FoxSelectAllFiltered(select) => self.fox_select_all(select),
+            UserAction::FoxDownloadSelected => {
+                let entries: Vec<_> = self
+                    .fox
+                    .results
+                    .iter()
+                    .filter(|e| self.fox.selected_ids.contains(&e.chessid))
+                    .cloned()
+                    .collect();
+                self.fox_start_download(entries, false);
+            }
+            UserAction::FoxDownloadSingle {
+                chessid,
+                open_after,
+            } => {
+                if let Some(entry) = self
+                    .fox
+                    .results
+                    .iter()
+                    .find(|e| e.chessid == chessid)
+                    .cloned()
+                {
+                    self.fox_start_download(vec![entry], open_after);
+                }
+            }
+            UserAction::FoxCancelDownload => self.fox_cancel_download(),
+            UserAction::UpdateAiStrategySettings { strategy, settings } => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(self.ogs_lock_message());
+                    return;
+                }
+                let entry = self
+                    .config
+                    .ai
+                    .strategies
+                    .entry(strategy.clone())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !entry.is_object() {
+                    *entry = serde_json::json!({});
+                }
+                if let (Some(dst), Some(src)) = (entry.as_object_mut(), settings.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                self.config.ui_state.ai_strategy = strategy;
+                self.persist_config();
+                self.bump_board();
+            }
         }
     }
 
@@ -672,6 +1037,7 @@ impl AppController {
         let minimal_use = self.config.timer.minimal_use as f64;
         minimal_use > 0.0
             && !self.timer_paused
+            && !self.in_isolated_board_mode()
             && self.mode == AppMode::Play
             && self.turn_start.is_some()
             && !self.game.player_info(self.game.next_player()).is_ai()
@@ -685,7 +1051,10 @@ impl AppController {
             return false;
         }
         // upstream: "Please use at least {num} seconds for your move"
-        self.set_status(format!("请思考 {} 秒再下棋", self.config.timer.minimal_use));
+        self.set_status_bi(
+            format!("请思考 {} 秒再下棋", self.config.timer.minimal_use),
+            format!("Please think at least {}s before moving", self.config.timer.minimal_use),
+        );
         self.push_sound(SoundEffect::Boing);
         true
     }
@@ -713,7 +1082,10 @@ impl AppController {
                     self.maybe_trigger_ai_turn();
                 }
             }
-            Err(e) => self.set_status(format!("非法落子: {e}")),
+            Err(e) => self.set_status_bi(
+                format!("非法落子: {e}"),
+                format!("Illegal move: {e}"),
+            ),
         }
     }
 
@@ -722,6 +1094,10 @@ impl AppController {
             self.set_status(crate::controller::OGS_LOCK_MESSAGE);
             return;
         }
+        if self.dojo.board_mode {
+            self.dojo.board_mode = false;
+        }
+        self.selfplaying = false;
         self.mode = match self.mode {
             AppMode::Play => AppMode::Analyze,
             AppMode::Analyze => AppMode::Play,
@@ -773,7 +1149,10 @@ impl AppController {
             OverlayKind::Policy => overlays.policy = !overlays.policy,
             OverlayKind::Ownership => overlays.ownership = !overlays.ownership,
             OverlayKind::Coordinates => self.show_coords = !self.show_coords,
-            OverlayKind::MoveNumbers => self.show_move_numbers = !self.show_move_numbers,
+            OverlayKind::MoveNumbers => {
+                self.show_move_numbers = !self.show_move_numbers;
+                self.config.trainer.show_move_numbers = self.show_move_numbers;
+            }
         }
         // Saved overlay toggles must survive a restart (P0-9).
         self.persist_config();
@@ -813,6 +1192,7 @@ impl AppController {
                 }
                 root_node.set_property("PL", "W");
             }
+            game.tree.initial_player = kata_core::Color::White;
             let mut rebuilt = kata_core::BoardState::new(size);
             let _ = rebuilt.rebuild_from_path(&game.tree, root);
             game.board = rebuilt;
@@ -850,26 +1230,38 @@ impl AppController {
         self.maybe_trigger_ai_turn();
     }
 
+    pub(crate) fn suspend_main_game_background(&mut self) {
+        self.clear_pending_ai();
+        self.selfplaying = false;
+        if self.pondering {
+            self.pondering = false;
+            if let Some(engine) = &self.engine {
+                engine.stop_pondering();
+            }
+        }
+        self.animating_pv = None;
+        self.pv_index = 0;
+        self.teaching_loss_grid = None;
+        self.setup_position = None;
+    }
+
     pub(crate) fn start_game(
         &mut self,
         game: Game,
         sgf_filename: Option<std::path::PathBuf>,
         mode: AppMode,
     ) {
-        self.pondering = false;
-        self.animating_pv = None;
-        self.pv_index = 0;
+        self.suspend_main_game_background();
         self.mode = mode;
         self.rotation = 0;
         self.hover_coord = None;
-        self.clear_pending_ai();
         // Reset in-flight coach state when replacing the active game.
         self.cancel_coach();
-        // Reset the turn timer / setup / teaching overlays.
+        // Reset the turn timer / play clocks / pause state.
         self.turn_start = None;
         self.move_start_elapsed = 0.0;
-        self.teaching_loss_grid = None;
-        self.setup_position = None;
+        self.timer_paused = false;
+        self.reset_clocks();
         self.force_overwrite_nodes.clear();
         self.rating.campaign_ai_kyu_override = None;
         self.clear_progressive_hint();
@@ -880,6 +1272,12 @@ impl AppController {
         self.joseki.explore_entered_draft = false;
         self.joseki.explore_title.clear();
         self.dojo.board_mode = false;
+        self.edit.active = false;
+        self.edit.clear_history();
+        self.edit.history_rev = self.edit.history_rev.wrapping_add(1);
+        self.records.active_name = None;
+        self.records.loaded_sig = None;
+        self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
         self.game = game;
         self.refresh_joseki();
         self.game.sgf_filename = sgf_filename;
@@ -900,16 +1298,17 @@ impl AppController {
         {
             let white = game.player_info_mut(kata_core::Color::White);
             white.player_type = kata_core::PlayerType::Ai;
-            white.subtype = "ai:rank".to_string();
+            white.subtype = "ai:p:rank".to_string();
         }
         self.config.ui_state.play_overlays.eval = true;
         self.config.ui_state.play_overlays.hints = true;
         self.start_game(game, None, AppMode::Play);
         // Set after `start_game` (which clears campaign overrides) so persisted `config.ai` stays untouched.
         self.rating.campaign_ai_kyu_override = Some(kyu_rank);
-        self.set_status(format!(
-            "已开启 {board_size} 路教学指导棋（恶手自动撤回，按 H 获取三阶提示）"
-        ));
+        self.set_status_bi(
+            format!("已开启 {board_size} 路教学指导棋（恶手自动撤回，按 H 获取三阶提示）"),
+            format!("Started {board_size}x{board_size} guided teaching game (auto-undo blunders, H for hints)"),
+        );
     }
 
     pub fn load_sgf_file(&mut self, path: &Path) -> Result<(), kata_core::CoreError> {
@@ -939,6 +1338,16 @@ impl AppController {
         self.records.active_name = None;
         self.records.loaded_sig = None;
         self.after_sgf_load_impl(fast, rewind);
+        let cur_move = self.game.tree.node(self.game.current).depth;
+        let total_moves = self.game.tree.line_end_depth(self.game.current);
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("SGF");
+        self.set_status_bi(
+            format!("已载入棋谱：{fname}（第 {cur_move}/{total_moves} 手）"),
+            format!("Loaded game: {fname} (move {cur_move}/{total_moves})"),
+        );
         // Remember the folder for the next load (upstream readfile callback,
         // __main__.py:611-614).
         if let Some(parent) = path.parent() {
@@ -979,6 +1388,7 @@ impl AppController {
         for node in self.game.tree.nodes_in_tree() {
             self.game.tree.load_sgf_analysis(node);
         }
+        self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
         // 2. Root player names / ranks.
         let root = self.game.tree.root;
         let (pb, pw, br, wr) = {
@@ -1002,10 +1412,11 @@ impl AppController {
                 info.sgf_rank = Some(rank);
             }
         }
-        // 3. Rewind to the start (upstream `load_sgf_rewind`, default on);
-        // with `rewind=false` jump to the END of the main line instead
-        // (`self.game.redo(999)`, __main__.py:597-598).
-        if rewind {
+        // 3. Honor `rewind` (`load_sgf_rewind`, default `false`). Setup-problem
+        // SGFs (root `AB`+`AW` without `HA >= 2`) stay at root so the initial
+        // puzzle diagram is shown without spoiling the answer; normal/handicap
+        // games jump to the end of the main line.
+        if rewind || self.game.tree.is_setup_problem() {
             let root = self.game.tree.root;
             let _ = self.game.set_current_node(root);
         } else {
@@ -1050,13 +1461,19 @@ impl AppController {
         // inserting before navigating", game.py:470-474) — the frame would be
         // grafted into the half-inserted line.
         if self.game.insert_mode {
-            self.set_status("请先完成插入模式再生成死活题框架");
+            self.set_status_bi(
+                "请先完成插入模式再生成死活题框架",
+                "Finish insert mode before applying a tsumego frame",
+            );
             return;
         }
         let result = match tsumego_frame_nodes(&self.game, ko, margin) {
             Ok(result) => result,
             Err(e) => {
-                self.set_status(format!("死活题框架失败: {e}"));
+                self.set_status_bi(
+                    format!("死活题框架失败: {e}"),
+                    format!("Tsumego frame failed: {e}"),
+                );
                 return;
             }
         };
@@ -1098,7 +1515,10 @@ impl AppController {
         }
         self.analyze_current(false);
         self.after_board_change();
-        self.set_status("死活题框架已附加（原棋谱保留，ROI 已限定）");
+        self.set_status_bi(
+            "死活题框架已附加（原棋谱保留，ROI 已限定）",
+            "Tsumego frame attached (original record kept; ROI set)",
+        );
         self.bump_board();
     }
 
@@ -1114,12 +1534,15 @@ impl AppController {
             if let Some(engine) = &self.engine {
                 engine.update_settings(&self.config.engine);
             }
-            self.set_status("引擎设置已更新");
+            self.set_status_bi("引擎设置已更新", "Engine settings updated");
             return;
         }
         self.teardown_engine();
         if self.ensure_engine() {
-            self.set_status("引擎配置已更新并重启");
+            self.set_status_bi(
+                "引擎配置已更新并重启",
+                "Engine config updated and restarted",
+            );
             self.analyze_current(true);
         }
     }
@@ -1247,7 +1670,10 @@ impl AppController {
             // cached trees for the old rules).
             self.teardown_engine();
             if self.ensure_engine() {
-                self.set_status("规则已修改，引擎已重建");
+                self.set_status_bi(
+                    "规则已修改，引擎已重建",
+                    "Rules updated; engine rebuilt",
+                );
                 self.analyze_all_nodes(false, true);
             }
         } else {
@@ -1258,7 +1684,10 @@ impl AppController {
             if let Some(engine) = &self.engine {
                 engine.on_new_game();
             }
-            self.set_status("规则已修改，重新分析整局");
+            self.set_status_bi(
+                "规则已修改，重新分析整局",
+                "Rules updated; re-analyzing full game",
+            );
             self.analyze_all_nodes(false, true);
         }
     }
@@ -1326,6 +1755,8 @@ impl AppController {
         self.joseki.health_checking = false;
         self.engine = None;
         self.pondering = false;
+        self.selfplaying = false;
+        self.coach.waiting_for_review_before_batch = false;
         self.clear_pending_ai();
         self.queries_remaining = 0;
         self.setup_position = None;
@@ -1334,6 +1765,11 @@ impl AppController {
         self.pv_index = 0;
         self.teaching_loss_grid = None;
         self.engine_status = EngineStatus::Stopped;
+        self.engine_log.push(
+            crate::controller::EngineLogCategory::Info,
+            "Engine stopped / torn down",
+            None,
+        );
     }
 }
 
@@ -1353,6 +1789,106 @@ fn engine_config_hot_update(old: &kata_core::EngineConfig, new: &kata_core::Engi
         && old.extra == new.extra
 }
 
+fn blocked_during_dojo_board(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::Pass
+            | UserAction::Resign
+            | UserAction::Undo(_)
+            | UserAction::Redo(_)
+            | UserAction::SwitchBranch(_)
+            | UserAction::ToggleCollapseBranch(_)
+            | UserAction::UndoToBranch
+            | UserAction::UndoToMainBranch
+            | UserAction::JumpToNode(_)
+            | UserAction::PrevMistake
+            | UserAction::NextMistake
+            | UserAction::PrevBlunder
+            | UserAction::NextBlunder
+            | UserAction::MakeMainline(_)
+            | UserAction::DeleteBranch(_)
+            | UserAction::UndoDeleteBranch
+            | UserAction::PruneBranch(_)
+            | UserAction::RequestAiMove
+            | UserAction::SelfplayToEnd
+            | UserAction::TogglePonder
+            | UserAction::ReAnalyzeGame { .. }
+            | UserAction::SelectRoi(_)
+            | UserAction::ToggleInsertMode
+            | UserAction::PlayPvSequence(_)
+            | UserAction::RequestTerminalScore
+            | UserAction::RequestProgressiveHint
+            | UserAction::ApplyTsumegoFrame { .. }
+            | UserAction::SetupPosition { .. }
+            | UserAction::RequestBatchCoach
+    ) || matches!(
+        action,
+        UserAction::AnalyzeExtra(kind) if !matches!(kind, ExtraAnalysisKind::Stop)
+    )
+}
+
+fn blocked_during_joseki_drill(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::Pass
+            | UserAction::Resign
+            | UserAction::Undo(_)
+            | UserAction::Redo(_)
+            | UserAction::SwitchBranch(_)
+            | UserAction::ToggleCollapseBranch(_)
+            | UserAction::UndoToBranch
+            | UserAction::UndoToMainBranch
+            | UserAction::JumpToNode(_)
+            | UserAction::PrevMistake
+            | UserAction::NextMistake
+            | UserAction::PrevBlunder
+            | UserAction::NextBlunder
+            | UserAction::MakeMainline(_)
+            | UserAction::DeleteBranch(_)
+            | UserAction::UndoDeleteBranch
+            | UserAction::PruneBranch(_)
+            | UserAction::RequestAiMove
+            | UserAction::SelfplayToEnd
+            | UserAction::TogglePonder
+            | UserAction::ReAnalyzeGame { .. }
+            | UserAction::SelectRoi(_)
+            | UserAction::ToggleInsertMode
+            | UserAction::PlayPvSequence(_)
+            | UserAction::RequestTerminalScore
+            | UserAction::RequestProgressiveHint
+            | UserAction::ApplyTsumegoFrame { .. }
+            | UserAction::SetupPosition { .. }
+            | UserAction::RequestBatchCoach
+    ) || matches!(
+        action,
+        UserAction::AnalyzeExtra(kind) if !matches!(kind, ExtraAnalysisKind::Stop)
+    )
+}
+
+fn blocked_during_edit(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::Pass
+            | UserAction::Resign
+            | UserAction::RequestAiMove
+            | UserAction::SelfplayToEnd
+            | UserAction::TogglePonder
+            | UserAction::ToggleMode
+            | UserAction::ReAnalyzeGame { .. }
+            | UserAction::SelectRoi(_)
+            | UserAction::ToggleInsertMode
+            | UserAction::PlayPvSequence(_)
+            | UserAction::RequestTerminalScore
+            | UserAction::RequestProgressiveHint
+            | UserAction::ApplyTsumegoFrame { .. }
+            | UserAction::SetupPosition { .. }
+            | UserAction::RequestBatchCoach
+    ) || matches!(
+        action,
+        UserAction::AnalyzeExtra(kind) if !matches!(kind, ExtraAnalysisKind::Stop)
+    )
+}
+
 /// M5-55: actions allowed while the contribute GUI lock is engaged
 /// (upstream message whitelist `katago_contribute / redo / undo /
 /// update_state / save_game / find_mistake` plus view-only toggles).
@@ -1361,6 +1897,7 @@ fn allowed_during_contribute(action: &UserAction) -> bool {
         action,
         UserAction::StopContribute
             | UserAction::ToggleContributePause
+            | UserAction::SetEditMode(false)
             | UserAction::Undo(_)
             | UserAction::Redo(_)
             | UserAction::JumpToNode(_)

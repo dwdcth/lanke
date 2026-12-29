@@ -9,7 +9,7 @@ use cpui::{ButtonVariant, IconName, Style, TableColumn, Ui};
 use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::cpui_compat::badge_pill;
+use crate::cpui_compat::{badge_pill, table_badge_pill};
 use crate::i18n::tr_ui;
 
 use super::DLG_RECORDS;
@@ -29,7 +29,13 @@ pub struct RecordsDraft {
     pub note_draft: String,
     pub black_draft: String,
     pub white_draft: String,
-    pub show_trash: bool,
+    /// 0 = local library, 1 = trash, 2 = FoxWQ public game search.
+    pub tab: usize,
+    pub fox_query: String,
+    pub fox_opponent: String,
+    pub fox_full_history: bool,
+    pub selected_library: Option<usize>,
+    pub selected_fox: Option<usize>,
 }
 
 impl RecordsDraft {
@@ -39,7 +45,8 @@ impl RecordsDraft {
         self.note_draft.clear();
         self.black_draft.clear();
         self.white_draft.clear();
-        self.show_trash = false;
+        self.selected_library = None;
+        self.tab = 0;
     }
 }
 
@@ -85,6 +92,15 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         state.file.migrate_records_request = true;
                     }
                     if ui
+                        .button(tr_ui(lang, "coach:batch_start"))
+                        .icon(IconName::Sparkle)
+                        .small()
+                        .clicked()
+                    {
+                        ui.close_dialog(DLG_RECORDS);
+                        ctrl.dispatch(UserAction::RequestBatchCoach);
+                    }
+                    if ui
                         .button(tr_ui(lang, "records:refresh"))
                         .icon(IconName::Refresh)
                         .small()
@@ -94,8 +110,8 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 });
 
-                // Segmented view switch: Library vs Trash.
-                let mut tab = usize::from(state.modals.records.show_trash);
+                // Segmented view switch: Library vs Trash vs FoxWQ Search.
+                let mut tab = state.modals.records.tab;
                 let lib_label = format!(
                     "{} ({})",
                     tr_ui(lang, "records:tab_library"),
@@ -106,15 +122,23 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     tr_ui(lang, "records:tab_trash"),
                     ctrl.records.trash_entries.len()
                 );
+                let fox_label = format!(
+                    "{} ({})",
+                    tr_ui(lang, "fox:tab"),
+                    ctrl.fox.results.len()
+                );
                 let switched = ui.segmented(&mut tab).small().w_fill().children(|g| {
                     g.item(0, lib_label);
                     g.item(1, trash_label);
+                    g.item(2, fox_label);
                 });
                 if switched {
-                    state.modals.records.show_trash = tab == 1;
+                    state.modals.records.tab = tab;
                 }
 
-                if state.modals.records.show_trash {
+                if state.modals.records.tab == 2 {
+                    fox_records_tab(ui, ctrl, state, lang);
+                } else if state.modals.records.tab == 1 {
                     if let Some(err) = ctrl.records.last_error.clone() {
                         ui.container(
                             Style::row()
@@ -126,7 +150,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .rounded(t.radius_sm),
                         )
                         .children(|ui| {
-                            ui.text(err).text_sm().text_color(t.danger).truncate();
+                            ui.text(err).selectable().text_sm().text_color(t.danger).truncate();
                         });
                     }
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -134,7 +158,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             "{} ({})",
                             tr_ui(lang, "records:tab_trash"),
                             ctrl.records.trash_entries.len()
-                        ))
+                        )).selectable()
                         .text_sm()
                         .muted();
                         ui.spacer();
@@ -176,7 +200,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ui.icon(IconName::Trash)
                                 .size(28)
                                 .text_color(t.muted_foreground);
-                            ui.text(tr_ui(lang, "records:trash_empty"))
+                            ui.text(tr_ui(lang, "records:trash_empty")).selectable()
                                 .text_sm()
                                 .muted();
                         });
@@ -204,10 +228,10 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 let item = &trash[idx];
                                 row.cell(|ui| {
                                     ui.key(format!("tr-name-{}", item.name), |ui| {
-                                        ui.text(item.name.clone()).text_sm().mono().truncate();
+                                        ui.text(item.name.clone()).selectable().text_sm().mono().truncate();
                                     });
                                 });
-                                row.text(format_file_size(item.size_bytes))
+                                row.text(format_file_size(item.size_bytes)).selectable()
                                     .text_sm()
                                     .mono()
                                     .muted();
@@ -283,7 +307,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             .rounded(t.radius_sm),
                     )
                     .children(|ui| {
-                        ui.text(err).text_sm().text_color(t.danger).truncate();
+                        ui.text(err).selectable().text_sm().text_color(t.danger).truncate();
                     });
                 }
 
@@ -325,7 +349,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         ui.icon(IconName::FolderOpen)
                             .size(28)
                             .text_color(t.muted_foreground);
-                        ui.text(tr_ui(lang, "records:empty")).text_sm().muted();
+                        ui.text(tr_ui(lang, "records:empty")).selectable().text_sm().muted();
                     });
                 } else {
                     let col_name = tr_ui(lang, "records:col_name");
@@ -349,9 +373,16 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     let badge_review = tr_ui(lang, "records:badge_review");
                     let badge_coach = tr_ui(lang, "records:badge_coach");
 
-                    ui.table(&columns, filtered.len())
+                    let mut selected = state
+                        .modals
+                        .records
+                        .selected_library
+                        .filter(|&i| i < filtered.len());
+                    let table_resp = ui
+                        .table(&columns, filtered.len())
                         .h(table_h)
                         .row_height(row_h)
+                        .selected(&mut selected)
                         .show(|row, idx| {
                             let entry = &filtered[idx];
                             let is_active = active_name.as_deref() == Some(entry.name.as_str());
@@ -372,14 +403,14 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             row.cell(|ui| {
                                 ui.row().gap(4).items_center().children(|ui| {
                                     if entry.has_review {
-                                        badge_pill(ui, &badge_review, t.success, t.foreground);
+                                        table_badge_pill(ui, &badge_review, t.success, t.foreground);
                                     }
                                     if entry.has_coach {
                                         let label = match entry.coach_version {
                                             Some(v) => format!("{badge_coach} v{v}"),
                                             None => badge_coach.clone(),
                                         };
-                                        badge_pill(ui, &label, t.accent, t.foreground);
+                                        table_badge_pill(ui, &label, t.accent, t.foreground);
                                     }
                                 });
                             });
@@ -420,6 +451,15 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 });
                             });
                         });
+                    state.modals.records.selected_library = selected;
+                    if pending_open.is_none()
+                        && pending_edit.is_none()
+                        && pending_delete.is_none()
+                        && let Some(idx) = table_resp.activated()
+                        && let Some(entry) = filtered.get(idx)
+                    {
+                        pending_open = Some(entry.name.clone());
+                    }
                 }
 
                 // Deferred actions executed outside `table.show(...)`.
@@ -457,12 +497,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         ui.text(format!(
                             "{}: {original_name}",
                             tr_ui(lang, "records:edit")
-                        ))
+                        )).selectable()
                         .text_sm()
                         .font_semibold()
                         .truncate();
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "records:col_name"))
+                            ui.text(tr_ui(lang, "records:col_name")).selectable()
                                 .text_sm()
                                 .w(68.0);
                             ui.text_input(&mut state.modals.records.rename_draft)
@@ -470,7 +510,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .mono();
                         });
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "records:col_players"))
+                            ui.text(tr_ui(lang, "records:col_players")).selectable()
                                 .text_sm()
                                 .w(68.0);
                             ui.text_input(&mut state.modals.records.black_draft)
@@ -481,7 +521,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .placeholder(tr_ui(lang, "white_player"));
                         });
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "records:col_note"))
+                            ui.text(tr_ui(lang, "records:col_note")).selectable()
                                 .text_sm()
                                 .w(68.0);
                             ui.text_input(&mut state.modals.records.note_draft)
@@ -527,4 +567,316 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 });
             });
         });
+}
+
+fn fox_records_tab(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: kata_core::Lang,
+) {
+    let t = ui.theme();
+    // Search input row.
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        ui.text_input(&mut state.modals.records.fox_query)
+            .w_fill()
+            .placeholder(tr_ui(lang, "fox:query_hint"));
+        ui.text_input(&mut state.modals.records.fox_opponent)
+            .w(150.0)
+            .placeholder(tr_ui(lang, "fox:opponent_hint"));
+        if ctrl.fox.searching {
+            if ui
+                .button(tr_ui(lang, "fox:stop"))
+                .icon(IconName::Stop)
+                .small()
+                .variant(ButtonVariant::Danger)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FoxCancelSearch);
+            }
+        } else if ui
+            .button(tr_ui(lang, "fox:search"))
+            .icon(IconName::Search)
+            .small()
+            .primary()
+            .clicked()
+        {
+            let q = state.modals.records.fox_query.clone();
+            let opp = state.modals.records.fox_opponent.clone();
+            let full = state.modals.records.fox_full_history;
+            ctrl.dispatch(UserAction::FoxStartSearch {
+                query: q,
+                opponent: opp,
+                full_history: full,
+            });
+        }
+    });
+
+    // Mode switch + user profile summary.
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let mut mode = usize::from(state.modals.records.fox_full_history);
+        let m_latest = tr_ui(lang, "fox:mode_latest");
+        let m_history = tr_ui(lang, "fox:mode_history");
+        let changed = ui.segmented(&mut mode).small().children(|g| {
+            g.item(0, m_latest);
+            g.item(1, m_history);
+        });
+        if changed {
+            state.modals.records.fox_full_history = mode == 1;
+        }
+        if ctrl.fox.searching {
+            ui.spinner();
+        }
+        if let Some(user) = &ctrl.fox.user {
+            let rank = kata_engine::format_fox_rank(user.dan);
+            let label = if rank.is_empty() {
+                format!("{} · {}", user.username, user.uid)
+            } else {
+                format!(
+                    "{} ({rank}) · {}W/{}L",
+                    user.username, user.total_win, user.total_loss
+                )
+            };
+            badge_pill(ui, &label, t.accent, t.foreground);
+        } else if !ctrl.fox.search_status.is_empty() {
+            ui.text(ctrl.fox.search_status.clone())
+                .selectable()
+                .text_size(11.0)
+                .muted()
+                .truncate();
+        }
+    });
+
+    // Batch download toolbar.
+    let sel_count = ctrl.fox.selected_ids.len();
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        if ui
+            .button(tr_ui(lang, "fox:select_all"))
+            .small()
+            .ghost()
+            .disabled(ctrl.fox.results.is_empty())
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::FoxSelectAllFiltered(true));
+        }
+        if ui
+            .button(tr_ui(lang, "fox:clear_sel"))
+            .small()
+            .ghost()
+            .disabled(sel_count == 0)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::FoxSelectAllFiltered(false));
+        }
+        ui.spacer();
+        if ctrl.fox.downloading {
+            let progress = tr_ui(lang, "fox:dl_progress")
+                .replace("{done}", &ctrl.fox.download_done.to_string())
+                .replace("{total}", &ctrl.fox.download_total.to_string())
+                .replace("{skip}", &ctrl.fox.download_skipped.to_string())
+                .replace("{err}", &ctrl.fox.download_failed.to_string());
+            badge_pill(ui, &progress, t.warning, t.foreground);
+            if ui
+                .button(tr_ui(lang, "fox:stop"))
+                .small()
+                .variant(ButtonVariant::Danger)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FoxCancelDownload);
+            }
+        } else {
+            let dl_label = format!("{} ({sel_count})", tr_ui(lang, "fox:download_sel"));
+            if ui
+                .button(dl_label)
+                .icon(IconName::Download)
+                .small()
+                .primary()
+                .disabled(sel_count == 0)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FoxDownloadSelected);
+            }
+        }
+    });
+
+    if let Some(err) = ctrl.fox.last_error.clone() {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .px(8)
+                .py(6)
+                .bg(t.danger.alpha(0.12))
+                .border(1, t.danger.alpha(0.45))
+                .rounded(t.radius_sm),
+        )
+        .children(|ui| {
+            ui.text(err).selectable().text_sm().text_color(t.danger);
+        });
+    }
+
+    // P2-19: build downloaded chessid set once per frame instead of scanning per row.
+    let downloaded_ids: std::collections::HashSet<&str> = ctrl
+        .records
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let stem = e.name.strip_suffix(".sgf")?;
+            stem.rsplit_once('_').map(|(_, id)| id)
+        })
+        .collect();
+    let is_downloading = ctrl.fox.downloading;
+    let ogs_blocked = ctrl.is_ogs_analysis_blocked();
+    let entries = &ctrl.fox.results;
+    let selected = &ctrl.fox.selected_ids;
+    let mut toggle_id: Option<String> = None;
+    let mut download_one: Option<(String, bool)> = None;
+
+    if entries.is_empty() {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .h(180)
+                .items_center()
+                .justify_center()
+                .gap(6)
+                .bg(t.muted)
+                .border(1, t.border)
+                .rounded(t.radius),
+        )
+        .children(|ui| {
+            ui.icon(IconName::Globe)
+                .size(28)
+                .text_color(t.muted_foreground);
+            ui.text(tr_ui(lang, "fox:empty"))
+                .selectable()
+                .text_sm()
+                .muted();
+        });
+    } else {
+        let col_players = tr_ui(lang, "fox:col_players");
+        let col_result = tr_ui(lang, "fox:col_result");
+        let col_moves = tr_ui(lang, "fox:col_moves");
+        let col_date = tr_ui(lang, "fox:col_date");
+        let col_ops = tr_ui(lang, "fox:col_ops");
+        let save_lbl = tr_ui(lang, "fox:download_one");
+        let review_lbl = tr_ui(lang, "fox:open_review");
+        let saved_lbl = tr_ui(lang, "fox:downloaded_badge");
+        let columns = [
+            TableColumn::new("").w(34.0),
+            TableColumn::new(&col_players),
+            TableColumn::new(&col_result).w(72.0),
+            TableColumn::new(&col_moves).w(52.0),
+            TableColumn::new(&col_date).w(92.0),
+            TableColumn::new(&col_ops).w(150.0),
+        ];
+        let row_h = 34.0;
+        let table_h = ((entries.len() as f32) * row_h + 36.0).clamp(180.0, 380.0);
+        let mut fox_selected = state
+            .modals
+            .records
+            .selected_fox
+            .filter(|&i| i < entries.len());
+        let table_resp = ui
+            .table(&columns, entries.len())
+            .h(table_h)
+            .row_height(row_h)
+            .selected(&mut fox_selected)
+            .show(|row, idx| {
+                let item = &entries[idx];
+                let is_sel = selected.contains(&item.chessid);
+                let is_saved = downloaded_ids.contains(item.chessid.as_str());
+                row.cell(|ui| {
+                    ui.key(format!("fox-sel-{}", item.chessid), |ui| {
+                        let mut checked = is_sel;
+                        ui.checkbox(&mut checked, "");
+                        if checked != is_sel {
+                            toggle_id = Some(item.chessid.clone());
+                        }
+                    });
+                });
+                let pair = if item.white_name.is_empty() {
+                    item.title.clone()
+                } else {
+                    format!("{} vs {}", item.black_name, item.white_name)
+                };
+                row.text(pair).text_sm().truncate();
+                row.text(if item.result_text.is_empty() {
+                    "-".to_string()
+                } else {
+                    item.result_text.clone()
+                })
+                .text_sm()
+                .mono();
+                row.text(if item.move_count == 0 {
+                    "-".to_string()
+                } else {
+                    item.move_count.to_string()
+                })
+                .text_sm()
+                .mono()
+                .muted();
+                let date_short: String = item.end_time.chars().take(10).collect();
+                row.text(if date_short.is_empty() {
+                    "-".to_string()
+                } else {
+                    date_short
+                })
+                .text_size(11.0)
+                .mono()
+                .muted();
+                row.cell(|ui| {
+                    ui.key(format!("fox-row-{}", item.chessid), |ui| {
+                        ui.row().gap(4).items_center().children(|ui| {
+                            if is_saved {
+                                table_badge_pill(ui, &saved_lbl, t.success, t.foreground);
+                            } else if ui
+                                .button(&save_lbl)
+                                .small()
+                                .ghost()
+                                .disabled(is_downloading)
+                                .clicked()
+                            {
+                                download_one = Some((item.chessid.clone(), false));
+                            }
+                            if ui
+                                .button(&review_lbl)
+                                .small()
+                                .primary()
+                                .disabled(is_downloading)
+                                .clicked()
+                            {
+                                download_one = Some((item.chessid.clone(), true));
+                            }
+                        });
+                    });
+                });
+            });
+        state.modals.records.selected_fox = fox_selected;
+        if download_one.is_none()
+            && toggle_id.is_none()
+            && !is_downloading
+            && let Some(idx) = table_resp.activated()
+            && let Some(item) = entries.get(idx)
+        {
+            download_one = Some((item.chessid.clone(), true));
+        }
+    }
+
+    if let Some(id) = toggle_id {
+        ctrl.dispatch(UserAction::FoxToggleSelect(id));
+    }
+    if let Some((chessid, open_after)) = download_one {
+        ctrl.dispatch(UserAction::FoxDownloadSingle {
+            chessid,
+            open_after,
+        });
+        if open_after && !ogs_blocked {
+            ui.close_dialog(DLG_RECORDS);
+        }
+    }
+
+    ui.text(tr_ui(lang, "fox:disclaimer"))
+        .selectable()
+        .text_size(11.0)
+        .muted();
 }

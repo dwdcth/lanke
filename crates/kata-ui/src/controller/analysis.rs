@@ -40,11 +40,11 @@ impl AppController {
     /// when no engine is available.
     pub fn request_node_analysis(&mut self, node: NodeId, opts: QueryOptions) -> bool {
         if self.is_ogs_analysis_blocked() {
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return false;
         }
         if !self.ensure_engine() {
-            self.set_status("引擎未启动，无法分析");
+            self.set_status_bi("引擎未启动，无法分析", "Engine stopped; cannot analyze");
             return false;
         }
         let engine = self.engine.clone().expect("engine ensured");
@@ -74,7 +74,10 @@ impl AppController {
                 true
             }
             Err(e) => {
-                self.set_status(format!("分析请求失败: {e}"));
+                self.set_status_bi(
+                    format!("分析请求失败: {e}"),
+                    format!("Analysis request failed: {e}"),
+                );
                 false
             }
         }
@@ -108,7 +111,7 @@ impl AppController {
     pub(crate) fn request_ponder(&mut self) -> bool {
         if self.is_ogs_analysis_blocked() {
             self.pondering = false;
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return false;
         }
         let node = self.game.current;
@@ -132,7 +135,10 @@ impl AppController {
         opts.region_of_interest = self.game.region_of_interest;
         let visits_str = visits.to_string();
         if self.request_node_analysis(node, opts) {
-            self.set_status(format!("追加分析: {visits_str} 计算量"));
+            self.set_status_bi(
+                format!("追加分析: {visits_str} 计算量"),
+                format!("Extra analysis: {visits_str} visits"),
+            );
         }
     }
 
@@ -142,7 +148,10 @@ impl AppController {
         let node = self.game.current;
         let analysis = &self.game.tree.node(node).analysis;
         if !analysis.is_complete() {
-            self.set_status("请先等待当前分析完成");
+            self.set_status_bi(
+                "请先等待当前分析完成",
+                "Wait for current analysis to finish first",
+            );
             return;
         }
         let visits = analysis
@@ -169,7 +178,10 @@ impl AppController {
                 self.request_node_analysis(node, opts);
             }
         }
-        self.set_status(format!("均衡分析: {visits} 计算量"));
+        self.set_status_bi(
+            format!("均衡分析: {visits} 计算量"),
+            format!("Equalizing analysis: {visits} visits"),
+        );
     }
 
     /// "Sweep": quickly analyze every plausible move from the current node.
@@ -218,7 +230,10 @@ impl AppController {
             opts.next_move = Some(mv);
             self.request_node_analysis(node, opts);
         }
-        self.set_status(format!("扫描分析: {visits} 计算量"));
+        self.set_status_bi(
+            format!("扫描分析: {visits} 计算量"),
+            format!("Sweep analysis: {visits} visits"),
+        );
     }
 
     /// "Find alternatives": re-analyze the position while avoiding known moves.
@@ -229,7 +244,7 @@ impl AppController {
         opts.time_limit = false;
         opts.find_alternatives = true;
         self.request_node_analysis(node, opts);
-        self.set_status("寻找替代着法");
+        self.set_status_bi("寻找替代着法", "Searching alternative moves");
     }
 
     pub(crate) fn stop_all_analysis(&mut self) {
@@ -244,7 +259,7 @@ impl AppController {
             // Bulk-cancel every outstanding query, whole-game queues too.
             engine.terminate_all();
         }
-        self.set_status("已停止分析");
+        self.set_status_bi("已停止分析", "Analysis stopped");
     }
 
     pub(crate) fn reset_current_analysis(&mut self) {
@@ -254,7 +269,7 @@ impl AppController {
         }
         self.game.tree.node_mut(node).analysis.clear();
         self.analyze_node(node, false, PRIORITY_DEFAULT);
-        self.set_status("已重置当前分析");
+        self.set_status_bi("已重置当前分析", "Current analysis reset");
     }
 
     /// Re-analyze the whole game (optionally only mistakes / a move range).
@@ -269,7 +284,7 @@ impl AppController {
         move_range: Option<(usize, usize)>,
     ) {
         if self.is_ogs_analysis_blocked() {
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         // Upstream swaps a reversed range (game.py:616-617).
@@ -308,8 +323,14 @@ impl AppController {
             }
         }
         match move_range {
-            Some((a, b)) => self.set_status(format!("区间分析 {a}-{b}: {visits} 计算量")),
-            None => self.set_status(format!("整局分析: {visits} 计算量")),
+            Some((a, b)) => self.set_status_bi(
+                format!("区间分析 {a}-{b}: {visits} 计算量"),
+                format!("Analyzing moves {a}-{b}: {visits} visits"),
+            ),
+            None => self.set_status_bi(
+                format!("整局分析: {visits} 计算量"),
+                format!("Analyzing full game: {visits} visits"),
+            ),
         }
     }
 
@@ -344,7 +365,10 @@ impl AppController {
         if self.ai_registry.get(&strategy_key).is_none() {
             let unknown = strategy_key;
             strategy_key = "ai:default".to_string();
-            self.set_status(format!("未知 AI 策略 {unknown}，回退 ai:default"));
+            self.set_status_bi(
+                format!("未知 AI 策略 {unknown}，回退 ai:default"),
+                format!("Unknown AI strategy {unknown}; falling back to ai:default"),
+            );
         }
         let mut settings = self.config.ai.settings_for(&strategy_key);
         if strategy_key == "ai:p:rank"
@@ -367,7 +391,10 @@ impl AppController {
                 .is_some_and(|e| e.capabilities().human_model_configured == Some(false))
         {
             let label = kata_core::tr(self.config.general.parsed_lang(), &strategy_key);
-            self.set_status(format!("AI 策略 {label} 需要人类模型，但引擎未配置"));
+            self.set_status_bi(
+                format!("AI 策略 {label} 需要人类模型，但引擎未配置"),
+                format!("AI strategy {label} requires a human model"),
+            );
             self.clear_pending_ai();
             self.selfplaying = false;
             return AiStep::Stopped;
@@ -383,7 +410,7 @@ impl AppController {
             let analysis = &self.game.tree.node(node).analysis;
             if analysis.exists() && !analysis.is_complete() {
                 self.pending_ai_node = Some(node);
-                self.set_status("AI 思考中…");
+                self.set_status_bi("AI 思考中…", "AI thinking…");
                 return AiStep::Queried;
             }
         }
@@ -399,7 +426,10 @@ impl AppController {
             Ok(AiMovePlan::NeedQuery { opts, .. }) => {
                 self.pending_ai_node = None;
                 if !self.ensure_engine() {
-                    self.set_status("引擎未启动，无法生成 AI 着法");
+                    self.set_status_bi(
+                        "引擎未启动，无法生成 AI 着法",
+                        "Engine stopped; cannot generate AI move",
+                    );
                     self.selfplaying = false;
                     return AiStep::Stopped;
                 }
@@ -416,7 +446,10 @@ impl AppController {
                         AiStep::Queried
                     }
                     Err(e) => {
-                        self.set_status(format!("AI 分析请求失败: {e}"));
+                        self.set_status_bi(
+                            format!("AI 分析请求失败: {e}"),
+                            format!("AI query failed: {e}"),
+                        );
                         AiStep::Stopped
                     }
                 }
@@ -433,13 +466,16 @@ impl AppController {
                     return AiStep::Stopped;
                 }
                 self.pending_ai_node = Some(node);
-                self.set_status("AI 思考中…");
+                self.set_status_bi("AI 思考中…", "AI thinking…");
                 AiStep::Queried
             }
             Err(e) => {
                 self.pending_ai_node = None;
                 self.selfplaying = false;
-                self.set_status(format!("AI 策略错误: {e}"));
+                self.set_status_bi(
+                    format!("AI 策略错误: {e}"),
+                    format!("AI strategy error: {e}"),
+                );
                 AiStep::Stopped
             }
         }
@@ -456,10 +492,10 @@ impl AppController {
             self.status_message.clear();
         }
         if self.game.current != node {
-            self.set_status(format!(
-                "AI 着法已丢弃（局面已变化）: {}",
-                decision.mv.to_gtp()
-            ));
+            self.set_status_bi(
+                format!("AI 着法已丢弃（局面已变化）: {}", decision.mv.to_gtp()),
+                format!("Discarding AI move (position changed): {}", decision.mv.to_gtp()),
+            );
             self.selfplaying = false;
             return AiStep::Stopped;
         }
@@ -479,7 +515,10 @@ impl AppController {
                 Some(child)
             }
             Err(e) => {
-                self.set_status(format!("AI 落子非法: {e}"));
+                self.set_status_bi(
+                    format!("AI 落子非法: {e}"),
+                    format!("Illegal AI move: {e}"),
+                );
                 None
             }
         };
@@ -488,6 +527,18 @@ impl AppController {
             return AiStep::Stopped;
         };
         self.game.tree.node_mut(child).ai_thoughts = decision.thoughts;
+        let ai_color = self
+            .game
+            .tree
+            .node(child)
+            .primary_move()
+            .map(|m| m.player.as_str())
+            .unwrap_or("?");
+        self.engine_log.push(
+            crate::controller::EngineLogCategory::Play,
+            format!("AI {ai_color} -> {}", decision.mv.to_gtp()),
+            None,
+        );
         self.after_move_played(child);
         if self.game.end_result().is_some() {
             self.selfplaying = false;
@@ -503,7 +554,7 @@ impl AppController {
     pub fn request_ai_move(&mut self, node: NodeId) {
         if self.is_ogs_analysis_blocked() {
             self.selfplaying = false;
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         if self.selfplaying {
@@ -519,7 +570,7 @@ impl AppController {
                 }
             }
             self.selfplaying = false;
-            self.set_status("自弈已结束");
+            self.set_status_bi("自弈已结束", "Self-play finished");
         } else {
             self.ai_move_once(node);
         }
@@ -537,6 +588,8 @@ impl AppController {
             || self.joseki.drill.is_some()
             || self.joseki.explore_mode
             || self.dojo.board_mode
+            || self.game.is_in_draft()
+            || self.setup_position.is_some()
             || self.game.end_result().is_some()
             || !self
                 .game
@@ -630,9 +683,24 @@ impl AppController {
                     self.pending_ai_query = None;
                 }
                 self.pending_ai_node = None;
-                self.set_status(format!("分析错误: {message}"));
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Error,
+                    format!("Query error ({query_id:?}): {message}"),
+                    None,
+                );
+                self.set_status_bi(
+                    format!("分析错误: {message}"),
+                    format!("Analysis error: {message}"),
+                );
             }
             EngineEvent::StatusChanged { status, .. } => {
+                let cat = if matches!(status, EngineStatus::Error(_)) {
+                    crate::controller::EngineLogCategory::Error
+                } else {
+                    crate::controller::EngineLogCategory::Info
+                };
+                self.engine_log
+                    .push(cat, format!("Status -> {status:?}"), None);
                 self.engine_status = status;
             }
             EngineEvent::EngineError {
@@ -641,6 +709,11 @@ impl AppController {
                 engine_type,
                 allow_recovery,
             } => {
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Error,
+                    format!("Engine error ({engine_type}): {message}"),
+                    code.clone(),
+                );
                 self.pondering = false;
                 self.coach.waiting_for_review_before_batch = false;
                 self.clear_pending_ai();
@@ -653,17 +726,43 @@ impl AppController {
                         allow_recovery: true,
                     });
                 } else {
-                    self.set_status(format!("引擎错误: {message}"));
+                    self.set_status_bi(
+                        format!("引擎错误: {message}"),
+                        format!("Engine error: {message}"),
+                    );
                 }
             }
-            EngineEvent::StderrLine(_) => {}
+            EngineEvent::StderrLine(line) => {
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("error") || lower.contains("warn") || lower.contains("fail") {
+                    self.engine_log.push(
+                        crate::controller::EngineLogCategory::Warning,
+                        line,
+                        None,
+                    );
+                } else if self.engine_log.show_raw {
+                    self.engine_log.push(
+                        crate::controller::EngineLogCategory::Raw,
+                        "stderr",
+                        Some(line),
+                    );
+                }
+            }
             EngineEvent::QueriesRemaining(n) => {
                 self.queries_remaining = n;
             }
             EngineEvent::RemoteWarning(message) => {
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Warning,
+                    format!("Remote warning: {message}"),
+                    None,
+                );
                 // Remote engines report transient trouble (rate limits etc.)
                 // without dying — surface it in the status line only.
-                self.set_status(format!("远程引擎警告: {message}"));
+                self.set_status_bi(
+                    format!("远程引擎警告: {message}"),
+                    format!("Remote engine warning: {message}"),
+                );
             }
         }
     }
@@ -684,11 +783,12 @@ impl AppController {
         if self.is_ogs_analysis_blocked() {
             return;
         }
-        // Discard results from a previous game / terminated generation.
-        if let Some(engine) = &self.engine
-            && generation != engine.generation()
-        {
-            return;
+        // Discard results from a previous game / terminated generation, and veto
+        // post-teardown results even after `self.engine` becomes `None`.
+        match &self.engine {
+            Some(engine) if generation != engine.generation() => return,
+            None if self.engine_instance_epoch > 0 => return,
+            _ => {}
         }
         // Bounds guard: `exit_draft` / tree replacements can shrink `nodes`
         // while an older query is still in flight.
@@ -724,9 +824,33 @@ impl AppController {
                     region_of_interest,
                     partial,
                 );
+                if !partial {
+                    self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+                }
             }
             if !partial {
                 self.update_visit_rate(node_id);
+                let best = response
+                    .move_infos
+                    .first()
+                    .map(|m| m.move_gtp.as_str())
+                    .unwrap_or("-");
+                let score = response
+                    .root_info
+                    .as_ref()
+                    .map(|r| r.score_lead)
+                    .unwrap_or(0.0);
+                let detail = self.engine_log.show_raw.then(|| {
+                    serde_json::to_string(&response).unwrap_or_default()
+                });
+                self.engine_log.push(
+                    crate::controller::EngineLogCategory::Analysis,
+                    format!(
+                        "node={} visits={incoming_visits} score={score:+.1} best={best}",
+                        node_id.0
+                    ),
+                    detail,
+                );
             }
             // M7-04: once the "find alternatives" result is merged, refine
             // every known candidate that is still below `fast_visits` so the
@@ -759,6 +883,14 @@ impl AppController {
             && !partial
             && let Some(pending) = self.pending_ai_query.clone()
         {
+            if self.dojo.board_mode
+                || self.joseki.drill.is_some()
+                || self.joseki.explore_mode
+            {
+                self.pending_ai_query = None;
+                self.selfplaying = false;
+                return;
+            }
             let settings = self.config.ai.settings_for(&pending.strategy_key);
             let mut rng = rand::thread_rng();
             let analysis = standalone_analysis(&response);
@@ -782,7 +914,10 @@ impl AppController {
                 }
                 Err(e) => {
                     self.pending_ai_query = None;
-                    self.set_status(format!("AI 选择着法失败: {e}"));
+                    self.set_status_bi(
+                        format!("AI 选择着法失败: {e}"),
+                        format!("AI move selection failed: {e}"),
+                    );
                 }
             }
         }
@@ -793,6 +928,7 @@ impl AppController {
         let mut teaching_undid = false;
         if !partial
             && !pending_ai
+            && !self.in_isolated_board_mode()
             && self.mode == AppMode::Play
             && node_id == self.game.current
             && let Some(mv) = self.game.tree.node(node_id).primary_move()
@@ -804,7 +940,10 @@ impl AppController {
             if let Some(true) = self.game.analyze_undo(node_id, &trainer) {
                 let label = mv.to_gtp();
                 self.pending_ai_node = None;
-                self.set_status(format!("教学模式: 收回 {label}（失误过大）"));
+                self.set_status_bi(
+                    format!("教学模式: 收回 {label}（失误过大）"),
+                    format!("Teaching mode: undid {label} (mistake too large)"),
+                );
                 teaching_undid = true;
                 // Z12: immediately attach a Tier-1 5x5 focus-box hint (no coord leak).
                 if let Some(parent) = self.game.tree.node(node_id).parent {
@@ -850,14 +989,23 @@ impl AppController {
                 .as_ref()
                 .is_some_and(|s| s.current == node_id)
         {
-            self.advance_setup_position(node_id);
+            if self.in_isolated_board_mode() {
+                self.setup_position = None;
+            } else {
+                self.advance_setup_position(node_id);
+            }
             return;
         }
         // Resume deferred AI turn once standard analysis completes.
         if !partial && !pending_ai && !teaching_undid {
             if self.pending_ai_node == Some(node_id) {
                 self.pending_ai_node = None;
-                if node_id == self.game.current && self.game.end_result().is_none() {
+                if !self.dojo.board_mode
+                    && self.joseki.drill.is_none()
+                    && !self.joseki.explore_mode
+                    && node_id == self.game.current
+                    && self.game.end_result().is_none()
+                {
                     self.request_ai_move(node_id);
                 }
             } else if self.mode == AppMode::Play
@@ -897,7 +1045,10 @@ impl AppController {
         {
             let _ = self.game.set_current_node(node);
             self.setup_position = None;
-            self.set_status(format!("摆局完成：共 {depth} 手"));
+            self.set_status_bi(
+                format!("摆局完成：共 {depth} 手"),
+                format!("Setup position finished ({depth} moves)"),
+            );
             self.bump_board();
             return;
         }
@@ -921,19 +1072,28 @@ impl AppController {
         );
         let Some(pick) = pick else {
             self.setup_position = None;
-            self.set_status("摆局失败：无候选着法");
+            self.set_status_bi(
+                "摆局失败：无候选着法",
+                "Setup position failed: no candidates",
+            );
             return;
         };
         let next = self.game.tree.next_player(node);
         let Ok(mv) = Move::from_gtp(&pick.move_gtp, next) else {
             self.setup_position = None;
-            self.set_status(format!("摆局失败：非法着法 {}", pick.move_gtp));
+            self.set_status_bi(
+                format!("摆局失败：非法着法 {}", pick.move_gtp),
+                format!("Setup position failed: illegal move {}", pick.move_gtp),
+            );
             return;
         };
         if mv.is_pass() {
             let _ = self.game.set_current_node(node);
             self.setup_position = None;
-            self.set_status("摆局完成（AI 选择虚着）");
+            self.set_status_bi(
+                "摆局完成（AI 选择虚着）",
+                "Setup position finished (AI passed)",
+            );
             self.bump_board();
             return;
         }
@@ -957,17 +1117,19 @@ impl AppController {
         self.game.tree.node_mut(child).ai_thoughts = thoughts;
         if self.game.set_current_node(child).is_err() {
             self.setup_position = None;
-            self.set_status("摆局失败：无法推进局面");
+            self.set_status_bi(
+                "摆局失败：无法推进局面",
+                "Setup position failed: cannot advance node",
+            );
             return;
         }
         if let Some(s) = &mut self.setup_position {
             s.current = child;
         }
-        self.set_status(format!(
-            "由AI自我对弈产生对局：{}/{}手完成。",
-            depth + 1,
-            setup.until_move
-        ));
+        self.set_status_bi(
+            format!("由AI自我对弈产生对局：{}/{}手完成。", depth + 1, setup.until_move),
+            format!("AI setup self-play: {}/{} moves done", depth + 1, setup.until_move),
+        );
         self.setup_position_query(child);
         self.after_board_change();
         self.bump_board();

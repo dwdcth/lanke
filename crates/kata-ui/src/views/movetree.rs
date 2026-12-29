@@ -19,6 +19,9 @@ const STEP_X: f32 = 30.0;
 const STEP_Y: f32 = 28.0;
 const PAD: f32 = 20.0;
 
+type MoveTreeCacheKey = (u64, NodeId, u64, u64, usize);
+type MoveTreeCache = (MoveTreeCacheKey, std::sync::Arc<MoveTreeViewModel>);
+
 /// UI-local state for the tree strip.
 #[derive(Default)]
 pub struct MoveTreeState {
@@ -28,9 +31,36 @@ pub struct MoveTreeState {
     zoom_last_scrolled: Option<NodeId>,
     /// Node under the right click that opened the context menu.
     menu_node: Option<NodeId>,
+    /// Memoized tree view model keyed by `(game_gen, current, tree_analysis_rev, board_rev, nodes_len)`.
+    cached_vm: Option<MoveTreeCache>,
 }
 
 impl MoveTreeState {
+    pub fn view_model_for(
+        &mut self,
+        ctrl: &AppController,
+        annotations: &[kata_ai::AnnotatedMove],
+    ) -> std::sync::Arc<MoveTreeViewModel> {
+        let key = (
+            ctrl.game.game_gen,
+            ctrl.game.current,
+            ctrl.tree_analysis_rev,
+            ctrl.board_rev,
+            ctrl.game.tree.nodes.len(),
+        );
+        if let Some((cached_key, vm)) = &self.cached_vm
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(vm);
+        }
+        let built = std::sync::Arc::new(MoveTreeViewModel::build_with_annotations(
+            ctrl,
+            annotations,
+        ));
+        self.cached_vm = Some((key, std::sync::Arc::clone(&built)));
+        built
+    }
+
     pub fn menu_node(&self) -> Option<NodeId> {
         self.menu_node
     }
@@ -79,11 +109,11 @@ fn dot_position(dots: &[NodeDot], node: NodeId) -> Option<(f32, f32)> {
     dots.iter().find(|d| d.node == node).map(|d| (d.x, d.y))
 }
 
-/// Declare the move tree strip.
-pub fn declare(
+/// Declare the move tree strip (taking an `Arc<MoveTreeViewModel>` to avoid per-frame deep clones).
+pub fn declare_arc(
     ui: &mut Ui<'_>,
     ctrl: &mut AppController,
-    vm: MoveTreeViewModel,
+    vm: std::sync::Arc<MoveTreeViewModel>,
     state: &mut MoveTreeState,
     modals: &mut ModalState,
 ) {
@@ -94,18 +124,23 @@ pub fn declare(
 
     ui.column().w_fill().gap(4).children(|ui| {
         ui.row().w_fill().gap(4).items_center().children(|ui| {
-            ui.text(tr_ui(lang, "tree:header"))
+            let hdr_r = ui
+                .text(tr_ui(lang, "tree:header"))
+                .selectable()
                 .text_size(11.0)
                 .font_semibold()
-                .muted();
+                .muted()
+                .response();
+            crate::views::onboarding::tip(ui, &hdr_r, ctrl, "studio_movetree", "");
             ui.spacer();
-            if ui
+            let zoom_r = ui
                 .button(tr_ui(lang, "tree:zoom_btn"))
                 .icon(IconName::ZoomIn)
                 .small()
                 .ghost()
-                .clicked()
-            {
+                .response();
+            crate::views::onboarding::tip(ui, &zoom_r, ctrl, "studio_movetree_zoom", "");
+            if zoom_r.clicked() {
                 modals.request(ModalId::TreeZoom);
             }
         });
@@ -116,7 +151,7 @@ pub fn declare(
             .w_fill()
             .h(content_h)
             .children_with_response(|ui| {
-                let vm_paint = vm.clone();
+                let vm_paint = std::sync::Arc::clone(&vm);
                 ui.canvas(Sizing::Fixed(content_w), content_h as u32)
                     .track_pointer()
                     .paint(move |p| {
@@ -239,14 +274,16 @@ pub fn paint_tree_scaled(
         .filter(|n| n.is_on_current_path)
         .map(|n| n.node)
         .collect();
+    let dot_pos: std::collections::HashMap<NodeId, (f32, f32)> =
+        dots.iter().map(|d| (d.node, (d.x, d.y))).collect();
 
     // Orthogonal L-shaped edges: highlight active ancestor path in green (`t.success`).
     for node in &vm.nodes {
         let Some(parent_id) = node.parent else {
             continue;
         };
-        let (Some((px, py)), Some((cx, cy))) =
-            (dot_position(dots, parent_id), dot_position(dots, node.node))
+        let (Some(&(px, py)), Some(&(cx, cy))) =
+            (dot_pos.get(&parent_id), dot_pos.get(&node.node))
         else {
             continue;
         };
@@ -364,7 +401,7 @@ pub fn paint_tree_scaled(
             );
             p.text(bf, (bx, by - 0.5), &badge, Color::hex(0xFFFFFF));
         }
-        // Phase A: subtle annotation badge (!! / ! / ?! / ? / ??) at top-right.
+        // Phase A: subtle annotation badge (!! / ! / !? / ?! / ? / ??) at top-right.
         if let Some(ann) = node.annotation {
             let sym = ann.symbol();
             if !sym.is_empty() {
@@ -377,6 +414,20 @@ pub fn paint_tree_scaled(
                 let badge_font = Font::ui(8.0).bold();
                 p.text(badge_font, (dot.x + s * 0.35, dot.y - s - 2.0), sym, badge_col);
             }
+        } else if node.manual_interesting {
+            let badge_font = Font::ui(8.0).bold();
+            p.text(badge_font, (dot.x + s * 0.35, dot.y - s - 2.0), "!?", accent);
+        }
+        // Note / node-name indicator dot at top-left.
+        if node.has_note {
+            let nx = dot.x - s * 0.72;
+            let ny = dot.y - s * 0.72;
+            p.rounded(
+                Rect::new(nx - 3.0, ny - 3.0, 6.0, 6.0),
+                3.0,
+                Color::hex(0xF59E0B),
+            );
+            p.circle((nx, ny), 3.0, 0.8, Color::hex(0x1E293B).alpha(0.65));
         }
     }
 }

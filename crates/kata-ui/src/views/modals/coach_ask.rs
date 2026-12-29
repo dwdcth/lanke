@@ -23,8 +23,8 @@ pub fn batch_ask_review_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             ui.column().w_fill().gap(10).children(|ui| {
                 let body = tr_ui(lang, "coach:ask_review_desc")
                     .replace("{n}", &missing.to_string());
-                ui.text(body).text_sm();
-                ui.text(tr_ui(lang, "coach:ask_review_hint"))
+                ui.text(body).selectable().text_sm();
+                ui.text(tr_ui(lang, "coach:ask_review_hint")).selectable()
                     .text_size(11.0)
                     .text_color(t.muted_foreground);
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
@@ -84,7 +84,7 @@ pub fn batch_ask_coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController) {
                         .replace("{done}", &completed.to_string())
                         .replace("{total}", &total.to_string()),
                 };
-                ui.text(desc).text_sm().text_color(if restart_reason.is_some() {
+                ui.text(desc).selectable().text_sm().text_color(if restart_reason.is_some() {
                     t.warning
                 } else {
                     t.foreground

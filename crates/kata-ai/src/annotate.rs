@@ -199,11 +199,23 @@ fn winrate_drop_between(
     Some(player.sign() * (parent_wr - child_wr))
 }
 
-/// 落点是否为父局面引擎首选（候选表 order==0 且与落点一致）。
+/// 落点是否为父局面引擎首选（零拷贝检查 order==0，避免克隆整张候选表与 PV）。
 fn is_engine_top_pick(tree: &GameTree, parent_id: NodeId, played_gtp: &str) -> bool {
-    tree.candidate_moves(parent_id)
-        .first()
-        .is_some_and(|top| top.info.order == 0 && top.info.move_gtp == played_gtp)
+    let analysis = &tree.node(parent_id).analysis;
+    if analysis.root.is_none() {
+        return false;
+    }
+    if analysis.moves.is_empty() {
+        return analysis
+            .policy_best_gtp(tree.board_size)
+            .as_deref()
+            .unwrap_or("pass")
+            == played_gtp;
+    }
+    analysis
+        .moves
+        .values()
+        .any(|m| m.order == 0 && m.move_gtp == played_gtp)
 }
 
 /// 标注为疑问手/恶手的**连续段**，各取首手的 node_id（「上一恶手/下一恶手」跳转

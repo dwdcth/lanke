@@ -21,6 +21,8 @@ pub struct RatingDraft {
     pub campaign_tab: usize,
     /// 0 = Black, 1 = White (used to credit the right side's 5-axis radar).
     pub player_color_idx: usize,
+    pub cached_est_key: Option<(u64, u64, usize)>,
+    pub cached_est_rank: String,
 }
 
 impl RatingDraft {
@@ -48,16 +50,24 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         .title(tr_ui(lang, "rating:title"))
         .children(|ui| {
             let est_fallback = if avg_radar.is_none() {
-                let report = kata_ai::generate_game_report(
-                    &ctrl.game,
-                    &ctrl.config.trainer.eval_thresholds,
-                    None,
+                let key = (
+                    ctrl.game.game_gen,
+                    ctrl.tree_analysis_rev,
+                    ctrl.game.tree.nodes.len(),
                 );
-                let anns = kata_ai::annotate_game(
-                    &ctrl.game.tree,
-                    &kata_ai::AnnotationThresholds::default(),
-                );
-                kata_ai::compute_skill_radar(&report, GoColor::Black, &anns).estimated_rank_label
+                if state.modals.rating.cached_est_key != Some(key) {
+                    let report = kata_ai::generate_game_report(
+                        &ctrl.game,
+                        &ctrl.config.trainer.eval_thresholds,
+                        None,
+                    );
+                    let anns = state.annotations_for(ctrl);
+                    state.modals.rating.cached_est_rank =
+                        kata_ai::compute_skill_radar(&report, GoColor::Black, &anns)
+                            .estimated_rank_label;
+                    state.modals.rating.cached_est_key = Some(key);
+                }
+                state.modals.rating.cached_est_rank.clone()
             } else {
                 String::new()
             };
@@ -75,11 +85,11 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 .rounded(t.radius),
                         )
                         .children(|ui| {
-                            ui.text(tr_ui(lang, "rating:track_match"))
+                            ui.text(tr_ui(lang, "rating:track_match")).selectable()
                                 .text_size(11.0)
                                 .muted();
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text(format!("{rank_zh} ({rank_en})"))
+                                ui.text(format!("{rank_zh} ({rank_en})")).selectable()
                                     .text_size(18.0)
                                     .font_semibold();
                                 badge_pill(
@@ -101,7 +111,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ctrl.rating.profile.losses,
                                 tr_ui(lang, "rating:draws"),
                                 ctrl.rating.profile.draws,
-                            ))
+                            )).selectable()
                             .text_sm()
                             .mono()
                             .muted();
@@ -117,14 +127,14 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 .rounded(t.radius),
                         )
                         .children(|ui| {
-                            ui.text(tr_ui(lang, "rating:track_accuracy"))
+                            ui.text(tr_ui(lang, "rating:track_accuracy")).selectable()
                                 .text_size(11.0)
                                 .muted();
                             let est_label = avg_radar
                                 .as_ref()
                                 .map(|r| r.estimated_rank_label.clone())
                                 .unwrap_or_else(|| est_fallback.clone());
-                            ui.text(est_label).text_size(18.0).font_semibold();
+                            ui.text(est_label).selectable().text_size(18.0).font_semibold();
                             if let Some(r) = &avg_radar {
                                 ui.text(format!(
                                     "{} {:.0} · {} {:.0} · {} {:.0}",
@@ -134,12 +144,12 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     r.fighting,
                                     tr_ui(lang, "radar:endgame"),
                                     r.endgame
-                                ))
+                                )).selectable()
                                 .text_size(11.0)
                                 .mono()
                                 .muted();
                             } else {
-                                ui.text(tr_ui(lang, "rating:no_radar_history"))
+                                ui.text(tr_ui(lang, "rating:no_radar_history")).selectable()
                                     .text_sm()
                                     .muted();
                             }
@@ -170,7 +180,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     )
                     .children(|ui| {
                         ui.row().w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "rating:trend_title"))
+                            ui.text(tr_ui(lang, "rating:trend_title")).selectable()
                                 .text_sm()
                                 .font_semibold();
                             ui.spacer();
@@ -178,7 +188,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 "{} {}",
                                 ctrl.rating.profile.games_played,
                                 tr_ui(lang, "rating:games_unit")
-                            ))
+                            )).selectable()
                             .text_size(11.0)
                             .mono()
                             .muted();
@@ -197,7 +207,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "rating:record_game"))
+                        ui.text(tr_ui(lang, "rating:record_game")).selectable()
                             .text_sm()
                             .font_semibold();
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -291,7 +301,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         )
                         .children(|ui| {
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text(preset.title_zh.clone())
+                                ui.text(preset.title_zh.clone()).selectable()
                                     .text_sm()
                                     .font_semibold();
                                 if st.completed {
@@ -316,7 +326,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     ui.close_dialog(DLG_RATING);
                                 }
                             });
-                            ui.text(preset.description_zh.clone()).text_size(11.0).muted();
+                            ui.text(preset.description_zh.clone()).selectable().text_size(11.0).muted();
                             if let Some(stage) = preset.stages.get(stage_idx) {
                                 ui.text(format!(
                                     "{} ({}/{}) · {} · W{} / L{} / D{} (需 {} 胜)",
@@ -328,7 +338,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     st.stage_losses,
                                     st.stage_draws,
                                     stage.wins_needed
-                                ))
+                                )).selectable()
                                 .text_sm()
                                 .mono();
                             }
@@ -353,7 +363,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "rating:selfplay_title"))
+                        ui.text(tr_ui(lang, "rating:selfplay_title")).selectable()
                             .text_sm()
                             .font_semibold();
                         ui.row().w_fill().gap(8).children(|ui| {
@@ -381,12 +391,21 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     });
 
                     if let Some(err) = ctrl.rating.last_error.clone() {
-                        ui.text(err).text_sm().text_color(t.danger);
+                        ui.text(err).selectable().text_sm().text_color(t.danger);
                     }
                 });
 
                 // Pinned footer.
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "coach:explain_summary"))
+                        .icon(IconName::Sparkle)
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::ExplainGameSummary);
+                        ui.close_dialog(DLG_RATING);
+                        state.modals.request(ModalId::CoachPanel);
+                    }
                     if ui
                         .button(tr_ui(lang, "battle_card:open"))
                         .icon(IconName::FileText)

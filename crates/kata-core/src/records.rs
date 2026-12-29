@@ -683,12 +683,18 @@ fn sniff_coach_version(path: &Path) -> Option<u32> {
     None
 }
 
-/// 读文件、解码后扫首个（根）节点的 GN/PB/PW；读不出来的字段为空串。
+/// 仅读文件头 4 KiB、解码后扫首个（根）节点的 GN/PB/PW，避免大库重扫时全量读取。
 fn sniff_root_properties(path: &Path) -> (String, String, String) {
+    use std::io::Read as _;
+    const CAP: u64 = 4096;
     let empty = (String::new(), String::new(), String::new());
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(file) = std::fs::File::open(path) else {
         return empty;
     };
+    let mut bytes = Vec::with_capacity(CAP as usize);
+    if file.take(CAP).read_to_end(&mut bytes).is_err() {
+        return empty;
+    }
     let text = crate::sgf::decode_sgf_bytes(&bytes);
     let get = |key: &str| node_property_first_value(&text, 0, key).unwrap_or_default();
     (get("GN"), get("PB"), get("PW"))

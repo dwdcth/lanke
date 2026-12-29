@@ -1,6 +1,7 @@
 //! The goban: `custom_area` declaration + pointer interaction in `App::ui`
 //! and the full vector/raster painting in `App::paint`.
 
+pub mod export;
 pub mod overlays;
 pub mod sprites;
 
@@ -17,6 +18,8 @@ use self::sprites::Rgba;
 
 pub const TAG_BOARD: u32 = 1;
 
+type TerritoryCacheKey = (u32, u32, usize, usize, bool, bool, bool, u64);
+
 /// Cached raster assets, keyed by pixel size / theme so they are regenerated
 /// only when the board rect or cell size changes.
 #[derive(Default)]
@@ -24,10 +27,11 @@ pub struct BoardRenderCache {
     wood_key: Option<(u32, u32, BoardTheme)>,
     wood: Option<Rgba>,
     sprite_px: u32,
+    sprite_flat: bool,
     black: Option<Rgba>,
     white: Option<Rgba>,
     /// M8-15: blended territory texture (see `overlays::ownership`).
-    territory_key: Option<(u32, u32, usize, usize, bool, bool, u64)>,
+    territory_key: Option<TerritoryCacheKey>,
     territory_tex: Option<Rgba>,
 }
 
@@ -40,21 +44,37 @@ impl BoardRenderCache {
         self.wood.as_ref().expect("wood generated")
     }
 
-    fn stone(&mut self, color: kata_core::Color, px: u32) -> &Rgba {
-        self.regenerate(px);
+    fn stone(&mut self, color: kata_core::Color, px: u32, flat: bool) -> &Rgba {
+        self.regenerate(px, flat);
         match color {
             kata_core::Color::Black => self.black.as_ref().expect("black sprite"),
             kata_core::Color::White => self.white.as_ref().expect("white sprite"),
         }
     }
 
-    fn regenerate(&mut self, px: u32) {
-        if self.sprite_px != px || self.black.is_none() || self.white.is_none() {
-            self.black = Some(sprites::stone_sprite(kata_core::Color::Black, px));
-            self.white = Some(sprites::stone_sprite(kata_core::Color::White, px));
+    fn regenerate(&mut self, px: u32, flat: bool) {
+        if self.sprite_px != px
+            || self.sprite_flat != flat
+            || self.black.is_none()
+            || self.white.is_none()
+        {
+            if flat {
+                self.black = Some(sprites::flat_stone_sprite(kata_core::Color::Black, px));
+                self.white = Some(sprites::flat_stone_sprite(kata_core::Color::White, px));
+            } else {
+                self.black = Some(sprites::stone_sprite(kata_core::Color::Black, px));
+                self.white = Some(sprites::stone_sprite(kata_core::Color::White, px));
+            }
             self.sprite_px = px;
+            self.sprite_flat = flat;
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditStrokeMode {
+    Place(kata_core::Color),
+    Erase,
 }
 
 /// Per-frame board interaction state owned by the app.
@@ -63,6 +83,9 @@ pub struct BoardInteraction {
     pub rect: Rect,
     pub roi_drag_start: Option<Coord>,
     pub roi_drag_current: Option<Coord>,
+    edit_stroke: Option<EditStrokeMode>,
+    edit_stroke_last: Option<Coord>,
+    edit_stroke_consumed_click: bool,
     /// Candidate whose PV is currently previewed.
     pub hover_pv_target: Option<Coord>,
     /// Last single click on an occupied stone (M8-37: fills the Info panel;
@@ -158,6 +181,9 @@ pub fn declare(
         .opaque()
         .response();
     interaction.rect = resp.rect();
+    if ctrl.onboarding.active {
+        return;
+    }
     let rect = resp.rect();
     let area = BoardRect::new(0.0, 0.0, rect.w.max(0.0), rect.h.max(0.0));
     let geometry = BoardGeometry::compute(area, vm.board_size, vm.rotation, vm.show_coords);
@@ -204,7 +230,7 @@ pub fn declare(
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
     // badukpan.py:1033-1036 / on_mouse_pos:150-162).
-    if !ctrl.selecting_roi && !ctrl.dojo.board_mode {
+    if !ctrl.selecting_roi && !ctrl.dojo.board_mode && !ctrl.edit.active {
         let hovered_candidate =
             hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
         let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
@@ -249,7 +275,7 @@ pub fn declare(
     }
 
     // Mouse wheel: step the animated PV, else navigate Redo/Undo (P1-11).
-    if resp.hovered() && !ctrl.dojo.board_mode {
+    if resp.hovered() && !ctrl.dojo.board_mode && !ctrl.edit.active {
         let scroll = ui.input().scroll;
         if scroll != 0.0 {
             if ctrl.animating_pv.is_some() {
@@ -303,12 +329,84 @@ pub fn declare(
         return;
     }
 
+    // Manual setup drag-to-paint / drag-to-erase in Edit Mode.
+    let stroke_consumed_click = if ctrl.edit.active && !ctrl.dojo.board_mode {
+        use crate::actions::EditTool;
+        let paint_mode = match ctrl.edit.tool {
+            EditTool::BlackStone => Some(EditStrokeMode::Place(kata_core::Color::Black)),
+            EditTool::WhiteStone => Some(EditStrokeMode::Place(kata_core::Color::White)),
+            EditTool::Eraser => Some(EditStrokeMode::Erase),
+            _ => None,
+        };
+        if let Some(mode) = paint_mode
+            && resp.pressed()
+            && !resp.secondary_clicked()
+        {
+            interaction.stone_click = None;
+            interaction.stone_click_node = None;
+            if interaction.edit_stroke.is_none() {
+                interaction.edit_stroke = Some(mode);
+                interaction.edit_stroke_last = hover;
+                interaction.edit_stroke_consumed_click = true;
+                if let Some(coord) = hover {
+                    match mode {
+                        EditStrokeMode::Place(c) => {
+                            ctrl.dispatch(UserAction::EditBeginStroke);
+                            ctrl.dispatch(UserAction::EditPaintStone {
+                                coord,
+                                color: Some(c),
+                            });
+                        }
+                        EditStrokeMode::Erase => {
+                            ctrl.dispatch(UserAction::EditApplyAt {
+                                coord,
+                                right_click: true,
+                            });
+                        }
+                    }
+                }
+            } else if let Some(active_mode) = interaction.edit_stroke
+                && let Some(coord) = hover
+                && interaction.edit_stroke_last != Some(coord)
+            {
+                interaction.edit_stroke_last = Some(coord);
+                let color = match active_mode {
+                    EditStrokeMode::Place(c) => Some(c),
+                    EditStrokeMode::Erase => None,
+                };
+                ctrl.dispatch(UserAction::EditPaintStone { coord, color });
+            }
+            true
+        } else {
+            interaction.edit_stroke = None;
+            interaction.edit_stroke_last = None;
+            if !resp.pressed() {
+                std::mem::take(&mut interaction.edit_stroke_consumed_click)
+            } else {
+                interaction.edit_stroke_consumed_click
+            }
+        }
+    } else {
+        interaction.edit_stroke = None;
+        interaction.edit_stroke_last = None;
+        interaction.edit_stroke_consumed_click = false;
+        false
+    };
+
     // Ghost / play clicks.
     if resp.clicked()
+        && !stroke_consumed_click
         && let Some(coord) = hover
     {
         let occupied = vm.stones.iter().any(|s| s.coord == coord);
-        if ctrl.dojo.board_mode {
+        if ctrl.edit.active {
+            interaction.stone_click = None;
+            interaction.stone_click_node = None;
+            ctrl.dispatch(UserAction::EditApplyAt {
+                coord,
+                right_click: false,
+            });
+        } else if ctrl.dojo.board_mode {
             if !occupied {
                 interaction.stone_click = None;
                 interaction.stone_click_node = None;
@@ -356,12 +454,21 @@ pub fn declare(
         }
     }
 
-    // Right click clears hover / ROI.
+    // Right click erases in edit mode, else clears hover / ROI.
     if resp.secondary_clicked() {
-        ctrl.stop_pv_animation();
-        interaction.hover_pv_target = None;
-        if !ctrl.dojo.board_mode && vm.roi.is_some() {
-            ctrl.dispatch(UserAction::SelectRoi(None));
+        if ctrl.edit.active {
+            if let Some(coord) = hover {
+                ctrl.dispatch(UserAction::EditApplyAt {
+                    coord,
+                    right_click: true,
+                });
+            }
+        } else {
+            ctrl.stop_pv_animation();
+            interaction.hover_pv_target = None;
+            if !ctrl.dojo.board_mode && vm.roi.is_some() {
+                ctrl.dispatch(UserAction::SelectRoi(None));
+            }
         }
     }
 }
@@ -487,7 +594,7 @@ pub fn paint(
     }
 
     // --- Overlays under the stones --------------------------------------------
-    overlays::ownership(vm, &geometry, rect, cell, cache, frame, clip);
+    overlays::ownership(vm, board_theme, &geometry, rect, cell, cache, frame, clip);
     overlays::policy(vm, &geometry, rect, cell, board_theme, frame, clip);
 
     // --- Stones ------------------------------------------------------------------
@@ -496,9 +603,10 @@ pub fn paint(
     // (badukpan.py:239-243).
     let stone_min_alpha = user_paint_config().stone_min_alpha;
     let sprite_px = ((cell * scale).round() as u32).max(8);
+    let flat_print = board_theme.is_flat_print();
     for stone in &vm.stones {
         let (x, y) = geometry.coord_to_pixel(stone.coord);
-        let sprite = cache.stone(stone.color, sprite_px);
+        let sprite = cache.stone(stone.color, sprite_px, flat_print);
         let dst = Rect::new(rect.x + x - cell * 0.5, rect.y + y - cell * 0.5, cell, cell);
         let owner = stone.ownership.filter(|v| v.abs() > 0.0).map(|v| v >= 0.0);
         let alpha = match owner {

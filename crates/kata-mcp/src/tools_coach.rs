@@ -8,11 +8,12 @@
 use std::path::Path;
 
 use kata_ai::{
-    AnnotationThresholds, ExplainPromptContext, MoveAnnotation, VerdictGrade, annotate_game,
-    build_explain_prompt, coach_system_prompt, compute_move_facts, compute_skill_radar,
-    find_turning_points, generate_game_report, hand_verdict,
+    AnnotationThresholds, CoachCandidateLine, ExplainPromptContext, MoveAnnotation,
+    RecentMoveItem, VerdictGrade, annotate_game, board_region, build_explain_prompt_for,
+    coach_system_prompt_for, compute_move_facts, compute_skill_radar, find_turning_points,
+    generate_game_report, hand_verdict,
 };
-use kata_core::{BoardState, Color, Game, GameTree, Move, NodeId};
+use kata_core::{BoardState, CoachAudienceLevel, CoachPromptProfile, Color, Game, GameTree, Move, NodeId};
 use kata_engine::{detect_system_gpus, probe_katago_backend};
 use serde_json::{Value, json};
 
@@ -71,6 +72,14 @@ fn winrate_drop_between(
 /// 计算某个落子节点的离线讲解事实包（`explain_move` 工具与
 /// `kata://game/coach_facts` 资源共用）。
 pub(crate) fn coach_explain(game: &Game, node_id: NodeId) -> Result<CoachExplain, McpError> {
+    coach_explain_with_audience(game, node_id, CoachAudienceLevel::Intermediate)
+}
+
+pub(crate) fn coach_explain_with_audience(
+    game: &Game,
+    node_id: NodeId,
+    audience: CoachAudienceLevel,
+) -> Result<CoachExplain, McpError> {
     let tree = &game.tree;
     let node = tree.node(node_id);
     let mv = node.primary_move().ok_or_else(|| {
@@ -108,6 +117,56 @@ pub(crate) fn coach_explain(game: &Game, node_id: NodeId) -> Result<CoachExplain
         .filter(|c| c.info.order == 0)
         .map(|c| c.info.move_gtp.clone());
 
+    let mut recent_moves = Vec::new();
+    let mut cur = parent;
+    while recent_moves.len() < 6 {
+        let rn = tree.node(cur);
+        if let Some(rm) = rn.primary_move() {
+            let (move_gtp, region_zh, region_en) = if let Some(rc) = rm.coords {
+                let reg = board_region(size, rc);
+                (
+                    Move::play(rm.player, rc.x, rc.y).to_gtp(),
+                    reg.label_zh().to_string(),
+                    reg.label_en().to_string(),
+                )
+            } else {
+                ("pass".to_string(), "停一手".to_string(), "pass".to_string())
+            };
+            recent_moves.push(RecentMoveItem {
+                move_number: rn.depth,
+                color: rm.player,
+                move_gtp,
+                region_zh,
+                region_en,
+            });
+        }
+        let Some(next_p) = rn.parent else {
+            break;
+        };
+        cur = next_p;
+    }
+    recent_moves.reverse();
+
+    let top_candidates: Vec<CoachCandidateLine> = tree
+        .candidate_moves(parent)
+        .into_iter()
+        .take(3)
+        .map(|c| CoachCandidateLine {
+            move_gtp: c.info.move_gtp,
+            winrate_black: Some(c.info.winrate),
+            score_lead_black: Some(c.info.score_lead),
+            points_lost: c.points_lost.max(0.0),
+            visits: c.info.visits,
+            variation: c.info.pv.into_iter().take(6).collect(),
+        })
+        .collect();
+    let actual_variation: Vec<String> = tree
+        .candidate_moves(node_id)
+        .into_iter()
+        .next()
+        .map(|c| c.info.pv.into_iter().take(6).collect())
+        .unwrap_or_default();
+
     let external_note = (!node.note.trim().is_empty()).then(|| node.note.clone());
     let ctx = ExplainPromptContext {
         move_number: node.depth,
@@ -116,8 +175,26 @@ pub(crate) fn coach_explain(game: &Game, node_id: NodeId) -> Result<CoachExplain
         winrate_drop,
         best_move: best_move.clone(),
         external_note,
+        board_size: Some(size),
+        komi: Some(tree.komi),
+        rules: Some(tree.ruleset.as_canonical_str()),
+        winrate_before_black: tree.node(parent).analysis.winrate(),
+        winrate_after_black: node.analysis.winrate(),
+        score_lead_before_black: tree.node(parent).analysis.score(),
+        score_lead_after_black: node.analysis.score(),
+        recent_moves,
+        top_candidates,
+        actual_variation,
+        audience,
     };
-    let user_prompt = build_explain_prompt(&facts, grade, &ctx);
+    let user_prompt =
+        build_explain_prompt_for(&facts, grade, &ctx, CoachPromptProfile::GeneralLlm, "zh-CN");
+    let sys_prompt =
+        coach_system_prompt_for("zh-CN", CoachPromptProfile::GeneralLlm, audience);
+    let logos_user =
+        build_explain_prompt_for(&facts, grade, &ctx, CoachPromptProfile::LogosCompact, "zh-CN");
+    let logos_sys =
+        coach_system_prompt_for("zh-CN", CoachPromptProfile::LogosCompact, audience);
 
     let payload = json!({
         "node_id": node_id.0,
@@ -131,8 +208,12 @@ pub(crate) fn coach_explain(game: &Game, node_id: NodeId) -> Result<CoachExplain
         "best_move": best_move,
         "has_analysis": has_analysis,
         "offline_prompt": {
-            "system": coach_system_prompt("zh-CN"),
+            "system": sys_prompt,
             "user": user_prompt,
+        },
+        "logos_prompt": {
+            "system": logos_sys,
+            "user": logos_user,
         },
     });
     let summary = format!(
@@ -161,7 +242,8 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "game_id": { "type": "string", "description": "Optional game slot identifier (default: active game)." },
-                    "node_id": { "type": "integer", "minimum": 0, "description": "Node to explain (default: current node). Root and pass nodes are rejected with the reason." }
+                    "node_id": { "type": "integer", "minimum": 0, "description": "Node to explain (default: current node). Root and pass nodes are rejected with the reason." },
+                    "audience": { "type": "string", "enum": ["beginner", "intermediate", "advanced"], "description": "Explanation depth for general LLM prompt (default: intermediate)." }
                 }
             }),
         },
@@ -229,9 +311,19 @@ pub(crate) fn explain_move(session: &mut McpGameSession, args: &Value) -> Result
     let gid = session
         .resolve_game_id(opt_str(args, "game_id"))
         .to_string();
+    let audience = match opt_str(args, "audience") {
+        Some("beginner") => CoachAudienceLevel::Beginner,
+        Some("advanced") => CoachAudienceLevel::Advanced,
+        Some("intermediate") | None => CoachAudienceLevel::Intermediate,
+        Some(other) => {
+            return Err(McpError::InvalidParams(format!(
+                "invalid audience `{other}`; expected beginner | intermediate | advanced"
+            )));
+        }
+    };
     let game = session.game(Some(&gid))?;
     let node_id = resolve_node_id(game, args)?;
-    let explained = coach_explain(game, node_id)?;
+    let explained = coach_explain_with_audience(game, node_id, audience)?;
     Ok(tool_result_json(&explained.summary, &explained.payload))
 }
 

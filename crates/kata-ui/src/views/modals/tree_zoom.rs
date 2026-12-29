@@ -26,12 +26,22 @@ pub enum ConfirmAction {
         node: NodeId,
         subtree_count: usize,
     },
-    NewGameWithMoves(NewGameParams),
+    NewGameWithMoves {
+        params: NewGameParams,
+        engine_profile_id: Option<String>,
+        ai_strategy_settings: Option<(String, serde_json::Value)>,
+    },
     LoadSgfWithMoves {
         path: PathBuf,
         fast_analysis: bool,
         rewind: bool,
     },
+    DeleteEngineProfile {
+        id: String,
+        name: String,
+    },
+    ClearBoardForEdit,
+    TruncateToSetup,
 }
 
 pub fn subtree_node_count(ctrl: &AppController, root: NodeId) -> usize {
@@ -64,7 +74,7 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     .max(760.0);
 
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "tree:zoom_hint")).text_sm().muted();
+                    ui.text(tr_ui(lang, "tree:zoom_hint")).selectable().text_sm().muted();
                 });
 
                 let (_, canvas_resp) = ui
@@ -190,7 +200,7 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
             tr_ui(lang, "confirm:delete_ok"),
             true,
         ),
-        Some(ConfirmAction::NewGameWithMoves(_)) => (
+        Some(ConfirmAction::NewGameWithMoves { .. }) => (
             tr_ui(lang, "confirm:new_game_title"),
             tr_ui(lang, "confirm:new_game_desc"),
             tr_ui(lang, "start_game"),
@@ -202,6 +212,28 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
             tr_ui(lang, "confirm:proceed"),
             false,
         ),
+        Some(ConfirmAction::DeleteEngineProfile { name, .. }) => (
+            tr_ui(lang, "engine:profile_delete"),
+            crate::i18n::tr_bi(
+                lang,
+                &format!("确定要删除引擎方案「{name}」吗？"),
+                &format!("Delete engine profile \"{name}\"?"),
+            ),
+            tr_ui(lang, "confirm:delete_ok"),
+            true,
+        ),
+        Some(ConfirmAction::ClearBoardForEdit) => (
+            tr_ui(lang, "confirm:clear_board_title"),
+            tr_ui(lang, "confirm:clear_board_desc"),
+            tr_ui(lang, "edit:clear_board"),
+            true,
+        ),
+        Some(ConfirmAction::TruncateToSetup) => (
+            tr_ui(lang, "confirm:truncate_title"),
+            tr_ui(lang, "confirm:truncate_desc"),
+            tr_ui(lang, "edit:truncate_setup"),
+            true,
+        ),
         None => (
             tr_ui(lang, "confirm:title"),
             String::new(),
@@ -211,7 +243,7 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
     };
     ui.dialog(DLG_CONFIRM).title(title).children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
-            ui.text(body)
+            ui.text(body).selectable()
                 .text_sm()
                 .text_color(if is_danger { t.danger } else { t.foreground });
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
@@ -231,8 +263,17 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
                             ConfirmAction::DeleteBranch { node, .. } => {
                                 ctrl.dispatch(UserAction::DeleteBranch(node));
                             }
-                            ConfirmAction::NewGameWithMoves(params) => {
-                                ctrl.dispatch(UserAction::NewGame(params));
+                            ConfirmAction::NewGameWithMoves {
+                                params,
+                                engine_profile_id,
+                                ai_strategy_settings,
+                            } => {
+                                super::dispatch_new_game_with_setup(
+                                    ctrl,
+                                    params,
+                                    engine_profile_id,
+                                    ai_strategy_settings,
+                                );
                             }
                             ConfirmAction::LoadSgfWithMoves {
                                 path,
@@ -244,6 +285,19 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
                                     fast_analysis,
                                     rewind,
                                 });
+                            }
+                            ConfirmAction::DeleteEngineProfile { id, .. } => {
+                                if state.modals.settings.engine.selected_profile_id == id {
+                                    state.modals.settings.engine.selected_profile_id.clear();
+                                    state.modals.settings.engine.profile_name_draft.clear();
+                                }
+                                ctrl.dispatch(UserAction::DeleteEngineProfile(id));
+                            }
+                            ConfirmAction::ClearBoardForEdit => {
+                                ctrl.dispatch(UserAction::EditClearBoard);
+                            }
+                            ConfirmAction::TruncateToSetup => {
+                                ctrl.dispatch(UserAction::EditTruncateToSetup);
                             }
                         }
                     }

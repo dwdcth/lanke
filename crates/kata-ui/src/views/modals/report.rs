@@ -68,10 +68,10 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     // Phase A: 5-axis skill radar summary (always full game).
                     let t = ui.theme();
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "radar:title"))
+                        ui.text(tr_ui(lang, "radar:title")).selectable()
                             .text_sm()
                             .font_semibold();
-                        ui.text(format!("({})", tr_key(lang, "Entire Game")))
+                        ui.text(format!("({})", tr_key(lang, "Entire Game"))).selectable()
                             .text_size(11.0)
                             .muted();
                     });
@@ -93,12 +93,12 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         ];
                         for (key, b, w) in axes {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                ui.text(tr_ui(lang, key)).text_sm().w(110.0);
+                                ui.text(tr_ui(lang, key)).selectable().text_sm().w(110.0);
                                 ui.text(format!(
                                     "{} {:5.1}",
                                     tr_key(lang, "short color B"),
                                     b
-                                ))
+                                )).selectable()
                                 .text_sm()
                                 .mono()
                                 .w(90.0);
@@ -106,14 +106,14 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                     "{} {:5.1}",
                                     tr_key(lang, "short color W"),
                                     w
-                                ))
+                                )).selectable()
                                 .text_sm()
                                 .mono()
                                 .w(90.0);
                             });
                         }
                     });
-                    ui.text(tr_ui(lang, "mistakes_by_loss"))
+                    ui.text(tr_ui(lang, "mistakes_by_loss")).selectable()
                         .text_sm()
                         .font_semibold();
                     ui.column().gap(3).children(|ui| {
@@ -145,20 +145,99 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 ui.canvas(10, 10).pointer_events_none().paint(move |p| {
                                     p.circle((5.0, 5.0), 3.4, 1.6, dot_color);
                                 });
-                                ui.text(label)
+                                ui.text(label).selectable()
                                     .text_sm()
                                     .w(if lang.is_cjk() { 150.0 } else { 170.0 });
-                                ui.text(format!("{} {black}", tr_key(lang, "short color B")))
+                                ui.text(format!("{} {black}", tr_key(lang, "short color B"))).selectable()
                                     .text_sm()
                                     .w(70.0);
-                                ui.text(format!("{} {white}", tr_key(lang, "short color W")))
+                                ui.text(format!("{} {white}", tr_key(lang, "short color W"))).selectable()
                                     .text_sm()
                                     .w(70.0);
                             });
                         }
                     });
+                    // Top-5 clickable blunders list linking jump -> Dojo extraction.
+                    let mut top_blunders: Vec<(kata_core::NodeId, usize, kata_core::Color, f64, String)> =
+                        annotations
+                            .iter()
+                            .filter_map(|a| {
+                                let pl = a.points_lost?;
+                                if pl < 2.0 {
+                                    return None;
+                                }
+                                let gtp = ctrl
+                                    .game
+                                    .tree
+                                    .node(a.node_id)
+                                    .primary_move()
+                                    .map(|m| m.to_gtp())
+                                    .unwrap_or_default();
+                                Some((a.node_id, a.depth, a.player, pl, gtp))
+                            })
+                            .collect();
+                    top_blunders.sort_by(|a, b| b.3.total_cmp(&a.3));
+                    top_blunders.truncate(5);
+                    if !top_blunders.is_empty() {
+                        ui.text(tr_ui(lang, "report:top_blunders"))
+                            .selectable()
+                            .text_sm()
+                            .font_semibold();
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            for (nid, depth, player, pl, gtp) in top_blunders {
+                                let side = if player == kata_core::Color::Black {
+                                    tr_key(lang, "short color B")
+                                } else {
+                                    tr_key(lang, "short color W")
+                                };
+                                ui.key(format!("rpt-blunder-{}", nid.0), |ui| {
+                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                        ui.text(format!("#{depth} · {side} {gtp}"))
+                                            .selectable()
+                                            .text_sm()
+                                            .mono()
+                                            .w(110.0);
+                                        ui.text(format!("-{pl:.1} {}", tr_ui(lang, "pts_unit")))
+                                            .selectable()
+                                            .text_sm()
+                                            .text_color(t.danger);
+                                        ui.spacer();
+                                        if ui
+                                            .button(tr_ui(lang, "report:jump_node"))
+                                            .small()
+                                            .ghost()
+                                            .clicked()
+                                        {
+                                            ctrl.dispatch(crate::actions::UserAction::JumpToNode(nid));
+                                            ui.close_dialog(DLG_REPORT);
+                                        }
+                                        if ui
+                                            .button(tr_ui(lang, "dojo:extract_mistake"))
+                                            .small()
+                                            .clicked()
+                                        {
+                                            ctrl.dispatch(crate::actions::UserAction::JumpToNode(nid));
+                                            ctrl.dispatch(
+                                                crate::actions::UserAction::ExtractCurrentMistakeToDojo,
+                                            );
+                                            ui.close_dialog(DLG_REPORT);
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    }
                 });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "coach:explain_summary"))
+                        .icon(cpui::IconName::Sparkle)
+                        .clicked()
+                    {
+                        ctrl.dispatch(crate::actions::UserAction::ExplainGameSummary);
+                        ui.close_dialog(DLG_REPORT);
+                        state.modals.request(super::ModalId::CoachPanel);
+                    }
                     if ui
                         .button(tr_ui(lang, "report:collect_mistakes"))
                         .icon(cpui::IconName::PlusCircle)
@@ -232,8 +311,8 @@ fn report_player_card(
             .rounded(t.radius),
     )
     .children(|ui| {
-        ui.text(name).font_semibold();
-        ui.text(format!("{type_label} · {strategy_label} · {rank}"))
+        ui.text(name).selectable().font_semibold();
+        ui.text(format!("{type_label} · {strategy_label} · {rank}")).selectable()
             .text_sm();
         crate::cpui_compat::stat_card(
             ui,

@@ -1058,3 +1058,292 @@ fn enter_draft_blocked_in_insert_mode() {
     game.enter_draft().unwrap();
     assert!(game.is_in_draft());
 }
+
+#[test]
+fn update_metadata_clears_analysis_only_when_komi_changes() {
+    let mut game = game19();
+    let n1 = game.play(b(3, 3), false).unwrap();
+    set_score(&mut game.tree, n1, 1.5, 100);
+    assert!(game.tree.node(n1).analysis.exists());
+
+    let meta_same = GameMetadataUpdate {
+        black_name: "Alice".into(),
+        black_rank: "5D".into(),
+        white_name: "Bob".into(),
+        white_rank: "6D".into(),
+        game_name: "Match 1".into(),
+        event: "Cup".into(),
+        date: "2026-12-29".into(),
+        place: "Tokyo".into(),
+        result: "B+R".into(),
+        komi: 6.5,
+    };
+    let komi_changed = game.update_metadata(&meta_same);
+    assert!(!komi_changed);
+    assert!(game.tree.node(n1).analysis.exists());
+    let root = game.tree.node(game.tree.root);
+    assert_eq!(root.get_property("PB"), Some("Alice"));
+    assert_eq!(root.get_property("BR"), Some("5D"));
+    assert_eq!(root.get_property("PW"), Some("Bob"));
+    assert_eq!(root.get_property("WR"), Some("6D"));
+    assert_eq!(root.get_property("GN"), Some("Match 1"));
+    assert_eq!(root.get_property("EV"), Some("Cup"));
+    assert_eq!(root.get_property("DT"), Some("2026-12-29"));
+    assert_eq!(root.get_property("PC"), Some("Tokyo"));
+    assert_eq!(root.get_property("RE"), Some("B+R"));
+    assert_eq!(root.get_property("KM"), Some("6.5"));
+    assert_eq!(game.player_info(Color::Black).name, "Alice");
+    assert_eq!(game.player_info(Color::White).sgf_rank.as_deref(), Some("6D"));
+
+    let meta_new_komi = GameMetadataUpdate {
+        event: "".into(),
+        komi: 7.5,
+        ..meta_same
+    };
+    assert!(game.update_metadata(&meta_new_komi));
+    assert!(!game.tree.node(n1).analysis.exists());
+    assert_eq!(game.tree.komi, 7.5);
+    assert_eq!(game.tree.node(game.tree.root).get_property("EV"), None);
+}
+
+#[test]
+fn edit_mode_placements_marks_pl_and_sgf_roundtrip() {
+    let mut game = game19();
+    let n1 = game.play(b(3, 3), false).unwrap();
+    set_score(&mut game.tree, n1, 2.0, 50);
+
+    // Add black & white setup stones without clobbering multi-value AB/AW.
+    let c_b = Coord::new(15, 15);
+    let c_w = Coord::new(15, 3);
+    game.edit_toggle_placement(c_b, Color::Black).unwrap();
+    game.edit_toggle_placement(Coord::new(14, 15), Color::Black)
+        .unwrap();
+    game.edit_toggle_placement(c_w, Color::White).unwrap();
+    assert_eq!(game.board.at(c_b), Some(Color::Black));
+    assert_eq!(game.board.at(Coord::new(14, 15)), Some(Color::Black));
+    assert_eq!(game.board.at(c_w), Some(Color::White));
+    assert!(!game.tree.node(n1).analysis.exists());
+    assert_eq!(
+        game.tree.node(n1).properties.get("AB").map(|v| v.len()),
+        Some(2)
+    );
+
+    // Flip white stone at c_b, then remove it.
+    game.edit_toggle_placement(c_b, Color::White).unwrap();
+    assert_eq!(game.board.at(c_b), Some(Color::White));
+    game.edit_toggle_placement(c_b, Color::White).unwrap();
+    assert_eq!(game.board.at(c_b), None);
+
+    // P0-1: cannot place/erase directly on the current node's own played move.
+    assert!(game.edit_toggle_placement(Coord::new(3, 3), Color::White).is_err());
+    assert!(game.edit_clear_coord(Coord::new(3, 3)).is_err());
+    assert_eq!(game.board.at(Coord::new(3, 3)), Some(Color::Black));
+    assert!(!game.tree.node(n1).properties.contains_key("AW") || game.tree.node(n1).properties.get("AW").unwrap().iter().all(|v| v != "dp"));
+
+    // Erase ancestor played stone at (3,3) from a child node via AE.
+    let n2 = game.play(w(16, 16), false).unwrap();
+    game.edit_toggle_placement(Coord::new(3, 3), Color::Black)
+        .unwrap();
+    assert_eq!(game.board.at(Coord::new(3, 3)), None);
+    assert!(game.tree.node(n2).clear_placements.contains(&Coord::new(3, 3)));
+    assert!(game.tree.node(n2).properties.contains_key("AE"));
+
+    // Toggle all 5 marks + label sanitization + toggle off.
+    let m1 = Coord::new(5, 5);
+    assert!(game.edit_toggle_mark(m1, "TR", None));
+    assert!(game.edit_toggle_mark(Coord::new(6, 5), "CR", None));
+    assert!(game.edit_toggle_mark(Coord::new(7, 5), "SQ", None));
+    assert!(game.edit_toggle_mark(Coord::new(8, 5), "MA", None));
+    assert!(game.edit_toggle_mark(Coord::new(9, 5), "LB", Some("A:1]")));
+    assert!(!game.edit_toggle_mark(m1, "TR", None)); // toggles off
+    assert!(game.edit_toggle_mark(m1, "TR", None)); // re-adds
+
+    // Eraser clears mark at (8,5).
+    game.edit_clear_coord(Coord::new(8, 5)).unwrap();
+    assert!(!game.tree.node(n2).properties.contains_key("MA"));
+
+    // PL override.
+    game.edit_set_next_player(Color::Black);
+    assert_eq!(game.next_player(), Color::Black);
+
+    // Full SGF serialize -> parse roundtrip preserves placements, AE, marks, PL.
+    let sgf = crate::sgf::serialize_sgf(&game.tree, &SgfSaveOptions::default());
+    let parsed = crate::sgf::parse_sgf(&sgf).expect("reparse edited sgf");
+    let mut rebuilt = Game::from_tree(parsed, None).expect("rebuild game");
+    let p1 = rebuilt.tree.node(rebuilt.tree.root).children[0];
+    let p2 = rebuilt.tree.node(p1).children[0];
+    rebuilt.set_current_node(p2).expect("jump to p2");
+    assert_eq!(rebuilt.board.at(Coord::new(14, 15)), Some(Color::Black));
+    assert_eq!(rebuilt.board.at(c_w), Some(Color::White));
+    assert_eq!(rebuilt.board.at(Coord::new(3, 3)), None);
+    assert_eq!(rebuilt.next_player(), Color::Black);
+    assert!(rebuilt.tree.node(p2).properties.contains_key("TR"));
+    assert!(rebuilt.tree.node(p2).properties.contains_key("CR"));
+    assert!(rebuilt.tree.node(p2).properties.contains_key("SQ"));
+    let lb = rebuilt.tree.node(p2).properties.get("LB").unwrap();
+    assert!(lb[0].ends_with(":A1"));
+
+    // Clear all marks leaves stones untouched.
+    game.edit_clear_all_marks();
+    for k in ["TR", "CR", "SQ", "MA", "LB"] {
+        assert!(!game.tree.node(n2).properties.contains_key(k));
+    }
+    assert_eq!(game.board.at(c_w), Some(Color::White));
+}
+
+#[test]
+fn setup_problem_detection_and_line_end_depth() {
+    let even = crate::sgf::parse_sgf("(;GM[1]FF[4]SZ[9];B[dd];W[ee](;B[cc];W[ff])(;B[gg]))").unwrap();
+    assert!(!even.is_setup_problem());
+    assert_eq!(even.line_end_depth(even.root), 4);
+    let branch_node = even.node(even.node(even.node(even.root).children[0]).children[0]).children[1];
+    assert_eq!(even.line_end_depth(branch_node), 3);
+
+    let handicap = crate::sgf::parse_sgf("(;GM[1]FF[4]SZ[9]HA[4]AB[cg][gc][cc][gg];W[ee])").unwrap();
+    assert!(!handicap.is_setup_problem());
+
+    let black_only = crate::sgf::parse_sgf("(;GM[1]FF[4]SZ[9]AB[dd][ed];W[cc])").unwrap();
+    assert!(!black_only.is_setup_problem());
+
+    let puzzle = crate::sgf::parse_sgf("(;GM[1]FF[4]SZ[9]AB[dd][ed]AW[cc][dc];B[ee];W[ff])").unwrap();
+    assert!(puzzle.is_setup_problem());
+    assert_eq!(puzzle.line_end_depth(puzzle.root), 2);
+}
+
+#[test]
+fn edit_pro_primitives_annotations_transforms_truncate_and_dojo() {
+    let mut game = game19();
+    let n1 = game.play(b(3, 3), false).unwrap();
+    game.edit_set_node_name("星位");
+    assert_eq!(game.node_name(n1), "星位");
+    game.edit_set_node_name("   ");
+    assert_eq!(game.node_name(n1), "");
+    game.edit_set_node_name("要点");
+
+    // Move & position annotation groups are independent.
+    game.edit_toggle_annotation(SgfAnnotation::Good);
+    game.edit_toggle_annotation(SgfAnnotation::GoodForBlack);
+    assert_eq!(
+        game.node_sgf_annotations(n1),
+        vec![SgfAnnotation::Good, SgfAnnotation::GoodForBlack]
+    );
+    game.edit_toggle_annotation(SgfAnnotation::Interesting);
+    assert_eq!(
+        game.node_sgf_annotations(n1),
+        vec![SgfAnnotation::Interesting, SgfAnnotation::GoodForBlack]
+    );
+    assert_eq!(game.tree.node(n1).get_property("IT"), Some("1"));
+    assert_eq!(game.tree.node(n1).get_property("TE"), None);
+    game.edit_toggle_annotation(SgfAnnotation::Blunder);
+    assert_eq!(
+        game.node_sgf_annotations(n1),
+        vec![SgfAnnotation::Blunder, SgfAnnotation::GoodForBlack]
+    );
+    game.edit_toggle_annotation(SgfAnnotation::Blunder);
+    assert_eq!(
+        game.node_sgf_annotations(n1),
+        vec![SgfAnnotation::GoodForBlack]
+    );
+
+    // MN[1] reset toggle.
+    assert!(game.edit_toggle_move_number_reset());
+    assert_eq!(game.tree.node(n1).get_property("MN"), Some("1"));
+    assert!(!game.edit_toggle_move_number_reset());
+    assert_eq!(game.tree.node(n1).get_property("MN"), None);
+
+    // Add label, AR/LN arrows/lines, ROI, second move, and variation branch.
+    let c_lbl = crate::types::Coord::new(2, 4);
+    assert!(game.edit_toggle_mark(c_lbl, "LB", Some("A")));
+    game.tree.node_mut(n1).set_property("AR", "dd:pp");
+    game.tree.node_mut(n1).set_property("LN", "cd:ef");
+    game.tree.node_mut(game.tree.root).set_property("HA", "2");
+    game.tree.node_mut(game.tree.root).set_property("RE", "B+R");
+    game.region_of_interest =
+        crate::types::RegionOfInterest::normalized(0, 6, 0, 6, game.tree.board_size);
+    let n2 = game.play(w(15, 15), false).unwrap();
+    game.tree.node_mut(n2).note = "【失败】 过分".into();
+    game.edit_toggle_annotation(SgfAnnotation::Mistake);
+    game.set_current_node(n1).unwrap();
+    let n2b = game.play(w(4, 15), false).unwrap();
+    game.tree.node_mut(n2b).note = "【正解】 拆边".into();
+    game.edit_toggle_annotation(SgfAnnotation::Good);
+    game.set_current_node(n1).unwrap();
+
+    // Spatial transforms + LB + AR/LN + ROI.
+    game.edit_transform(BoardTransform::FlipHorizontal).unwrap();
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(15, 3)),
+        Some(Color::Black)
+    );
+    assert_eq!(game.tree.node(n1).get_property("AR"), Some("pd:dp"));
+    assert_eq!(game.tree.node(n1).get_property("LN"), Some("qd:of"));
+    game.edit_transform(BoardTransform::FlipHorizontal).unwrap();
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 3)),
+        Some(Color::Black)
+    );
+    assert_eq!(game.tree.node(n1).get_property("AR"), Some("dd:pp"));
+    assert_eq!(game.tree.node(n1).get_property("LN"), Some("cd:ef"));
+    game.edit_transform(BoardTransform::FlipVertical).unwrap();
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 15)),
+        Some(Color::Black)
+    );
+    game.edit_transform(BoardTransform::FlipVertical).unwrap();
+
+    let orig_stones = game.board.stones();
+    let orig_roi = game.region_of_interest;
+    let orig_lb = game.tree.node(n1).get_property("LB").unwrap().to_string();
+    let orig_ar = game.tree.node(n1).get_property("AR").unwrap().to_string();
+    let orig_ln = game.tree.node(n1).get_property("LN").unwrap().to_string();
+    for _ in 0..4 {
+        game.edit_transform(BoardTransform::RotateCw90).unwrap();
+    }
+    assert_eq!(game.board.stones(), orig_stones);
+    assert_eq!(game.region_of_interest, orig_roi);
+    assert_eq!(game.tree.node(n1).get_property("LB"), Some(orig_lb.as_str()));
+    assert_eq!(game.tree.node(n1).get_property("AR"), Some(orig_ar.as_str()));
+    assert_eq!(game.tree.node(n1).get_property("LN"), Some(orig_ln.as_str()));
+
+    // Swap colors negates komi, clears HA/RE, and double swap restores stones/turn/komi.
+    let orig_komi = game.tree.komi;
+    game.edit_transform(BoardTransform::SwapColors).unwrap();
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 3)),
+        Some(Color::White)
+    );
+    assert_eq!(game.next_player(), Color::Black);
+    assert_eq!(game.tree.komi, -orig_komi);
+    assert_eq!(
+        game.tree.node(game.tree.root).get_property("KM"),
+        Some(format!("{}", -orig_komi).as_str())
+    );
+    assert_eq!(game.tree.node(game.tree.root).get_property("RE"), None);
+    assert_eq!(game.tree.node(game.tree.root).get_property("HA"), None);
+    game.edit_transform(BoardTransform::SwapColors).unwrap();
+    assert_eq!(game.board.stones(), orig_stones);
+    assert_eq!(game.next_player(), Color::White);
+    assert_eq!(game.tree.komi, orig_komi);
+
+    // build_dojo_problem_from_edit keeps setup stones and TE/BM branches.
+    let prob = crate::dojo::build_dojo_problem_from_edit(
+        &game,
+        "测试题".into(),
+        crate::dojo::DojoTopic::LifeDeath,
+        "3K".into(),
+    )
+    .expect("build problem");
+    assert_eq!(prob.first_player, Color::White);
+    assert!(prob.solution_tree_sgf.contains("TE[1]"));
+    assert!(prob.solution_tree_sgf.contains("BM[1]"));
+
+    // edit_truncate_to_setup compresses history into AB/AW, keeps both branches, rejects root.
+    game.edit_truncate_to_setup().unwrap();
+    assert_eq!(game.current, game.tree.root);
+    assert_eq!(game.tree.node(game.tree.root).children.len(), 2);
+    assert_eq!(
+        game.board.at(crate::types::Coord::new(3, 3)),
+        Some(Color::Black)
+    );
+    assert!(game.edit_truncate_to_setup().is_err());
+}

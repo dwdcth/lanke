@@ -33,7 +33,7 @@ impl AppController {
     pub(crate) fn request_progressive_hint(&mut self) {
         if self.is_ogs_analysis_blocked() {
             self.hint.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let cur = self.game.current;
@@ -44,7 +44,7 @@ impl AppController {
         };
         if next_tier == 0 {
             self.clear_progressive_hint();
-            self.set_status("已清除分阶提示");
+            self.set_status_bi("已清除分阶提示", "Progressive hint cleared");
             return;
         }
         let Some(tier) = HintTier::from_level(next_tier) else {
@@ -82,7 +82,10 @@ impl AppController {
                     message_zh: direction_zh.clone(),
                     last_error: None,
                 };
-                self.set_status(format!("分阶提示 1/3：{direction_zh}"));
+                self.set_status_bi(
+                    format!("分阶提示 1/3：{direction_zh}"),
+                    format!("Hint 1/3: {direction_zh}"),
+                );
                 self.bump_board();
             }
             Ok(ProgressiveHint::Candidates { options }) => {
@@ -95,7 +98,10 @@ impl AppController {
                     message_zh: "分阶提示 2/3：已标出前 3 档候选着点，请自行权衡选择。".into(),
                     last_error: None,
                 };
-                self.set_status("分阶提示 2/3：已标出候选着点");
+                self.set_status_bi(
+                    "分阶提示 2/3：已标出候选着点",
+                    "Hint 2/3: Candidate points highlighted",
+                );
                 self.bump_board();
             }
             Ok(ProgressiveHint::Reveal {
@@ -122,12 +128,18 @@ impl AppController {
                     message_zh: summary_zh.clone(),
                     last_error: None,
                 };
-                self.set_status(format!("分阶提示 3/3：{summary_zh}"));
+                self.set_status_bi(
+                    format!("分阶提示 3/3：{summary_zh}"),
+                    format!("Hint 3/3: {summary_zh}"),
+                );
                 self.bump_board();
             }
             Err(e) => {
                 self.hint.last_error = Some(e.to_string());
-                self.set_status(format!("获取提示失败: {e}"));
+                self.set_status_bi(
+                    format!("获取提示失败: {e}"),
+                    format!("Failed to compute hint: {e}"),
+                );
             }
         }
     }

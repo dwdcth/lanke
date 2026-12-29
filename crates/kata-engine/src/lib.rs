@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod download;
 pub mod error;
 pub mod events;
+pub mod fox;
 pub mod local;
 pub mod mock;
 #[cfg(feature = "ogs")]
@@ -18,7 +19,8 @@ pub mod updater;
 
 pub use client::AnalysisClient;
 pub use coach_client::{
-    CoachChunk, CoachRequest, CoachTransport, LocalLlamaProcess, OpenAiCompatClient, redact_secrets,
+    CoachChunk, CoachRequest, CoachTransport, LocalLlamaProcess, OpenAiCompatClient,
+    is_valid_env_var_name, redact_secrets,
 };
 pub use contribute::{
     CONTRIBUTE_CREDENTIALS_FILENAME, CONTRIBUTE_DEFAULT_MAX_GAMES, CONTRIBUTE_GIVE_UP_AFTER,
@@ -39,6 +41,10 @@ pub use download::{
 };
 pub use error::EngineError;
 pub use events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
+pub use fox::{
+    FOX_MAX_BODY_BYTES, FoxClient, FoxGameEntry, FoxUser, format_fox_rank, format_fox_result,
+    normalize_fox_sgf, safe_fox_filename, validate_fox_chessid, validate_fox_uid,
+};
 pub use local::{
     DiscoveredAsset, LocalProcessTransport, discover_local_binaries, discover_local_models,
 };

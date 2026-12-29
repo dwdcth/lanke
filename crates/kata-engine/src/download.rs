@@ -196,7 +196,7 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
         kind: "joseki-sgf",
         url: "https://www.waterfire.us/joseki.htm",
         download_urls: &[
-            "https://waterfire.us/Kogo's%20Joseki%20Dictionary.sgf",
+            "https://waterfire.us/Kogo%27s%20Joseki%20Dictionary.sgf",
         ],
         filename: "kogo-joseki.sgf",
         require_attribution: true,

@@ -37,19 +37,24 @@ pub fn section_title(ui: &mut Ui<'_>, text: &str) {
     ui.text(text)
         .text_size(t.font_size_sm)
         .text_color(t.muted_foreground)
-        .font_semibold();
+        .font_semibold()
+        .selectable();
 }
 
 /// A small label/value stat row.
 pub fn stat_card(ui: &mut Ui<'_>, label: &str, value: &str) {
     ui.row().w_fill().justify_between().children(|ui| {
-        ui.text(label).text_sm().muted();
-        ui.text(value).text_sm().font_medium().tabular_nums(true);
+        ui.text(label).text_sm().muted().selectable();
+        ui.text(value)
+            .text_sm()
+            .font_medium()
+            .tabular_nums(true)
+            .selectable();
     });
 }
 
 /// Pill-shaped badge with a custom dot color (engine status, tiers...).
-pub fn badge_pill(ui: &mut Ui<'_>, text: &str, color: Color, fg: Color) {
+fn badge_pill_inner(ui: &mut Ui<'_>, text: &str, color: Color, fg: Color, selectable: bool) {
     let t = ui.theme();
     ui.row()
         .px(8)
@@ -63,8 +68,21 @@ pub fn badge_pill(ui: &mut Ui<'_>, text: &str, color: Color, fg: Color) {
             ui.canvas(7, 7).pointer_events_none().paint(move |p| {
                 p.circle((3.5, 3.5), 2.6, 1.4, color);
             });
-            ui.text(text).text_sm().text_color(fg).font_medium();
+            let txt = ui.text(text).text_sm().text_color(fg).font_medium();
+            if selectable {
+                txt.selectable();
+            }
         });
+}
+
+pub fn badge_pill(ui: &mut Ui<'_>, text: &str, color: Color, fg: Color) {
+    badge_pill_inner(ui, text, color, fg, true);
+}
+
+/// Non-selectable badge for activatable table rows so hover/double-click on
+/// the badge passes straight through to the row hit target.
+pub fn table_badge_pill(ui: &mut Ui<'_>, text: &str, color: Color, fg: Color) {
+    badge_pill_inner(ui, text, color, fg, false);
 }
 
 /// Small pill button with a tooltip — the workhorse of the pill strips.

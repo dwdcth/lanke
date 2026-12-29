@@ -128,12 +128,69 @@ fn collapse_whitespace(s: &str) -> String {
     out.trim().to_string()
 }
 
-/// 定稿清洗：温和清洗 + 剥百分数断言 + 连续重复句去重 + 去残尾。
+/// 定稿清洗：温和清洗 + 剥百分数断言 + 连续重复句去重 + 去残尾（用于 `LoGos-7B` 紧凑模式）。
 pub fn clean_coach_text(s: &str) -> String {
     let live = clean_coach_text_live(s);
     let no_pct = strip_percent_claims(&live);
     let deduped = dedupe_repeat_sentences(&no_pct);
     trim_coach_tail(&deduped)
+}
+
+/// 通用大模型定稿清洗：保留来自 KataGo 核对数据的合法百分数，去除控制字符与连续重复句。
+pub fn clean_general_coach_text(s: &str) -> String {
+    let live = clean_coach_text_live(s);
+    dedupe_repeat_sentences(&live)
+}
+
+/// 检测文本中出现的未锚定 GTP 坐标（词边界匹配 `[A-HJ-T](1[0-9]|[1-9])`，跳过 `I`）。
+///
+/// 若 `allowed_coords` 为空则不做拦截返回空列表；返回去重排序后的大写未锚定坐标。
+pub fn find_ungrounded_coords(text: &str, allowed_coords: &[String]) -> Vec<String> {
+    if allowed_coords.is_empty() {
+        return Vec::new();
+    }
+    let allowed: std::collections::BTreeSet<String> = allowed_coords
+        .iter()
+        .map(|s| normalize_gtp(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut bad = std::collections::BTreeSet::new();
+    let mut i = 0usize;
+    while i < n {
+        let ch = chars[i].to_ascii_uppercase();
+        let is_gtp_col = ch.is_ascii_uppercase() && ('A'..='T').contains(&ch) && ch != 'I';
+        if is_gtp_col && chars[i].is_ascii_alphabetic() {
+            let start = i;
+            let mut j = i + 1;
+            while j < n && chars[j].is_ascii_digit() && j - i <= 2 {
+                j += 1;
+            }
+            let digit_end = j;
+            let boundary_before = start == 0 || !chars[start - 1].is_ascii_alphanumeric();
+            let boundary_after = digit_end >= n || !chars[digit_end].is_ascii_alphanumeric();
+            if boundary_before && boundary_after && digit_end > start + 1 {
+                let row_str: String = chars[start + 1..digit_end].iter().collect();
+                if let Ok(row) = row_str.parse::<u8>()
+                    && (1..=19).contains(&row)
+                    && !row_str.starts_with('0')
+                {
+                    let token = format!("{ch}{row}");
+                    if !allowed.contains(&token) {
+                        bad.insert(token);
+                    }
+                }
+            }
+            i = digit_end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    bad.into_iter().collect()
 }
 
 /// 连续重复句只留一份：按 `。！？；` 切分，长度 ≥8 字符的句子与**紧邻前一句**
@@ -388,5 +445,28 @@ mod tests {
         let prefilled = format!("如果黑棋下在C3，{model_raw}");
         // 拼接之后再校验就永远为真——这正是义务存在的原因
         assert!(coord_ok(&prefilled, "C3"));
+    }
+
+    #[test]
+    fn clean_general_preserves_percentages_and_dedupes() {
+        let sentence = "黑棋此手后胜率约为 52.3%，领先约 1.8 目。";
+        let raw = format!("  {sentence}{sentence}\n\n\n- 要点：保持厚势");
+        let out = clean_general_coach_text(&raw);
+        assert!(out.contains("52.3%"), "out={out}");
+        assert_eq!(out.matches("52.3%").count(), 1, "out={out}");
+        assert!(out.contains("- 要点：保持厚势"), "out={out}");
+        assert!(!out.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn find_ungrounded_coords_catches_hallucinations_only() {
+        let allowed = vec!["D4".to_string(), "q16".to_string(), "R14".to_string()];
+        let txt = "这手 D4 与 Q16 呼应，但不要去 K12 或 c3，也别管 I5、U4、C30、A0 和 k12。";
+        assert_eq!(
+            find_ungrounded_coords(txt, &allowed),
+            vec!["C3".to_string(), "K12".to_string()]
+        );
+        assert!(find_ungrounded_coords(txt, &[]).is_empty());
+        assert!(find_ungrounded_coords("D4 和 r14 都合理", &allowed).is_empty());
     }
 }

@@ -168,7 +168,7 @@ pub fn judge_from_analysis(
         DojoVerdict::Ko {
             reply: refutation,
             note_zh: format!(
-                "可能形成劫争或复杂变化（约差 {:.1} 目），请继续应手。",
+                "略损或进入复杂变化（约差 {:.1} 目），请继续应手。",
                 score_loss.max(0.0)
             ),
         }

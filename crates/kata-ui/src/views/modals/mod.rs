@@ -18,12 +18,15 @@ pub mod coach;
 pub mod coach_ask;
 pub mod contribute;
 pub mod dojo;
+pub mod engine_log;
+pub mod game_info;
 pub mod joseki;
 pub mod ogs;
 pub mod rating;
 pub mod records;
 pub mod report;
 pub mod settings;
+pub mod shortcuts;
 pub mod tree_zoom;
 
 use cpui::Ui;
@@ -53,6 +56,10 @@ pub const DLG_HUMAN_MODEL_PROMPT: &str = "human-model-prompt";
 pub const DLG_RECORDS: &str = "records";
 /// Phase A: coach (讲棋), diagnostics & manual update dialog.
 pub const DLG_COACH_SETTINGS: &str = "coach-settings";
+/// Dedicated spacious right slide-out AI Go Coach workspace (560px wide).
+pub const DLG_COACH_PANEL: &str = "coach-panel";
+/// Customizable keyboard shortcuts settings right sheet (720px wide).
+pub const DLG_SHORTCUTS: &str = "shortcuts";
 /// Phase B: Joseki dictionary & drill right sheet (700px).
 pub const DLG_JOSEKI: &str = "joseki";
 /// Phase B: Tsumego/Tesuji/Endgame Dojo right sheet (760px).
@@ -69,6 +76,10 @@ pub const DLG_BATCH_ASK_COACH: &str = "batch-ask-coach";
 /// Phase D: Enlarged MoveTree sheet (820px) and generic confirmation dialog.
 pub const DLG_TREE_ZOOM: &str = "tree-zoom";
 pub const DLG_CONFIRM: &str = "confirm";
+/// Phase E: Full SGF game metadata editor & visual engine event log sheet.
+pub const DLG_GAME_INFO: &str = "game-info";
+pub const DLG_ENGINE_LOG: &str = "engine-log";
+pub const DLG_SAVE_DOJO: &str = "save-dojo";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -85,6 +96,8 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_HUMAN_MODEL_PROMPT,
     DLG_RECORDS,
     DLG_COACH_SETTINGS,
+    DLG_COACH_PANEL,
+    DLG_SHORTCUTS,
     DLG_JOSEKI,
     DLG_DOJO,
     DLG_RATING,
@@ -94,6 +107,9 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_BATCH_ASK_COACH,
     DLG_TREE_ZOOM,
     DLG_CONFIRM,
+    DLG_GAME_INFO,
+    DLG_ENGINE_LOG,
+    DLG_SAVE_DOJO,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +128,8 @@ pub enum ModalId {
     HumanModelPrompt,
     Records,
     CoachSettings,
+    CoachPanel,
+    Shortcuts,
     Joseki,
     Dojo,
     Rating,
@@ -121,6 +139,9 @@ pub enum ModalId {
     BatchAskCoach,
     TreeZoom,
     Confirm,
+    GameInfo,
+    EngineLog,
+    SaveDojo,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -147,6 +168,10 @@ pub struct NewGameDraft {
     /// M9-12: setup-position parameters (defaults from `config.game`).
     pub setup_until_move: usize,
     pub setup_b_advantage: f64,
+    /// Selected engine profile id (`""` = keep current active engine settings).
+    pub engine_profile_id: String,
+    /// Inline AI strategy parameter draft keyed `"{strategy}/{param}"`.
+    pub ai_values: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for NewGameDraft {
@@ -169,6 +194,8 @@ impl Default for NewGameDraft {
             clear_cache: false,
             setup_until_move: 100,
             setup_b_advantage: 20.0,
+            engine_profile_id: String::new(),
+            ai_values: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -202,6 +229,23 @@ pub struct TsumegoDraft {
     pub margin: i32,
 }
 
+#[derive(Debug, Clone)]
+pub struct SaveDojoDraft {
+    pub title: String,
+    pub topic_idx: usize,
+    pub rank_label: String,
+}
+
+impl Default for SaveDojoDraft {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            topic_idx: 0,
+            rank_label: "5K".to_string(),
+        }
+    }
+}
+
 /// All modal UI state (one-shot open flags + input drafts).
 pub struct ModalState {
     open_once: Option<ModalId>,
@@ -224,10 +268,14 @@ pub struct ModalState {
     pub contribute: contribute::ContributeDraft,
     pub records: records::RecordsDraft,
     pub coach: coach::CoachDraft,
+    pub shortcuts: shortcuts::ShortcutsDraft,
     pub joseki: joseki::JosekiDraft,
     pub dojo: dojo::DojoDraft,
     pub rating: rating::RatingDraft,
     pub ogs: ogs::OgsDraft,
+    pub game_info: game_info::GameInfoDraft,
+    pub engine_log: engine_log::EngineLogDraft,
+    pub save_dojo: SaveDojoDraft,
     pub pending_confirm: Option<tree_zoom::ConfirmAction>,
 }
 
@@ -238,6 +286,10 @@ impl Default for ModalState {
 }
 
 impl ModalState {
+    pub fn has_pending(&self) -> bool {
+        self.open_once.is_some()
+    }
+
     pub fn new() -> Self {
         Self {
             open_once: None,
@@ -272,10 +324,14 @@ impl ModalState {
             contribute: contribute::ContributeDraft::default(),
             records: records::RecordsDraft::default(),
             coach: coach::CoachDraft::default(),
+            shortcuts: shortcuts::ShortcutsDraft::default(),
             joseki: joseki::JosekiDraft::default(),
             dojo: dojo::DojoDraft::default(),
             rating: rating::RatingDraft::default(),
             ogs: ogs::OgsDraft::default(),
+            game_info: game_info::GameInfoDraft::default(),
+            engine_log: engine_log::EngineLogDraft::default(),
+            save_dojo: SaveDojoDraft::default(),
             pending_confirm: None,
         }
     }
@@ -427,6 +483,13 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         coach::sync_from_config(ctrl, state);
         ui.open_dialog(DLG_COACH_SETTINGS);
     }
+    if state.modals.consume_open(ModalId::CoachPanel) {
+        ui.open_dialog(DLG_COACH_PANEL);
+    }
+    if state.modals.consume_open(ModalId::Shortcuts) {
+        shortcuts::sync_from_config(ctrl, state);
+        ui.open_dialog(DLG_SHORTCUTS);
+    }
     if state.modals.consume_open(ModalId::Joseki) {
         ctrl.dispatch(UserAction::RefreshJoseki);
         ui.open_dialog(DLG_JOSEKI);
@@ -449,12 +512,21 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ui.open_dialog(DLG_OGS);
     }
     if state.modals.consume_open(ModalId::BatchAskReview) {
+        if ui.is_dialog_open(DLG_COACH_PANEL) {
+            ui.close_dialog(DLG_COACH_PANEL);
+        }
         ui.open_dialog(DLG_BATCH_ASK_REVIEW);
     }
     if state.modals.consume_open(ModalId::BatchAskCoach) {
+        if ui.is_dialog_open(DLG_COACH_PANEL) {
+            ui.close_dialog(DLG_COACH_PANEL);
+        }
         ui.open_dialog(DLG_BATCH_ASK_COACH);
     }
     if let Some(kind) = ctrl.coach.open_ask_modal.take() {
+        if ui.is_dialog_open(DLG_COACH_PANEL) {
+            ui.close_dialog(DLG_COACH_PANEL);
+        }
         match kind {
             crate::controller::BatchAskModalKind::Review => ui.open_dialog(DLG_BATCH_ASK_REVIEW),
             crate::controller::BatchAskModalKind::Coach => ui.open_dialog(DLG_BATCH_ASK_COACH),
@@ -465,6 +537,35 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     }
     if state.modals.consume_open(ModalId::Confirm) {
         ui.open_dialog(DLG_CONFIRM);
+    }
+    if state.modals.consume_open(ModalId::GameInfo) {
+        game_info::sync_from_game(ctrl, state);
+        ui.open_dialog(DLG_GAME_INFO);
+    }
+    if state.modals.consume_open(ModalId::EngineLog) {
+        ui.open_dialog(DLG_ENGINE_LOG);
+    }
+    if state.modals.consume_open(ModalId::SaveDojo) {
+        let cur_name = ctrl.game.node_name(ctrl.game.current).trim().to_string();
+        let root_gn = ctrl
+            .game
+            .tree
+            .node(ctrl.game.tree.root)
+            .get_property("GN")
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let lang = ctrl.config.general.parsed_lang();
+        state.modals.save_dojo.title = if !cur_name.is_empty() {
+            cur_name
+        } else if !root_gn.is_empty() {
+            root_gn
+        } else {
+            crate::i18n::tr_bi(lang, "自建死活题", "Custom Problem")
+        };
+        state.modals.save_dojo.topic_idx = 0;
+        state.modals.save_dojo.rank_label = "5K".to_string();
+        ui.open_dialog(DLG_SAVE_DOJO);
     }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
@@ -490,6 +591,8 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     contribute::contribute_dialog(ui, ctrl, state);
     records::records_sheet(ui, ctrl, state);
     coach::coach_dialog(ui, ctrl, state);
+    coach::coach_panel_sheet(ui, ctrl, state);
+    shortcuts::shortcuts_sheet(ui, ctrl, state);
     joseki::joseki_sheet(ui, ctrl, state);
     dojo::dojo_sheet(ui, ctrl, state);
     rating::rating_sheet(ui, ctrl, state);
@@ -499,6 +602,9 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     coach_ask::batch_ask_coach_dialog(ui, ctrl);
     tree_zoom::tree_zoom_sheet(ui, ctrl, state);
     tree_zoom::confirm_dialog(ui, ctrl, state);
+    game_info::game_info_dialog(ui, ctrl, state);
+    engine_log::engine_log_sheet(ui, ctrl, state);
+    save_dojo_dialog(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 
@@ -537,6 +643,32 @@ fn sync_new_game(ctrl: &AppController, state: &mut AppUiState) {
     draft.black_name.clear();
     draft.white_name.clear();
     draft.clear_cache = ctrl.config.game.clear_cache;
+    // Sync engine profile selection & AI strategy params from persisted config
+    // so cancelling never leaks stale edits on reopen.
+    let active_pid = &ctrl.config.engine.active_profile_id;
+    draft.engine_profile_id = if ctrl
+        .config
+        .engine
+        .profiles
+        .iter()
+        .any(|p| p.id == *active_pid)
+    {
+        active_pid.clone()
+    } else {
+        String::new()
+    };
+    draft.ai_values.clear();
+    for meta in ctrl.ai_registry.list_metadata() {
+        let saved_obj = ctrl.config.ai.settings_for(meta.key);
+        for param in &meta.params {
+            let key = format!("{}/{}", meta.key, param.key);
+            let val = saved_obj
+                .get(param.key)
+                .cloned()
+                .unwrap_or_else(|| param.default.clone());
+            draft.ai_values.insert(key, val);
+        }
+    }
 }
 
 /// Prefill the edit-game tab from the running game (upstream
@@ -562,14 +694,27 @@ fn sync_edit_game(ctrl: &AppController, state: &mut AppUiState) {
 /// M9-32: the game can only start against `ai:human` / `ai:pro` with a
 /// Human SL model configured (upstream `human_model_required`). The env
 /// override goes through the same resolver as the engine settings dialog
-/// (`env_file_override`, which also accepts `@file` indirection).
-fn human_model_missing(ctrl: &AppController) -> bool {
+/// (`env_file_override`, which also accepts `@file` indirection). When the user
+/// picks an engine profile in New Game, validate that profile's model field.
+fn human_model_missing_for_draft(ctrl: &AppController, draft: &NewGameDraft) -> bool {
+    if kata_engine::local::env_file_override(&["KATAGO_HUMAN_MODEL"]).is_some() {
+        return false;
+    }
+    if !draft.engine_profile_id.is_empty()
+        && let Some(prof) = ctrl
+            .config
+            .engine
+            .profiles
+            .iter()
+            .find(|p| p.id == draft.engine_profile_id)
+    {
+        return prof.humanlike_model.trim().is_empty();
+    }
     ctrl.config.engine.humanlike_model.trim().is_empty()
-        && kata_engine::local::env_file_override(&["KATAGO_HUMAN_MODEL"]).is_none()
 }
 
 fn human_model_required(ctrl: &AppController, draft: &NewGameDraft) -> bool {
-    if draft.mode != 0 || !human_model_missing(ctrl) {
+    if draft.mode != 0 || !human_model_missing_for_draft(ctrl, draft) {
         return false;
     }
     let uses_human_model = |kind: usize| {
@@ -580,12 +725,50 @@ fn human_model_required(ctrl: &AppController, draft: &NewGameDraft) -> bool {
     uses_human_model(draft.black_kind) || uses_human_model(draft.white_kind)
 }
 
+fn draft_ai_settings(
+    values: &std::collections::BTreeMap<String, serde_json::Value>,
+    strategy: &str,
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    let prefix = format!("{strategy}/");
+    for (key, value) in values {
+        if let Some(param) = key.strip_prefix(&prefix) {
+            map.insert(param.to_string(), value.clone());
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+pub(crate) fn dispatch_new_game_with_setup(
+    ctrl: &mut AppController,
+    params: NewGameParams,
+    engine_profile_id: Option<String>,
+    ai_strategy_settings: Option<(String, serde_json::Value)>,
+) {
+    if ctrl.is_ogs_analysis_blocked() {
+        ctrl.dispatch(UserAction::NewGame(params));
+        return;
+    }
+    if let Some((strategy, settings)) = ai_strategy_settings {
+        ctrl.dispatch(UserAction::UpdateAiStrategySettings { strategy, settings });
+    }
+    if let Some(pid) = engine_profile_id
+        && !pid.is_empty()
+        && pid != ctrl.config.engine.active_profile_id
+    {
+        ctrl.dispatch(UserAction::SwitchEngineProfile(pid));
+    }
+    ctrl.dispatch(UserAction::NewGame(params));
+}
+
 fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     use crate::i18n::{tr_key, tr_ui};
     let lang = ctrl.config.general.parsed_lang();
     ui.dialog(DLG_NEW_GAME)
         .title(tr_key(lang, "menu:newgame"))
         .children(|ui| {
+            let t = ui.theme();
+            let mut open_modal_after: Option<ModalId> = None;
             ui.column().gap(10).w_fill().children(|ui| {
                 // M9-12: mode tabs — new game / setup position / edit game.
                 let mut mode = state.modals.new_game.mode;
@@ -606,7 +789,65 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     }
                 }
                 let mode = state.modals.new_game.mode;
+                ui.scroll().w_fill().max_h(520.0).gap(10).children(|ui| {
                 let draft = &mut state.modals.new_game;
+                // Engine profile selector (new-game mode only).
+                if mode == 0 {
+                    let cur_backend = match ctrl.config.engine.backend.trim().to_ascii_lowercase().as_str() {
+                        "remote" => "remote",
+                        "custom" => "custom",
+                        _ => "local",
+                    };
+                    let cur_summary = format!("{cur_backend} · {}v", ctrl.config.engine.max_visits);
+                    ui.row().gap(6).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "new_game:engine_profile"))
+                            .selectable()
+                            .text_sm();
+                        if !ctrl.config.engine.profiles.is_empty() {
+                            let mut opts: Vec<(String, String)> = vec![(
+                                String::new(),
+                                tr_ui(lang, "new_game:engine_current")
+                                    .replace("{summary}", &cur_summary),
+                            )];
+                            for p in &ctrl.config.engine.profiles {
+                                let p_backend = match p.backend.trim().to_ascii_lowercase().as_str() {
+                                    "remote" => "remote",
+                                    "custom" => "custom",
+                                    _ => "local",
+                                };
+                                opts.push((
+                                    p.id.clone(),
+                                    format!("{} · {p_backend} {}v", p.name, p.max_visits),
+                                ));
+                            }
+                            let mut sel = draft.engine_profile_id.clone();
+                            ui.select(&mut sel, &opts).w_fill();
+                            draft.engine_profile_id = sel;
+                            if ui
+                                .button("")
+                                .icon(cpui::IconName::Settings)
+                                .small()
+                                .ghost()
+                                .tooltip(tr_ui(lang, "engine:manage_profiles"))
+                                .clicked()
+                            {
+                                open_modal_after = Some(ModalId::Engine);
+                            }
+                        } else {
+                            ui.text(cur_summary).selectable().text_sm().mono().muted();
+                            ui.spacer();
+                            if ui
+                                .button(tr_ui(lang, "engine:manage_profiles"))
+                                .icon(cpui::IconName::Settings)
+                                .small()
+                                .ghost()
+                                .clicked()
+                            {
+                                open_modal_after = Some(ModalId::Engine);
+                            }
+                        }
+                    });
+                }
                 // Setup-position mode (1) only consumes the two self-play
                 // parameters: the player / rules / komi / board controls
                 // have no effect on that dispatch, so they are not rendered
@@ -617,22 +858,192 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     if draft.black_kind == 2 || draft.white_kind == 2 {
                         let metadata = ctrl.ai_registry.list_metadata();
                         if !metadata.is_empty() {
-                            let options: Vec<(String, String)> = metadata
-                                .iter()
-                                .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
-                                .collect();
-                            ui.row().gap(8).w_fill().items_center().children(|ui| {
-                                ui.text(tr_key(lang, "aistrategy")).text_sm();
-                                let mut strategy = draft.ai_strategy.clone();
-                                ui.select(&mut strategy, &options).w_fill();
-                                draft.ai_strategy = strategy;
-                            });
+                            if mode == 0 {
+                                let options: Vec<(String, String)> = metadata
+                                    .iter()
+                                    .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
+                                    .collect();
+                                let missing_hm = human_model_missing_for_draft(ctrl, draft);
+                                let cur_settings =
+                                    draft_ai_settings(&draft.ai_values, &draft.ai_strategy);
+                                let est_rank = ctrl
+                                    .ai_registry
+                                    .estimate_rank(&draft.ai_strategy, &cur_settings)
+                                    .map(|r| kata_ai::format_rank_label(r, lang))
+                                    .unwrap_or_else(|| "-".to_string());
+                                let selected_meta =
+                                    metadata.iter().find(|m| m.key == draft.ai_strategy);
+                                ui.container(
+                                    cpui::Style::column()
+                                        .w_fill()
+                                        .p(10)
+                                        .gap(8)
+                                        .bg(t.muted)
+                                        .border(1, t.border)
+                                        .rounded(t.radius),
+                                )
+                                .children(|ui| {
+                                    // Row 1: strategy dropdown + live estimated rank badge + More…
+                                    ui.row().gap(6).w_fill().items_center().children(|ui| {
+                                        ui.text(tr_key(lang, "aistrategy"))
+                                            .selectable()
+                                            .text_sm();
+                                        let mut strategy = draft.ai_strategy.clone();
+                                        ui.select(&mut strategy, &options).w_fill();
+                                        draft.ai_strategy = strategy;
+                                        crate::cpui_compat::badge_pill(
+                                            ui,
+                                            &est_rank,
+                                            t.accent,
+                                            t.foreground,
+                                        );
+                                        if ui
+                                            .button(tr_ui(lang, "new_game:ai_more_params"))
+                                            .small()
+                                            .ghost()
+                                            .clicked()
+                                        {
+                                            open_modal_after = Some(ModalId::Ai);
+                                        }
+                                    });
+                                    if selected_meta.is_some_and(|m| m.uses_human_model)
+                                        && missing_hm
+                                    {
+                                        crate::cpui_compat::badge_pill(
+                                            ui,
+                                            &tr_ui(lang, "needs_human_model"),
+                                            cpui::Color::hex(0xD97706),
+                                            t.foreground,
+                                        );
+                                    }
+                                    // Row 2: quick-rank preset strip.
+                                    let cur_kyu = draft
+                                        .ai_values
+                                        .get("ai:p:rank/kyu_rank")
+                                        .and_then(|v| v.as_f64())
+                                        .map(|x| x.round() as i32);
+                                    let cur_human_kyu = draft
+                                        .ai_values
+                                        .get("ai:human/human_kyu_rank")
+                                        .and_then(|v| v.as_f64())
+                                        .map(|x| x.round() as i32);
+                                    let presets: [Option<i32>; 6] = [
+                                        Some(15),
+                                        Some(10),
+                                        Some(5),
+                                        Some(0),
+                                        Some(-2),
+                                        None,
+                                    ];
+                                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                                        ui.text(tr_ui(lang, "new_game:ai_strength"))
+                                            .selectable()
+                                            .text_size(11.0)
+                                            .muted();
+                                        for preset in presets {
+                                            let (key_id, lbl, active) = match preset {
+                                                Some(k) => (
+                                                    format!("ng-preset-{k}"),
+                                                    kata_ai::format_rank_label(1.0 - k as f64, lang),
+                                                    (draft.ai_strategy == "ai:p:rank"
+                                                        && cur_kyu == Some(k))
+                                                        || (draft.ai_strategy == "ai:human"
+                                                            && cur_human_kyu == Some(k)),
+                                                ),
+                                                None => (
+                                                    "ng-preset-full".to_string(),
+                                                    tr_ui(lang, "new_game:ai_full"),
+                                                    draft.ai_strategy == "ai:default",
+                                                ),
+                                            };
+                                            ui.key(key_id, |ui| {
+                                                let mut btn = ui.button(lbl).small();
+                                                if active {
+                                                    btn = btn.primary();
+                                                }
+                                                if btn.clicked() {
+                                                    match preset {
+                                                        None => {
+                                                            draft.ai_strategy =
+                                                                "ai:default".to_string();
+                                                        }
+                                                        Some(k) => {
+                                                            if draft.ai_strategy == "ai:human"
+                                                                && !missing_hm
+                                                            {
+                                                                draft.ai_values.insert(
+                                                                    "ai:human/human_kyu_rank"
+                                                                        .to_string(),
+                                                                    serde_json::json!(k),
+                                                                );
+                                                            } else {
+                                                                draft.ai_strategy =
+                                                                    "ai:p:rank".to_string();
+                                                                draft.ai_values.insert(
+                                                                    "ai:p:rank/kyu_rank"
+                                                                        .to_string(),
+                                                                    serde_json::json!(k),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                    // Row 3: up to 2 key strength param sliders for selected strategy.
+                                    if let Some(meta) =
+                                        metadata.iter().find(|m| m.key == draft.ai_strategy)
+                                    {
+                                        if meta.params.is_empty() {
+                                            ui.text(tr_ui(lang, "new_game:ai_full_hint"))
+                                                .selectable()
+                                                .text_size(11.0)
+                                                .muted();
+                                        } else {
+                                            let key_params: Vec<_> = meta
+                                                .params
+                                                .iter()
+                                                .filter(|p| p.is_key_property)
+                                                .take(2)
+                                                .collect();
+                                            let shown: Vec<_> = if key_params.is_empty() {
+                                                meta.params.iter().take(1).collect()
+                                            } else {
+                                                key_params
+                                            };
+                                            for p in shown {
+                                                ui.key(format!("ng-ai-{}-{}", meta.key, p.key), |ui| {
+                                                    settings::render_ai_param_row(
+                                                        ui,
+                                                        &mut draft.ai_values,
+                                                        meta.key,
+                                                        p,
+                                                        lang,
+                                                    );
+                                                });
+                                            }
+                                        }
+                                    }
+                                });
+                            } else {
+                                let options: Vec<(String, String)> = metadata
+                                    .iter()
+                                    .map(|m| (m.key.to_string(), kata_core::tr(lang, m.key)))
+                                    .collect();
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    ui.text(tr_key(lang, "aistrategy")).selectable().text_sm();
+                                    let mut strategy = draft.ai_strategy.clone();
+                                    ui.select(&mut strategy, &options).w_fill();
+                                    draft.ai_strategy = strategy;
+                                });
+                            }
                         }
                     }
                     // M9-13: PB/PW name inputs (edit-game + new-game, upstream
                     // popups.kv:772-787).
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_key(lang, "player names")).text_sm();
+                        ui.text(tr_key(lang, "player names")).selectable().text_sm();
                         let mut black = draft.black_name.clone();
                         ui.text_input(&mut black)
                             .w_fill()
@@ -659,7 +1070,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         (7, tr_key(lang, "ancient-area")),
                     ];
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_key(lang, "ruleset")).text_sm();
+                        ui.text(tr_key(lang, "ruleset")).selectable().text_sm();
                         let ruleset_before = draft.ruleset;
                         let mut ruleset = draft.ruleset;
                         ui.select(&mut ruleset, &rulesets).w_fill();
@@ -675,7 +1086,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     });
                     // Komi + M9-14 quick chips (upstream popups.kv:804-820).
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_key(lang, "komi")).text_sm();
+                        ui.text(tr_key(lang, "komi")).selectable().text_sm();
                         let mut komi = draft.komi as f32;
                         ui.number_input(&mut komi, -30.0..=30.0).decimals(1).w(110);
                         draft.komi = komi as f64;
@@ -702,11 +1113,11 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     }
                     if draft.size_index == 3 {
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "width")).text_sm();
+                            ui.text(tr_ui(lang, "width")).selectable().text_sm();
                             let mut w = draft.custom_w as i64;
                             ui.number_input(&mut w, 5..=37).w(90);
                             draft.custom_w = w.clamp(5, 37) as u32;
-                            ui.text(tr_ui(lang, "height")).text_sm();
+                            ui.text(tr_ui(lang, "height")).selectable().text_sm();
                             let mut h = draft.custom_h as i64;
                             ui.number_input(&mut h, 5..=37).w(90);
                             draft.custom_h = h.clamp(5, 37) as u32;
@@ -717,7 +1128,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     // an actual handicap change: 2+ stones force komi 0.5,
                     // dropping below 2 restores the ruleset default.
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "handicap")).text_sm();
+                        ui.text(tr_ui(lang, "handicap")).selectable().text_sm();
                         let handicap_before = draft.handicap;
                         let mut handicap = draft.handicap as i64;
                         ui.number_input(&mut handicap, 0..=9).w(90);
@@ -739,16 +1150,16 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     let mut clear_cache = draft.clear_cache;
                     ui.checkbox(&mut clear_cache, tr_key(lang, "clear cache"));
                     draft.clear_cache = clear_cache;
-                    ui.text(tr_key(lang, "avoids replaying")).text_sm();
+                    ui.text(tr_key(lang, "avoids replaying")).selectable().text_sm();
                 }
                 if mode == 1 {
                     // M9-12/M2-19: setup-position parameters (upstream
                     // popups.kv:886-905: move number 50..251, black score
                     // -150..150).
-                    ui.text(tr_key(lang, "setup position explanation"))
+                    ui.text(tr_key(lang, "setup position explanation")).selectable()
                         .text_sm();
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_key(lang, "setup position move number"))
+                        ui.text(tr_key(lang, "setup position move number")).selectable()
                             .text_sm()
                             .w(150.0);
                         let mut until = draft.setup_until_move as i64;
@@ -756,7 +1167,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         draft.setup_until_move = until.clamp(1, 500) as usize;
                     });
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_key(lang, "setup position black score"))
+                        ui.text(tr_key(lang, "setup position black score")).selectable()
                             .text_sm()
                             .w(150.0);
                         let mut advantage = draft.setup_b_advantage as f32;
@@ -766,6 +1177,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         draft.setup_b_advantage = advantage as f64;
                     });
                 }
+                });
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "cancel")).clicked() {
                         ui.close_dialog(DLG_NEW_GAME);
@@ -818,9 +1230,15 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                                     player_type_from_kind(draft.black_kind, &draft.ai_strategy);
                                 let (white_type, white_subtype) =
                                     player_type_from_kind(draft.white_kind, &draft.ai_strategy);
-                                if draft.black_kind == 2 || draft.white_kind == 2 {
-                                    ctrl.config.ui_state.ai_strategy = draft.ai_strategy.clone();
-                                }
+                                let has_ai = draft.black_kind == 2 || draft.white_kind == 2;
+                                let ai_strategy_settings = has_ai.then(|| {
+                                    (
+                                        draft.ai_strategy.clone(),
+                                        draft_ai_settings(&draft.ai_values, &draft.ai_strategy),
+                                    )
+                                });
+                                let engine_profile_id = (!draft.engine_profile_id.is_empty())
+                                    .then(|| draft.engine_profile_id.clone());
                                 // M9-13: hand the PB/PW names to the new game
                                 // (empty input -> None keeps the default
                                 // display name).
@@ -842,10 +1260,19 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                                 };
                                 if ctrl.game.tree.nodes.len() > 1 {
                                     state.modals.pending_confirm =
-                                        Some(tree_zoom::ConfirmAction::NewGameWithMoves(params));
+                                        Some(tree_zoom::ConfirmAction::NewGameWithMoves {
+                                            params,
+                                            engine_profile_id,
+                                            ai_strategy_settings,
+                                        });
                                     state.modals.request(ModalId::Confirm);
                                 } else {
-                                    ctrl.dispatch(UserAction::NewGame(params));
+                                    dispatch_new_game_with_setup(
+                                        ctrl,
+                                        params,
+                                        engine_profile_id,
+                                        ai_strategy_settings,
+                                    );
                                 }
                             }
                         }
@@ -853,6 +1280,10 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     }
                 });
             });
+            if let Some(mid) = open_modal_after {
+                ui.close_dialog(DLG_NEW_GAME);
+                state.modals.request(mid);
+            }
         });
 }
 
@@ -865,7 +1296,7 @@ fn human_model_prompt_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &
         .title(tr_key(lang, "engine settings"))
         .children(|ui| {
             ui.column().gap(12).w_fill().children(|ui| {
-                ui.text(tr_key(lang, "human model prompt")).text_sm();
+                ui.text(tr_key(lang, "human model prompt")).selectable().text_sm();
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_key(lang, "human model cancel")).clicked() {
                         ui.close_dialog(DLG_HUMAN_MODEL_PROMPT);
@@ -909,7 +1340,7 @@ fn player_selector(
             p.rounded(cpui::Rect::new(2.0, 2.0, 14.0, 14.0), 7.0, stone_fill);
             p.circle((9.0, 9.0), 7.0, 1.4, border);
         });
-        ui.text(label).text_sm();
+        ui.text(label).selectable().text_sm();
         let mut kind = if black {
             draft.black_kind
         } else {
@@ -938,26 +1369,26 @@ fn timer_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiStat
         .children(|ui| {
             ui.column().gap(10).w_fill().children(|ui| {
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "main_time_min")).text_sm().w(128.0);
+                    ui.text(tr_ui(lang, "main_time_min")).selectable().text_sm().w(128.0);
                     let mut main = state.modals.timer.main_time_min as i64;
                     ui.number_input(&mut main, 0..=600).w(120);
                     state.modals.timer.main_time_min = main.clamp(0, 600) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "byo_sec")).text_sm().w(128.0);
+                    ui.text(tr_ui(lang, "byo_sec")).selectable().text_sm().w(128.0);
                     let mut len = state.modals.timer.byo_length as i64;
                     ui.number_input(&mut len, 5..=120).w(120);
                     state.modals.timer.byo_length = len.clamp(5, 120) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "byo_periods")).text_sm().w(128.0);
+                    ui.text(tr_ui(lang, "byo_periods")).selectable().text_sm().w(128.0);
                     let mut periods = state.modals.timer.byo_periods as i64;
                     ui.number_input(&mut periods, 0..=10).w(120);
                     state.modals.timer.byo_periods = periods.clamp(0, 10) as u32;
                 });
                 // M9-17: minimum think time in seconds.
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "minimal time use")).text_sm().w(128.0);
+                    ui.text(tr_key(lang, "minimal time use")).selectable().text_sm().w(128.0);
                     let mut minimal = state.modals.timer.minimal_use as i64;
                     ui.number_input(&mut minimal, 0..=600).w(120);
                     state.modals.timer.minimal_use = minimal.clamp(0, 600) as u32;
@@ -999,7 +1430,7 @@ fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         .children(|ui| {
             ui.column().gap(10).w_fill().children(|ui| {
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "reanalyze max visits")).text_sm();
+                    ui.text(tr_key(lang, "reanalyze max visits")).selectable().text_sm();
                     let mut visits = state.modals.reanalyze.visits as i64;
                     ui.number_input(&mut visits, 10..=100_000).w(140);
                     state.modals.reanalyze.visits = visits.clamp(10, 100_000) as u32;
@@ -1015,7 +1446,7 @@ fn reanalyze_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         let mut start = state.modals.reanalyze.range_start as i64;
                         ui.number_input(&mut start, 0..=999).w(100);
                         state.modals.reanalyze.range_start = start.clamp(0, 999) as u32;
-                        ui.text(tr_ui(lang, "range_to")).text_sm();
+                        ui.text(tr_ui(lang, "range_to")).selectable().text_sm();
                         let mut end = state.modals.reanalyze.range_end as i64;
                         ui.number_input(&mut end, 0..=999).w(100);
                         state.modals.reanalyze.range_end = end.clamp(0, 999) as u32;
@@ -1054,11 +1485,11 @@ fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 ui.checkbox(&mut ko, tr_key(lang, "tsumego:ko"));
                 state.modals.tsumego.ko = ko;
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "wall_margin")).text_sm();
+                    ui.text(tr_ui(lang, "wall_margin")).selectable().text_sm();
                     let mut margin = state.modals.tsumego.margin as f32;
                     ui.slider(&mut margin, -2.0..=5.0).w_fill();
                     state.modals.tsumego.margin = margin.round() as i32;
-                    ui.text(format!("{}", state.modals.tsumego.margin))
+                    ui.text(format!("{}", state.modals.tsumego.margin)).selectable()
                         .text_sm()
                         .w(24.0);
                 });
@@ -1126,7 +1557,7 @@ fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 if let Some(code) = code.as_deref().filter(|c| !c.is_empty()) {
                     text.push_str(&format!("\n[{code}]"));
                 }
-                ui.text(text).text_sm();
+                ui.text(text).selectable().text_sm();
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "restart_engine")).primary().clicked() {
                         ctrl.dispatch(UserAction::RestartEngine);
@@ -1150,4 +1581,124 @@ fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     // closed (including the fade-out), which is when a new engine error may
     // take the dialog over again.
     state.modals.recovery_open = shown.is_some();
+}
+
+fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::i18n::tr_ui;
+    use cpui::Style;
+    use kata_core::DojoTopic;
+    let lang = ctrl.config.general.parsed_lang();
+    let t = ui.theme();
+    let stone_count = ctrl.game.board.stones().len();
+    let var_count = ctrl.game.tree.node(ctrl.game.current).children.len();
+    let has_roi = ctrl.game.region_of_interest.is_some();
+    let topics = [
+        (DojoTopic::LifeDeath, tr_ui(lang, "save_dojo:topic_ld")),
+        (DojoTopic::Tesuji, tr_ui(lang, "save_dojo:topic_ts")),
+        (DojoTopic::Endgame, tr_ui(lang, "save_dojo:topic_eg")),
+        (DojoTopic::Ko, tr_ui(lang, "save_dojo:topic_ko")),
+    ];
+    ui.dialog(DLG_SAVE_DOJO)
+        .title(tr_ui(lang, "save_dojo:title"))
+        .children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.container(Style::row().w(68.0).items_center()).children(|ui| {
+                        ui.text(tr_ui(lang, "save_dojo:name")).text_sm().muted();
+                    });
+                    ui.text_input(&mut state.modals.save_dojo.title).w_fill();
+                });
+
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.container(Style::row().w(68.0).items_center()).children(|ui| {
+                        ui.text(tr_ui(lang, "save_dojo:topic")).text_sm().muted();
+                    });
+                    ui.segmented(&mut state.modals.save_dojo.topic_idx)
+                        .small()
+                        .children(|g| {
+                            for (i, (_, lbl)) in topics.iter().enumerate() {
+                                g.item(i, lbl.clone());
+                            }
+                        });
+                });
+
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.container(Style::row().w(68.0).items_center()).children(|ui| {
+                        ui.text(tr_ui(lang, "save_dojo:rank")).text_sm().muted();
+                    });
+                    ui.text_input(&mut state.modals.save_dojo.rank_label)
+                        .w(76.0)
+                        .mono();
+                    ui.flow().gap(4).w_fill().children(|ui| {
+                        for preset in ["15K", "10K", "5K", "1D", "3D"] {
+                            ui.key(preset, |ui| {
+                                let active = state.modals.save_dojo.rank_label.trim() == preset;
+                                let mut b = ui.button(preset).small();
+                                if active {
+                                    b = b.primary();
+                                } else {
+                                    b = b.ghost();
+                                }
+                                if b.clicked() {
+                                    state.modals.save_dojo.rank_label = preset.to_string();
+                                }
+                            });
+                        }
+                    });
+                });
+
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .p(8)
+                        .bg(t.muted)
+                        .border(1, t.border)
+                        .rounded(t.radius_sm),
+                )
+                .children(|ui| {
+                    let roi_tag = if has_roi {
+                        crate::i18n::tr_bi(lang, " · 已含局部 ROI", " · ROI included")
+                    } else {
+                        String::new()
+                    };
+                    let info = tr_ui(lang, "save_dojo:hint")
+                        .replace("{stones}", &stone_count.to_string())
+                        .replace("{vars}", &var_count.to_string())
+                        + &roi_tag;
+                    ui.text(info).text_size(11.0).muted();
+                });
+
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "cancel")).clicked() {
+                        ui.close_dialog(DLG_SAVE_DOJO);
+                    }
+                    let topic = topics
+                        .get(state.modals.save_dojo.topic_idx)
+                        .map(|(tp, _)| *tp)
+                        .unwrap_or(DojoTopic::LifeDeath);
+                    if ui.button(tr_ui(lang, "save_dojo:save_only")).clicked() {
+                        ctrl.dispatch(UserAction::SaveEditedToDojo {
+                            title: state.modals.save_dojo.title.clone(),
+                            topic,
+                            rank_label: state.modals.save_dojo.rank_label.clone(),
+                            open_after: false,
+                        });
+                        ui.close_dialog(DLG_SAVE_DOJO);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "save_dojo:save_open"))
+                        .primary()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SaveEditedToDojo {
+                            title: state.modals.save_dojo.title.clone(),
+                            topic,
+                            rank_label: state.modals.save_dojo.rank_label.clone(),
+                            open_after: true,
+                        });
+                        ui.close_dialog(DLG_SAVE_DOJO);
+                    }
+                });
+            });
+        });
 }

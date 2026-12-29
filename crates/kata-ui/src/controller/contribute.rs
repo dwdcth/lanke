@@ -111,6 +111,7 @@ impl AppController {
                     self.mode = kata_core::AppMode::Analyze;
                 }
                 self.animating_pv = None;
+                self.edit.active = false;
                 self.teardown_engine();
                 // A failed start reports through the event channel
                 // (`StartFailed`, sanitized engine-side); contributing stays

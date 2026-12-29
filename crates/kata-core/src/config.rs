@@ -34,6 +34,32 @@ pub enum TopMoveDisplay {
     Nothing,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EngineProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
+    pub katago: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub humanlike_model: String,
+    #[serde(default)]
+    pub config: String,
+    #[serde(default)]
+    pub remote_url: String,
+    #[serde(default)]
+    pub altcommand: String,
+    #[serde(default = "default_max_visits")]
+    pub max_visits: u32,
+    #[serde(default = "default_fast_visits")]
+    pub fast_visits: u32,
+    #[serde(default = "default_max_time")]
+    pub max_time: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     #[serde(default)]
@@ -71,6 +97,10 @@ pub struct EngineConfig {
     /// higher-visit ones).
     #[serde(default = "default_settled_visit_ratio")]
     pub settled_visit_ratio: f64,
+    #[serde(default)]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub profiles: Vec<EngineProfile>,
     /// Forward-compatible preservation of unknown upstream KaTrain engine keys.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -113,12 +143,44 @@ impl Default for EngineConfig {
             allow_recovery: true,
             lazy_start: true,
             settled_visit_ratio: default_settled_visit_ratio(),
+            active_profile_id: String::new(),
+            profiles: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
 }
 
 impl EngineConfig {
+    pub fn snapshot_profile(&self, id: String, name: String) -> EngineProfile {
+        EngineProfile {
+            id,
+            name,
+            backend: self.backend.clone(),
+            katago: self.katago.clone(),
+            model: self.model.clone(),
+            humanlike_model: self.humanlike_model.clone(),
+            config: self.config.clone(),
+            remote_url: self.remote_url.clone(),
+            altcommand: self.altcommand.clone(),
+            max_visits: self.max_visits,
+            fast_visits: self.fast_visits,
+            max_time: self.max_time,
+        }
+    }
+
+    pub fn apply_profile(&mut self, profile: &EngineProfile) {
+        self.backend = profile.backend.clone();
+        self.katago = profile.katago.clone();
+        self.model = profile.model.clone();
+        self.humanlike_model = profile.humanlike_model.clone();
+        self.config = profile.config.clone();
+        self.remote_url = profile.remote_url.clone();
+        self.altcommand = profile.altcommand.clone();
+        self.max_visits = profile.max_visits;
+        self.fast_visits = profile.fast_visits;
+        self.max_time = profile.max_time;
+    }
+
     pub fn resolve_backend(&self) -> EngineBackend {
         match self.backend.trim().to_ascii_lowercase().as_str() {
             "local" => EngineBackend::Local,
@@ -155,8 +217,13 @@ pub struct GeneralConfig {
     pub version: String,
     #[serde(default)]
     pub load_fast_analysis: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub load_sgf_rewind: bool,
+    /// Internal one-time migration marker: legacy configs lacking this flag
+    /// had `load_sgf_rewind: true` by default; `Config::migrate()` flips them
+    /// once to `false` without ever overriding users who later re-enable it.
+    #[serde(default)]
+    pub load_sgf_rewind_v2: bool,
     #[serde(default = "default_true")]
     pub stone_sound: bool,
     /// Wall-clock ms of the last manual update check (0 = never checked).
@@ -196,7 +263,8 @@ impl Default for GeneralConfig {
             lang: default_lang(),
             version: default_version(),
             load_fast_analysis: false,
-            load_sgf_rewind: true,
+            load_sgf_rewind: false,
+            load_sgf_rewind_v2: true,
             stone_sound: true,
             last_update_check_ms: 0,
             extra: BTreeMap::new(),
@@ -227,6 +295,53 @@ pub enum CoachApiMode {
     Completions,
 }
 
+/// Prompt style profile for the natural-language Go coach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoachPromptProfile {
+    /// Automatically pick `LogosCompact` for local `llama-server`, `/v1/completions`,
+    /// or model names containing `logos`; pick `GeneralLlm` otherwise.
+    #[default]
+    Auto,
+    /// Structured KataGo-anchored prompt tailored for general-purpose LLMs
+    /// (DeepSeek / Claude / GPT / Qwen / Gemini / local 14B-32B+).
+    GeneralLlm,
+    /// Compact v10 prefill prompt tailored for Go-specialized `LoGos-7B`.
+    LogosCompact,
+}
+
+impl CoachPromptProfile {
+    /// Resolve `Auto` to a concrete prompt profile based on backend, endpoint mode, and model name.
+    pub fn resolve(self, backend: CoachBackend, api_mode: CoachApiMode, api_model: &str) -> Self {
+        match self {
+            Self::Auto => {
+                if backend == CoachBackend::LocalLlama
+                    || api_mode == CoachApiMode::Completions
+                    || api_model.to_ascii_lowercase().contains("logos")
+                {
+                    Self::LogosCompact
+                } else {
+                    Self::GeneralLlm
+                }
+            }
+            explicit => explicit,
+        }
+    }
+}
+
+/// Target student level for general-purpose LLM Go commentary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoachAudienceLevel {
+    /// Plain, accessible explanations for beginners (~15k-10k).
+    Beginner,
+    /// Balanced shape/direction/variation commentary for intermediate players (~9k-1d).
+    #[default]
+    Intermediate,
+    /// Concise, deep positional and variation analysis for strong players (2d+).
+    Advanced,
+}
+
 /// Coach (natural-language move explanation) settings. `api_key_env` stores
 /// ONLY the name of the environment variable holding the API key — a raw key
 /// must never be persisted here. `Debug` is hand-written so any future secret
@@ -253,6 +368,10 @@ pub struct CoachConfig {
     /// (e.g. `KATA_COACH_API_KEY`). Never the key itself.
     #[serde(default)]
     pub api_key_env: String,
+    /// Optional API key stored directly in the local config file (written with
+    /// `0o600` permissions on Unix and masked in `Debug` / logs / errors).
+    #[serde(default)]
+    pub api_key: String,
     /// Standard endpoint mode (`/v1/chat/completions` vs `/v1/completions`).
     #[serde(default)]
     pub api_endpoint_mode: CoachApiMode,
@@ -268,6 +387,12 @@ pub struct CoachConfig {
     pub lazy_load: bool,
     #[serde(default = "default_coach_prompt_lang")]
     pub prompt_lang: String,
+    /// Prompt profile (`auto` / `general-llm` / `logos-compact`).
+    #[serde(default)]
+    pub prompt_profile: CoachPromptProfile,
+    /// Target explanation depth for `GeneralLlm` commentary.
+    #[serde(default)]
+    pub audience_level: CoachAudienceLevel,
     /// Forward-compatible preservation of unknown coach config keys.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -275,8 +400,8 @@ pub struct CoachConfig {
 
 impl std::fmt::Debug for CoachConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `api_key_env` holds an env-var NAME, not a secret; it is printed
-        // as-is. If a raw-secret field is ever added here, mask it as "***".
+        // `api_key_env` holds an env-var NAME; `api_key` holds a secret and
+        // is always masked as "***" when non-empty.
         f.debug_struct("CoachConfig")
             .field("backend", &self.backend)
             .field("llama_server_path", &self.llama_server_path)
@@ -287,11 +412,14 @@ impl std::fmt::Debug for CoachConfig {
             .field("api_base_url", &self.api_base_url)
             .field("api_model", &self.api_model)
             .field("api_key_env", &self.api_key_env)
+            .field("api_key", &if self.api_key.is_empty() { "" } else { "***" })
             .field("api_endpoint_mode", &self.api_endpoint_mode)
             .field("api_assistant_prefill", &self.api_assistant_prefill)
             .field("allow_lan_http", &self.allow_lan_http)
             .field("lazy_load", &self.lazy_load)
             .field("prompt_lang", &self.prompt_lang)
+            .field("prompt_profile", &self.prompt_profile)
+            .field("audience_level", &self.audience_level)
             .field("extra", &self.extra)
             .finish()
     }
@@ -322,11 +450,14 @@ impl Default for CoachConfig {
             api_base_url: String::new(),
             api_model: String::new(),
             api_key_env: String::new(),
+            api_key: String::new(),
             api_endpoint_mode: CoachApiMode::ChatCompletions,
             api_assistant_prefill: false,
             allow_lan_http: false,
             lazy_load: true,
             prompt_lang: default_coach_prompt_lang(),
+            prompt_profile: CoachPromptProfile::default(),
+            audience_level: CoachAudienceLevel::default(),
             extra: BTreeMap::new(),
         }
     }
@@ -785,11 +916,27 @@ pub struct UiStateConfig {
     pub play_overlays: ModeOverlays,
     #[serde(default = "default_analyze_overlays")]
     pub analyze_overlays: ModeOverlays,
-    /// Board visual theme ("theme:dark", "theme:slate", ...). Lives here, not
+    /// Board visual theme ("theme:dark", "theme:slate", "theme:book", ...). Lives here, not
     /// in `trainer.theme` (which upstream reserves for the UI colourblind
     /// theme); migrated out of `trainer.theme` by [`Config::migrate`].
     #[serde(default)]
     pub board_theme: String,
+    /// When `false` (default), candidate & info winrates use Black perspective;
+    /// when `true`, they use the current player to move's perspective.
+    #[serde(default)]
+    pub winrate_perspective_current: bool,
+    /// Toggle optional collapsible mini evaluation board in Studio panel.
+    #[serde(default)]
+    pub show_mini_eval_board: bool,
+    /// Whether the user has completed or skipped the interactive onboarding tour.
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    /// Last completed/skipped onboarding guide version (bump JSON version to re-show).
+    #[serde(default)]
+    pub onboarding_version: u32,
+    /// Preferred move-number display mode (`""` / `"all"` or `"last10"`).
+    #[serde(default)]
+    pub move_number_mode: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -830,6 +977,11 @@ impl Default for UiStateConfig {
             play_overlays: default_play_overlays(),
             analyze_overlays: default_analyze_overlays(),
             board_theme: String::new(),
+            winrate_perspective_current: false,
+            show_mini_eval_board: false,
+            onboarding_completed: false,
+            onboarding_version: 0,
+            move_number_mode: String::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -865,9 +1017,26 @@ pub struct Config {
     pub ogs: OgsConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
+    /// User-customized keyboard shortcut overrides (`action_id -> "shift-d"` / `""` to unbind).
+    #[serde(default)]
+    pub shortcuts: BTreeMap<String, String>,
     /// Preserve unknown top-level sections from upstream KaTrain config.json.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Check whether `name` looks like a valid POSIX/Windows environment variable
+/// identifier (`[A-Za-z_][A-Za-z0-9_]*`). Used to avoid treating a pasted raw
+/// API key as an env-var name or echoing it back in errors.
+pub fn is_valid_env_var_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 impl Config {
@@ -906,6 +1075,18 @@ impl Config {
                 .entry(key.to_string())
                 .or_insert_with(|| defaults.clone());
         }
+        if !self.general.load_sgf_rewind_v2 {
+            self.general.load_sgf_rewind = false;
+            self.general.load_sgf_rewind_v2 = true;
+        }
+        // Auto-migrate a raw API key accidentally persisted in `api_key_env`.
+        if self.coach.api_key.trim().is_empty() {
+            let env_trimmed = self.coach.api_key_env.trim();
+            if !env_trimmed.is_empty() && !is_valid_env_var_name(env_trimmed) {
+                self.coach.api_key = env_trimmed.to_string();
+                self.coach.api_key_env.clear();
+            }
+        }
     }
 
     pub fn default_config_path() -> PathBuf {
@@ -921,14 +1102,8 @@ impl Config {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
-        Ok(())
+        crate::sgf::patch::write_file_atomic_mode(path, json.as_bytes(), Some(0o600))
     }
 }
 
@@ -1358,6 +1533,7 @@ mod tests {
         assert!(config.coach.lazy_load);
         assert_eq!(config.coach.prompt_lang, "zh-CN");
         assert_eq!(config.coach.api_key_env, "");
+        assert_eq!(config.coach.api_key, "");
         // records: empty dir defers the root choice to the caller
         assert_eq!(config.records.dir, "");
         assert!(!config.records.tighten_comments);
@@ -1373,15 +1549,54 @@ mod tests {
         assert!(parsed.engine.lazy_start);
         assert!((parsed.engine.settled_visit_ratio - 0.9).abs() < 1e-9);
         assert_eq!(parsed.general.last_update_check_ms, 0);
-        // hand-written Debug stays usable and round-trips real values
+        // hand-written Debug stays usable for env-var name and masks raw api_key
         let cfg = CoachConfig {
             api_key_env: "KATA_COACH_API_KEY".into(),
+            api_key: "wk-fake-secret-99999999".into(),
             ..CoachConfig::default()
         };
         let debug = format!("{cfg:?}");
         assert!(debug.contains("KATA_COACH_API_KEY"));
+        assert!(debug.contains("\"***\""));
+        assert!(!debug.contains("wk-fake-secret"));
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("KATA_COACH_API_KEY"));
+        assert!(json.contains("wk-fake-secret-99999999"));
+        // absent api_key in legacy JSON defaults to empty
+        let legacy: CoachConfig = serde_json::from_str(r#"{"api_key_env":"MY_KEY"}"#).unwrap();
+        assert_eq!(legacy.api_key, "");
+        assert_eq!(legacy.api_key_env, "MY_KEY");
+        // Config::migrate() heals raw API keys accidentally saved in api_key_env
+        let mut migrated = Config {
+            coach: CoachConfig {
+                api_key_env: "wk-fake-secret-99999999".into(),
+                ..CoachConfig::default()
+            },
+            ..Config::default()
+        };
+        migrated.migrate();
+        assert_eq!(migrated.coach.api_key, "wk-fake-secret-99999999");
+        assert_eq!(migrated.coach.api_key_env, "");
+        // Valid env-var names remain untouched in api_key_env
+        let mut valid_env = Config {
+            coach: CoachConfig {
+                api_key_env: "KATA_COACH_API_KEY".into(),
+                ..CoachConfig::default()
+            },
+            ..Config::default()
+        };
+        valid_env.migrate();
+        assert_eq!(valid_env.coach.api_key, "");
+        assert_eq!(valid_env.coach.api_key_env, "KATA_COACH_API_KEY");
+        // shortcuts map defaults empty and round-trips custom overrides
+        assert!(Config::default().shortcuts.is_empty());
+        let mut sc_cfg = Config::default();
+        sc_cfg.shortcuts.insert("open_dojo".into(), "shift-d".into());
+        sc_cfg.shortcuts.insert("open_joseki".into(), String::new());
+        let sc_json = serde_json::to_string(&sc_cfg).unwrap();
+        let sc_back: Config = serde_json::from_str(&sc_json).unwrap();
+        assert_eq!(sc_back.shortcuts.get("open_dojo").map(String::as_str), Some("shift-d"));
+        assert_eq!(sc_back.shortcuts.get("open_joseki").map(String::as_str), Some(""));
         // unknown coach/records keys survive through `extra`
         let parsed: Config = serde_json::from_str(
             r#"{"coach": {"backend": "local-llama", "unknown-coach-key": 1}, "records": {"tighten_comments": true}}"#,
@@ -1390,5 +1605,140 @@ mod tests {
         assert_eq!(parsed.coach.backend, CoachBackend::LocalLlama);
         assert!(parsed.coach.extra.contains_key("unknown-coach-key"));
         assert!(parsed.records.tighten_comments);
+        // new prompt_profile & audience_level default cleanly when absent from old JSON
+        assert_eq!(parsed.coach.prompt_profile, CoachPromptProfile::Auto);
+        assert_eq!(parsed.coach.audience_level, CoachAudienceLevel::Intermediate);
+    }
+
+    #[test]
+    fn coach_prompt_profile_resolve_rules() {
+        assert_eq!(
+            CoachPromptProfile::Auto.resolve(
+                CoachBackend::OpenAiCompat,
+                CoachApiMode::ChatCompletions,
+                "deepseek-chat"
+            ),
+            CoachPromptProfile::GeneralLlm
+        );
+        assert_eq!(
+            CoachPromptProfile::Auto.resolve(
+                CoachBackend::OpenAiCompat,
+                CoachApiMode::ChatCompletions,
+                "LoGos-7B-Dyn-3.8bpw"
+            ),
+            CoachPromptProfile::LogosCompact
+        );
+        assert_eq!(
+            CoachPromptProfile::Auto.resolve(
+                CoachBackend::OpenAiCompat,
+                CoachApiMode::Completions,
+                "qwen2.5-32b"
+            ),
+            CoachPromptProfile::LogosCompact
+        );
+        assert_eq!(
+            CoachPromptProfile::Auto.resolve(
+                CoachBackend::LocalLlama,
+                CoachApiMode::ChatCompletions,
+                "any-model"
+            ),
+            CoachPromptProfile::LogosCompact
+        );
+        assert_eq!(
+            CoachPromptProfile::GeneralLlm.resolve(
+                CoachBackend::LocalLlama,
+                CoachApiMode::Completions,
+                "LoGos-7B"
+            ),
+            CoachPromptProfile::GeneralLlm
+        );
+    }
+
+    #[test]
+    fn save_to_is_atomic_and_enforces_0600_on_unix() {
+        let dir = std::env::temp_dir().join(format!(
+            "kata-config-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("config.json");
+        let mut cfg = Config::default();
+        cfg.coach.api_key = "sk-test-secret-only-in-temp".into();
+        cfg.save_to(&path).expect("save config atomically");
+        let loaded = Config::load_from(&path).expect("reload config");
+        assert_eq!(loaded.coach.api_key, "sk-test-secret-only-in-temp");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // No lingering `.tmp` sibling left behind.
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["config.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_profile_and_ui_toggles_backwards_compatible() {
+        let legacy = r#"{"engine":{"katago":"/bin/katago","max_visits":300},"ui_state":{"dark_mode":true}}"#;
+        let cfg: Config = serde_json::from_str(legacy).expect("parse legacy config");
+        assert!(cfg.engine.active_profile_id.is_empty());
+        assert!(cfg.engine.profiles.is_empty());
+        assert!(!cfg.ui_state.winrate_perspective_current);
+        assert!(!cfg.ui_state.show_mini_eval_board);
+
+        let prof = cfg.engine.snapshot_profile("prof-1".into(), "Fast".into());
+        assert_eq!(prof.id, "prof-1");
+        assert_eq!(prof.name, "Fast");
+        assert_eq!(prof.katago, "/bin/katago");
+        assert_eq!(prof.max_visits, 300);
+
+        let mut other = Config::default();
+        other.engine.apply_profile(&prof);
+        assert_eq!(other.engine.katago, "/bin/katago");
+        assert_eq!(other.engine.max_visits, 300);
+        other.engine.active_profile_id = prof.id.clone();
+        other.engine.profiles.push(prof);
+        other.ui_state.winrate_perspective_current = true;
+        other.ui_state.show_mini_eval_board = true;
+
+        let json = serde_json::to_string(&other).unwrap();
+        let reloaded: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.engine.active_profile_id, "prof-1");
+        assert_eq!(reloaded.engine.profiles.len(), 1);
+        assert!(reloaded.ui_state.winrate_perspective_current);
+        assert!(reloaded.ui_state.show_mini_eval_board);
+    }
+
+    #[test]
+    fn migrate_legacy_load_sgf_rewind_once_and_preserves_explicit_v2_true() {
+        let def = Config::default();
+        assert!(!def.general.load_sgf_rewind);
+        assert!(def.general.load_sgf_rewind_v2);
+
+        let mut legacy: Config =
+            serde_json::from_str(r#"{"general":{"load_sgf_rewind":true}}"#).unwrap();
+        legacy.migrate();
+        assert!(!legacy.general.load_sgf_rewind);
+        assert!(legacy.general.load_sgf_rewind_v2);
+        let snap = serde_json::to_string(&legacy).unwrap();
+        legacy.migrate();
+        assert_eq!(snap, serde_json::to_string(&legacy).unwrap());
+
+        let mut v2: Config = serde_json::from_str(
+            r#"{"general":{"load_sgf_rewind":true,"load_sgf_rewind_v2":true}}"#,
+        )
+        .unwrap();
+        v2.migrate();
+        assert!(v2.general.load_sgf_rewind);
+        assert!(v2.general.load_sgf_rewind_v2);
     }
 }

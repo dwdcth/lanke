@@ -161,39 +161,55 @@ impl AppController {
         if self.rating.profile_corrupt {
             let msg = "段位档案曾解析失败，已拒绝覆盖原文件以防历史丢失。";
             self.rating.last_error = Some(msg.into());
-            self.set_status(msg);
+            self.set_status_bi(
+                msg,
+                "Rating profile failed to parse earlier; refusing to overwrite history.",
+            );
             return;
         }
         if let Some(path) = self.resolved_profile_path()
             && let Err(e) = self.rating.profile.save_atomic(&path)
         {
             self.rating.last_error = Some(format!("保存段位档案失败: {e}"));
-            self.set_status(format!("保存段位档案失败: {e}"));
+            self.set_status_bi(
+                format!("保存段位档案失败: {e}"),
+                format!("Failed to save rating profile: {e}"),
+            );
             return;
         }
         self.rating.last_error = None;
         let rank_zh = format_go_rank_zh(self.rating.profile.glicko.rating);
-        let msg = match outcome {
-            Some(CampaignOutcome::CampaignCompleted { badge }) => {
-                format!("定级已记录（{rank_zh}）· 恭喜通关获颁「{badge}」徽章！")
-            }
-            Some(CampaignOutcome::StageCleared { next_stage, .. }) => {
-                format!("定级已记录（{rank_zh}）· 晋级第 {} 关！", next_stage + 1)
-            }
-            Some(CampaignOutcome::StageDemoted { prev_stage }) => {
-                format!("定级已记录（{rank_zh}）· 擂台降回第 {} 关。", prev_stage + 1)
-            }
-            _ => format!(
-                "定级已记录：{:.0} ± {:.0}（{rank_zh}）",
-                self.rating.profile.glicko.rating, self.rating.profile.glicko.rd
+        let rank_en = kata_core::format_go_rank_en(self.rating.profile.glicko.rating);
+        let (msg_zh, msg_en) = match outcome {
+            Some(CampaignOutcome::CampaignCompleted { badge }) => (
+                format!("定级已记录（{rank_zh}）· 恭喜通关获颁「{badge}」徽章！"),
+                format!("Rating recorded ({rank_en}) · Campaign cleared! Badge: {badge}"),
+            ),
+            Some(CampaignOutcome::StageCleared { next_stage, .. }) => (
+                format!("定级已记录（{rank_zh}）· 晋级第 {} 关！", next_stage + 1),
+                format!("Rating recorded ({rank_en}) · Advanced to stage {}!", next_stage + 1),
+            ),
+            Some(CampaignOutcome::StageDemoted { prev_stage }) => (
+                format!("定级已记录（{rank_zh}）· 擂台降回第 {} 关。", prev_stage + 1),
+                format!("Rating recorded ({rank_en}) · Returned to stage {}.", prev_stage + 1),
+            ),
+            _ => (
+                format!(
+                    "定级已记录：{:.0} ± {:.0}（{rank_zh}）",
+                    self.rating.profile.glicko.rating, self.rating.profile.glicko.rd
+                ),
+                format!(
+                    "Rating recorded: {:.0} ± {:.0} ({rank_en})",
+                    self.rating.profile.glicko.rating, self.rating.profile.glicko.rd
+                ),
             ),
         };
-        self.set_status(msg);
+        self.set_status_bi(msg_zh, msg_en);
     }
 
     pub(crate) fn start_campaign_stage(&mut self, campaign_id: &str) {
         if self.is_ogs_analysis_blocked() {
-            self.set_status("OGS 活跃对局中已强制锁定：禁用引擎分析、AI 落子与讲棋");
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let Some(preset) = find_campaign(campaign_id) else {
@@ -237,16 +253,22 @@ impl AppController {
         self.rating.selected_campaign_id = campaign_id.to_string();
         self.start_game(game, None, AppMode::Play);
         self.rating.campaign_ai_kyu_override = kyu_override;
-        self.set_status(format!(
-            "开始挑战：{} · {}（让 {} 子，贴 {} 目）",
-            preset.title_zh, stage.title_zh, stage.handicap, stage.komi
-        ));
+        self.set_status_bi(
+            format!(
+                "开始挑战：{} · {}（让 {} 子，贴 {} 目）",
+                preset.title_zh, stage.title_zh, stage.handicap, stage.komi
+            ),
+            format!(
+                "Campaign started: {} · {} (handicap {}, komi {})",
+                preset.title_zh, stage.title_zh, stage.handicap, stage.komi
+            ),
+        );
         self.maybe_trigger_ai_turn();
     }
 
     pub(crate) fn start_selfplay_preset(&mut self, preset_id: &str) {
         if self.is_ogs_analysis_blocked() {
-            self.set_status("OGS 活跃对局中已强制锁定：禁用引擎分析、AI 落子与讲棋");
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let (black_strat, white_strat, b_name, w_name, title) = match preset_id {
@@ -275,7 +297,7 @@ impl AppController {
         game.tree.node_mut(root).set_property("PW", w_name);
         self.rating.active_campaign_id = None;
         self.start_game(game, None, AppMode::Analyze);
-        self.set_status(format!("已创建：{title}"));
+        self.set_status_bi(format!("已创建：{title}"), format!("Created: {title}"));
         self.selfplay_to_end();
     }
 

@@ -9,7 +9,7 @@
 //! upstream `["open", {option: bool}]` shape (controlspanel.py:31-38).
 
 use cpui::{IconName, Style, Ui};
-use kata_core::{AppMode, GameCommentOptions, Lang};
+use kata_core::{AppMode, Lang};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -111,31 +111,79 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     joseki_explore_banner(ui, ctrl, state);
                 }
                 // 1. Side-by-side player cards (equal 2-column grid, stretched height).
-                ui.container(Style::grid_cols(2).gap(6).items_stretch())
-                    .children(|ui| {
+                let (_, players_r) = ui
+                    .container(Style::grid_cols(2).gap(6).items_stretch())
+                    .children_with_response(|ui| {
                         player_card(ui, ctrl, state, kata_core::Color::Black);
                         player_card(ui, ctrl, state, kata_core::Color::White);
                     });
+                crate::views::onboarding::anchor_tip(
+                    ui,
+                    &players_r,
+                    ctrl,
+                    state,
+                    "studio_players",
+                    "",
+                );
                 // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
                 if let Some(cmp) = crate::view_model::DraftComparisonView::build(ctrl) {
-                    draft_comparison_bar(ui, ctrl, &cmp);
+                    draft_comparison_bar(ui, ctrl, state, &cmp);
                 }
-                // 2. Horizontal interactive move tree.
-                let tree_vm = crate::view_model::MoveTreeViewModel::build(ctrl);
-                crate::views::movetree::declare(
-                    ui,
-                    ctrl,
-                    tree_vm,
-                    &mut state.tree,
-                    &mut state.modals,
-                );
+                // 1c. Phase E: Edit Mode 3x3 nine-grid toolbox + inline node note/name editor.
+                if ctrl.edit.active {
+                    let (_, tb_r) = ui
+                        .column()
+                        .w_fill()
+                        .children_with_response(|ui| {
+                            edit_toolbox_card(ui, ctrl, state);
+                        });
+                    crate::views::onboarding::anchor(state, "edit_toolbox", tb_r.rect());
+                    let (_, nt_r) = ui
+                        .column()
+                        .w_fill()
+                        .children_with_response(|ui| {
+                            edit_note_card(ui, ctrl, state);
+                        });
+                    crate::views::onboarding::anchor(state, "edit_notes", nt_r.rect());
+                }
+                // 2. Horizontal interactive move tree (memoized `Arc<MoveTreeViewModel>` + `annotate_game`).
+                let anns = state.annotations_for(ctrl);
+                let tree_vm = state.tree.view_model_for(ctrl, &anns);
+                let (_, mt_r) = ui.column().w_fill().children_with_response(|ui| {
+                    crate::views::movetree::declare_arc(
+                        ui,
+                        ctrl,
+                        tree_vm,
+                        &mut state.tree,
+                        &mut state.modals,
+                    );
+                });
+                crate::views::onboarding::anchor(state, "studio_movetree", mt_r.rect());
                 // 3. Dual-curve graph (collapsible, M10-21).
                 let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
-                crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
+                let (_, gr_r) = ui.column().w_fill().children_with_response(|ui| {
+                    crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
+                });
+                crate::views::onboarding::anchor(state, "studio_graph", gr_r.rect());
+                // Build InfoViewModel ONCE per frame (shared by stats + tabbed card).
+                let stats_open = panel_open(ctrl, PANEL_STATS);
+                let notes_open = panel_open(ctrl, PANEL_NOTES);
+                let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
+                let need_details = notes_open && state.info_tab_index() == 0 && details;
+                let shared_info =
+                    (stats_open || notes_open || ctrl.config.ui_state.show_mini_eval_board)
+                        .then(|| InfoViewModel::build_with_annotations(ctrl, &anns, need_details));
                 // 4. Stats strip (collapsible, M10-21).
-                stats_panel(ui, ctrl);
+                stats_panel(ui, ctrl, shared_info.as_ref());
+                // 4b. Optional collapsible Mini Eval Board (pure CPU canvas).
+                if ctrl.config.ui_state.show_mini_eval_board {
+                    mini_eval_board_card(ui, ctrl, shared_info.as_ref());
+                }
                 // 5. Info / Candidates / Notes tabs (collapsible, M10-21).
-                tabbed_card(ui, ctrl, state);
+                let (_, tabs_r) = ui.column().w_fill().children_with_response(|ui| {
+                    tabbed_card(ui, ctrl, state, shared_info.as_ref());
+                });
+                crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
             });
         });
 }
@@ -174,7 +222,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             t.foreground,
         );
         if total > 0 {
-            ui.text(format!("{}/{}", cur_idx + 1, total))
+            ui.text(format!("{}/{}", cur_idx + 1, total)).selectable()
                 .text_sm()
                 .mono()
                 .muted();
@@ -209,10 +257,10 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .rounded(t.radius),
     )
     .children(|ui| {
-        ui.text(prob.title.clone()).text_sm().font_semibold();
+        ui.text(prob.title.clone()).selectable().text_sm().font_semibold();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             badge_pill(ui, prob.topic.label_zh(), t.accent, t.foreground);
-            ui.text(prob.rank_label.clone()).text_sm().mono();
+            ui.text(prob.rank_label.clone()).selectable().text_sm().mono();
             ui.spacer();
             ui.text(format!(
                 "{}×{} · {} {}",
@@ -224,13 +272,13 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 } else {
                     tr_ui(lang, "dojo:color_white")
                 }
-            ))
+            )).selectable()
             .text_size(11.0)
             .mono()
             .muted();
         });
         if !prob.source_note.is_empty() {
-            ui.text(prob.source_note.clone()).text_size(11.0).muted();
+            ui.text(prob.source_note.clone()).selectable().text_size(11.0).muted();
         }
         if let Some(brief) = prob.lesson_brief.clone() {
             ui.container(
@@ -243,14 +291,14 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     .rounded(t.radius_sm),
             )
             .children(|ui| {
-                ui.text(tr_ui(lang, "dojo:lesson_brief_title"))
+                ui.text(tr_ui(lang, "dojo:lesson_brief_title")).selectable()
                     .text_size(11.0)
                     .font_semibold()
                     .text_color(t.accent);
-                ui.text(brief).text_sm();
+                ui.text(brief).selectable().text_sm();
             });
         }
-        ui.text(tr_ui(lang, "dojo:board_click_hint"))
+        ui.text(tr_ui(lang, "dojo:board_click_hint")).selectable()
             .text_sm()
             .text_color(t.accent);
     });
@@ -269,7 +317,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 .rounded(t.radius_sm),
         )
         .children(|ui| {
-            ui.text(err).text_sm().text_color(t.danger);
+            ui.text(err).selectable().text_sm().text_color(t.danger);
         });
     }
     if let Some(verdict) = ctrl.dojo.last_verdict.clone() {
@@ -298,7 +346,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         )
         .children(|ui| {
             badge_pill(ui, &badge, col, t.foreground);
-            ui.text(note).text_sm();
+            ui.text(note).selectable().text_sm();
             if matches!(
                 ctrl.dojo.last_verdict,
                 Some(kata_ai::DojoVerdict::Solved { .. })
@@ -347,6 +395,15 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             ctrl.dispatch(UserAction::OpenDojoProblem(id));
         }
         if ui
+            .button(tr_ui(lang, "coach:explain_dojo"))
+            .icon(IconName::Sparkle)
+            .small()
+            .variant(cpui::ButtonVariant::Secondary)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ExplainDojoProblem);
+        }
+        if ui
             .button(tr_ui(
                 lang,
                 if hint_open {
@@ -367,42 +424,190 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         }
     });
 
-    if hint_open
-        && let Some(tree) = &ctrl.dojo.active_tree
-    {
-        let cur = ctrl.dojo.active_node;
-        let next_moves: Vec<(kata_core::Coord, String)> = tree
-            .node(cur)
-            .children
-            .iter()
-            .filter_map(|&cid| {
-                let mv = tree.node(cid).primary_move()?;
-                Some((mv.coords?, mv.to_gtp()))
-            })
-            .collect();
-        if !next_moves.is_empty() {
-            ui.container(
-                Style::column()
-                    .w_fill()
-                    .p(8)
-                    .gap(4)
-                    .bg(t.muted)
-                    .border(1, t.border)
-                    .rounded(t.radius_sm),
-            )
-            .children(|ui| {
-                ui.flow().gap(6).children(|ui| {
-                    ui.text(tr_ui(lang, "dojo:try_moves")).text_sm().muted();
-                    for (coord, gtp) in next_moves {
-                        ui.key(format!("st-dojo-mv-{gtp}"), |ui| {
-                            if ui.button(gtp).small().clicked() {
-                                ctrl.dispatch(UserAction::PlayDojoMove(coord));
+    // Hint & reference variations card placed right below the action row.
+    if hint_open && let Some(hint) = ctrl.dojo_hint_view() {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .p(8)
+                .gap(6)
+                .bg(t.muted)
+                .border(1, t.border)
+                .rounded(t.radius_sm),
+        )
+        .children(|ui| {
+            ui.text(tr_ui(lang, "dojo:hint_title"))
+                .selectable()
+                .text_size(11.0)
+                .font_semibold()
+                .text_color(t.accent);
+            match hint.mode {
+                crate::controller::DojoHintMode::TryMoves => {
+                    ui.flow().gap(6).children(|ui| {
+                        ui.text(tr_ui(lang, "dojo:try_moves"))
+                            .selectable()
+                            .text_sm()
+                            .muted();
+                        for (coord, gtp) in hint.playable_moves {
+                            ui.key(format!("st-dojo-mv-{gtp}"), |ui| {
+                                if ui.button(gtp).small().clicked() {
+                                    ctrl.dispatch(UserAction::PlayDojoMove(coord));
+                                }
+                            });
+                        }
+                    });
+                }
+                crate::controller::DojoHintMode::Solved
+                | crate::controller::DojoHintMode::KoTerminal
+                | crate::controller::DojoHintMode::FailedLeaf => {
+                    let summary_key = match hint.mode {
+                        crate::controller::DojoHintMode::Solved => {
+                            if hint.reference_branches.is_empty() {
+                                "dojo:hint_solved_no_tree"
+                            } else {
+                                "dojo:hint_solved_summary"
                             }
+                        }
+                        crate::controller::DojoHintMode::KoTerminal => {
+                            if hint.reference_branches.is_empty() {
+                                "dojo:hint_solved_no_tree"
+                            } else {
+                                "dojo:hint_ko_terminal"
+                            }
+                        }
+                        crate::controller::DojoHintMode::FailedLeaf => "dojo:hint_failed_leaf",
+                        _ => "dojo:hint_no_preset",
+                    };
+                    ui.text(tr_ui(lang, summary_key))
+                        .selectable()
+                        .text_sm()
+                        .muted();
+                    for br in hint.reference_branches {
+                        let (badge_key, badge_col) = match br.kind {
+                            crate::controller::DojoHintBranchKind::Solved => {
+                                ("dojo:verdict_solved", t.success)
+                            }
+                            crate::controller::DojoHintBranchKind::Continue => {
+                                ("dojo:verdict_continue", t.accent)
+                            }
+                            crate::controller::DojoHintBranchKind::Ko => {
+                                ("dojo:verdict_ko", t.warning)
+                            }
+                            crate::controller::DojoHintBranchKind::Failed => {
+                                ("dojo:verdict_failed", t.danger)
+                            }
+                        };
+                        ui.key(format!("st-dojo-ref-{}", br.gtp), |ui| {
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    badge_pill(
+                                        ui,
+                                        &tr_ui(lang, badge_key),
+                                        badge_col,
+                                        t.foreground,
+                                    );
+                                    ui.text(br.gtp.clone())
+                                        .selectable()
+                                        .text_sm()
+                                        .mono()
+                                        .font_semibold();
+                                    if br.is_played {
+                                        ui.text(tr_ui(lang, "dojo:hint_played_tag"))
+                                            .selectable()
+                                            .text_size(11.0)
+                                            .muted();
+                                    }
+                                });
+                                if !br.note.is_empty() {
+                                    ui.text(br.note.clone())
+                                        .selectable()
+                                        .text_sm()
+                                        .muted();
+                                }
+                            });
                         });
                     }
-                });
+                }
+                crate::controller::DojoHintMode::NoPresetTree => {
+                    ui.text(tr_ui(lang, "dojo:hint_no_preset"))
+                        .selectable()
+                        .text_sm()
+                        .muted();
+                }
+            }
+        });
+    }
+
+    // Inline AI explanation card for the active Dojo problem.
+    if ctrl.coach.context_kind == crate::controller::CoachContextKind::Dojo
+        && (ctrl.coach.running
+            || !ctrl.coach.display_text.is_empty()
+            || !ctrl.coach.verdict_text.is_empty()
+            || ctrl.coach.last_error.is_some())
+    {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .p(8)
+                .gap(4)
+                .bg(t.surface)
+                .border(1, t.accent.alpha(0.55))
+                .rounded(t.radius_sm),
+        )
+        .children(|ui| {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text(tr_ui(lang, "coach:inline_title"))
+                    .text_size(11.0)
+                    .font_semibold()
+                    .text_color(t.accent)
+                    .selectable();
+                ui.spacer();
+                if !ctrl.coach.display_text.is_empty()
+                    && ui
+                        .button(tr_ui(lang, "coach:copy_text"))
+                        .icon(IconName::Copy)
+                        .small()
+                        .ghost()
+                        .clicked()
+                {
+                    ui.copy_text(&ctrl.coach.display_text);
+                    ctrl.set_status_pub(tr_ui(lang, "coach:copied"));
+                }
+                if ui
+                    .button(tr_ui(lang, "coach:expand_panel"))
+                    .icon(IconName::ZoomIn)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.modals.request(crate::views::modals::ModalId::CoachPanel);
+                }
             });
-        }
+            if ctrl.coach.running {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.spinner();
+                    ui.text(tr_ui(lang, "coach:streaming"))
+                        .text_sm()
+                        .text_color(t.accent)
+                        .selectable();
+                });
+            }
+            if !ctrl.coach.display_text.is_empty() {
+                ui.scroll().w_fill().max_h(160.0).children(|ui| {
+                    ui.text(ctrl.coach.display_text.clone())
+                        .text_sm()
+                        .selectable();
+                });
+            } else if !ctrl.coach.verdict_text.is_empty() {
+                ui.text(ctrl.coach.verdict_text.clone())
+                    .text_sm()
+                    .muted()
+                    .selectable();
+            }
+            if let Some(err) = ctrl.coach.last_error.clone() {
+                ui.text(err).text_sm().text_color(t.danger).selectable();
+            }
+        });
     }
 
     // SM-2 rating card.
@@ -417,13 +622,13 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
     )
     .children(|ui| {
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text(tr_ui(lang, "dojo:srs_rate"))
+            ui.text(tr_ui(lang, "dojo:srs_rate")).selectable()
                 .text_sm()
                 .font_semibold();
             ui.spacer();
             let due_text = tr_ui(lang, "dojo:due_badge")
                 .replace("{n}", &ctrl.dojo.due_count.to_string());
-            ui.text(format!("EF {:.2} · {due_text}", prob.srs.ease_factor))
+            ui.text(format!("EF {:.2} · {due_text}", prob.srs.ease_factor)).selectable()
                 .text_size(11.0)
                 .mono()
                 .muted();
@@ -486,24 +691,24 @@ fn joseki_drill_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                 t.accent,
                 t.foreground,
             );
-            ui.text(family.clone()).text_sm().font_semibold().truncate();
+            ui.text(family.clone()).selectable().text_sm().font_semibold().truncate();
             ui.spacer();
             ui.text(format!(
                 "{}: {step_index}/{total_steps} · {}: {mistakes}",
                 tr_ui(lang, "joseki:drill_progress"),
                 tr_ui(lang, "joseki:drill_mistakes")
-            ))
+            )).selectable()
             .text_size(11.0)
             .mono()
             .muted();
         });
         if step_index == 0 {
-            ui.text(tr_ui(lang, "joseki:drill_start_hint"))
+            ui.text(tr_ui(lang, "joseki:drill_start_hint")).selectable()
                 .text_sm()
                 .text_color(t.accent);
         }
         if !feedback.is_empty() {
-            ui.text(feedback).text_sm().text_color(fb_col);
+            ui.text(feedback).selectable().text_sm().text_color(fb_col);
         }
         ui.flow().gap(6).children(|ui| {
             if !completed
@@ -531,6 +736,15 @@ fn joseki_drill_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                 .clicked()
             {
                 state.modals.request(crate::views::modals::ModalId::Joseki);
+            }
+            if ui
+                .button(tr_ui(lang, "coach:explain_joseki"))
+                .icon(IconName::MessageSquare)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainJosekiContext);
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
             }
             if ui
                 .button(tr_ui(lang, "joseki:drill_stop"))
@@ -599,7 +813,7 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                 t.accent,
                 t.foreground,
             );
-            ui.text(title).text_sm().font_semibold().truncate();
+            ui.text(title).selectable().text_sm().font_semibold().truncate();
         });
         ui.flow().gap(6).children(|ui| {
             if ui
@@ -628,6 +842,15 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                 state.modals.request(crate::views::modals::ModalId::Joseki);
             }
             if ui
+                .button(tr_ui(lang, "coach:explain_joseki"))
+                .icon(IconName::MessageSquare)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainJosekiContext);
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
+            }
+            if ui
                 .button(tr_ui(lang, "joseki:explore_exit"))
                 .small()
                 .primary()
@@ -637,7 +860,7 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
             }
         });
         if lettered.is_empty() {
-            ui.text(tr_ui(lang, "joseki:empty")).text_sm().muted();
+            ui.text(tr_ui(lang, "joseki:empty")).selectable().text_sm().muted();
         } else {
             for (bi, (letter, coord, color, category, label)) in lettered.into_iter().enumerate() {
                 let gtp = kata_core::Move::play(color, coord.x, coord.y).to_gtp();
@@ -654,7 +877,7 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
                         }
                         badge_pill(ui, category.label_zh(), col, t.foreground);
-                        ui.text(label).text_size(11.0).truncate();
+                        ui.text(label).selectable().text_size(11.0).truncate();
                         if ctrl.config.joseki.show_ai_delta
                             && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)
                         {
@@ -666,7 +889,7 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             } else {
                                 t.danger
                             };
-                            ui.text(format!("{delta:+.1}"))
+                            ui.text(format!("{delta:+.1}")).selectable()
                                 .text_size(11.0)
                                 .mono()
                                 .text_color(dcol);
@@ -681,6 +904,7 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
 fn draft_comparison_bar(
     ui: &mut Ui<'_>,
     ctrl: &mut AppController,
+    state: &mut AppUiState,
     cmp: &crate::view_model::DraftComparisonView,
 ) {
     let t = ui.theme();
@@ -698,11 +922,21 @@ fn draft_comparison_bar(
     .children(|ui| {
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             badge_pill(ui, &tr_ui(lang, "draft:compare_badge"), t.accent, t.foreground);
-            ui.text(format!("#{} → #{}", cmp.origin_depth, cmp.current_depth))
+            ui.text(format!("#{} → #{}", cmp.origin_depth, cmp.current_depth)).selectable()
                 .text_size(11.0)
                 .mono()
                 .muted();
             ui.spacer();
+            if ui
+                .button(tr_ui(lang, "coach:explain_draft"))
+                .icon(IconName::Sparkle)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainDraftComparison);
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
+            }
             if ui
                 .button(tr_ui(lang, "draft:exit_restore"))
                 .icon(IconName::RotateCcw)
@@ -717,7 +951,7 @@ fn draft_comparison_bar(
                 "{}: {}",
                 tr_ui(lang, "draft:actual_score"),
                 fmt_opt(cmp.actual_score_lead)
-            ))
+            )).selectable()
             .text_size(11.0)
             .mono();
             ui.text(format!(
@@ -725,7 +959,7 @@ fn draft_comparison_bar(
                 tr_ui(lang, "draft:cur_score"),
                 fmt_opt(cmp.draft_score_lead),
                 fmt_opt(cmp.delta_vs_actual)
-            ))
+            )).selectable()
             .text_size(11.0)
             .mono();
             if let Some(gtp) = &cmp.ai_best_gtp {
@@ -733,7 +967,7 @@ fn draft_comparison_bar(
                     "{}: {gtp} ({})",
                     tr_ui(lang, "draft:ai_best"),
                     fmt_opt(cmp.delta_vs_ai)
-                ))
+                )).selectable()
                 .text_size(11.0)
                 .mono()
                 .muted();
@@ -779,7 +1013,7 @@ fn player_card(
                 tr_ui(lang, "black_player")
             } else {
                 tr_ui(lang, "white_player")
-            })
+            }).selectable()
             .text_sm()
             .font_semibold();
             let info = ctrl.game.player_info(color).clone();
@@ -818,7 +1052,7 @@ fn player_card(
                 } else {
                     info.name.clone()
                 };
-                ui.text(shown).text_sm().truncate();
+                ui.text(shown).selectable().text_sm().truncate();
                 ui.spacer();
                 if ui
                     .button("")
@@ -834,13 +1068,13 @@ fn player_card(
             });
         }
         ui.row().gap(4).children(|ui| {
-            ui.text(ctrl.player_rank_label(color)).text_sm().muted();
+            ui.text(ctrl.player_rank_label(color)).selectable().text_sm().muted();
             ui.spacer();
             ui.text(format!(
                 "{} {}",
                 tr_ui(lang, "captures"),
                 prisoners_of(ctrl, color)
-            ))
+            )).selectable()
             .text_sm()
             .muted();
         });
@@ -935,7 +1169,7 @@ fn player_card(
             } else {
                 t.foreground
             };
-            ui.text(clock_text)
+            ui.text(clock_text).selectable()
                 .text_sm()
                 .font_medium()
                 .tabular_nums(true)
@@ -1038,7 +1272,7 @@ fn format_per_player(lang: Lang, black: f64, white: f64) -> String {
 
 /// Stats strip: 胜率 / 目差 / 损目得目 (M9-39) wrapped in a collapsible panel
 /// (M10-21, upstream `closedlabel:movestats`).
-fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
+fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, shared_info: Option<&InfoViewModel>) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let open = panel_open(ctrl, PANEL_STATS);
@@ -1051,17 +1285,37 @@ fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
                 .items_center()
                 .children(|ui| {
                     if open {
-                        ui.text(title.clone()).text_sm().font_semibold();
+                        ui.text(title.clone()).selectable().text_sm().font_semibold();
                     } else {
-                        ui.text(title.clone()).text_sm().muted();
+                        ui.text(title.clone()).selectable().text_sm().muted();
                     }
-                    if collapse_chevron(ui, open, &title) {
-                        save_panel_state(ctrl, PANEL_STATS, !open, &[]);
-                    }
+                    ui.row().gap(4).items_center().children(|ui| {
+                        let cur_persp = ctrl.config.ui_state.winrate_perspective_current;
+                        let persp_lbl = if cur_persp {
+                            tr_ui(lang, "wr_persp:current")
+                        } else {
+                            tr_ui(lang, "wr_persp:black")
+                        };
+                        if ui
+                            .button(persp_lbl)
+                            .small()
+                            .ghost()
+                            .tooltip(tr_ui(lang, "wr_persp:tip"))
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::ToggleWinratePerspective);
+                        }
+                        if collapse_chevron(ui, open, &title) {
+                            save_panel_state(ctrl, PANEL_STATS, !open, &[]);
+                        }
+                    });
                 });
-            if open {
-                let info = InfoViewModel::build(ctrl);
+            if open
+                && let Some(info) = shared_info
+            {
                 let ((lost_b, lost_w), (gain_b, gain_w)) = points_lost_summary(ctrl);
+                let cur_persp = info.winrate_perspective_current;
+                let next = info.next_player;
                 ui.column().w_fill().gap(4).children(|ui| {
                     ui.row().w_fill().gap(6).children(|ui| {
                         stat_card(
@@ -1070,15 +1324,29 @@ fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
                             &info
                                 .winrate
                                 .map(|w| {
-                                    let side = if w >= 0.5 {
-                                        tr_key(lang, "short color B")
+                                    if cur_persp {
+                                        let who = if next == kata_core::Color::Black {
+                                            tr_key(lang, "short color B")
+                                        } else {
+                                            tr_key(lang, "short color W")
+                                        };
+                                        let display_wr = if next == kata_core::Color::White {
+                                            1.0 - w
+                                        } else {
+                                            w
+                                        };
+                                        format!("{who} {:.1}%", display_wr * 100.0)
                                     } else {
-                                        tr_key(lang, "short color W")
-                                    };
-                                    format!(
-                                        "{side} {:.1}%",
-                                        (if w >= 0.5 { w } else { 1.0 - w }) * 100.0
-                                    )
+                                        let side = if w >= 0.5 {
+                                            tr_key(lang, "short color B")
+                                        } else {
+                                            tr_key(lang, "short color W")
+                                        };
+                                        format!(
+                                            "{side} {:.1}%",
+                                            (if w >= 0.5 { w } else { 1.0 - w }) * 100.0
+                                        )
+                                    }
                                 })
                                 .unwrap_or_else(|| "-".into()),
                         );
@@ -1088,7 +1356,14 @@ fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
                             &info
                                 .score_lead
                                 .map(|s| {
-                                    if s >= 0.0 {
+                                    if cur_persp {
+                                        let who = if next == kata_core::Color::Black {
+                                            tr_key(lang, "short color B")
+                                        } else {
+                                            tr_key(lang, "short color W")
+                                        };
+                                        format!("{who} {:+.1}", next.sign() * s)
+                                    } else if s >= 0.0 {
                                         format!("{}+{s:.1}", tr_key(lang, "short color B"))
                                     } else {
                                         format!("{}+{:.1}", tr_key(lang, "short color W"), -s)
@@ -1133,7 +1408,12 @@ fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
 
 /// Info | Candidates | Notes tab card, collapsible with a Details toggle
 /// (M9-40, upstream `notes_panel` options `info/info-details/notes`).
-fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+fn tabbed_card(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    shared_info: Option<&InfoViewModel>,
+) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let open = panel_open(ctrl, PANEL_NOTES);
@@ -1145,13 +1425,19 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             let mut toggle_panel = false;
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if open {
-                    let changed = ui.segmented(&mut tab).small().children(|group| {
-                        group.item(0, tr_key(lang, "tab:info"));
-                        group.item(1, tr_ui(lang, "candidates"));
-                        group.item(2, tr_ui(lang, "coach:tab"));
-                        group.item(3, tr_ui(lang, "joseki:tab"));
-                        group.item(4, tr_key(lang, "tab:notes"));
-                    });
+                    let (changed, seg_r) = ui
+                        .row()
+                        .gap(0)
+                        .children_with_response(|ui| {
+                            ui.segmented(&mut tab).small().children(|group| {
+                                group.item(0, tr_key(lang, "tab:info"));
+                                group.item(1, tr_ui(lang, "candidates"));
+                                group.item(2, tr_ui(lang, "coach:tab"));
+                                group.item(3, tr_ui(lang, "joseki:tab"));
+                                group.item(4, tr_key(lang, "tab:notes"));
+                            })
+                        });
+                    crate::views::onboarding::tip(ui, &seg_r, ctrl, "studio_tabs", "");
                     if changed {
                         state.set_info_tab_index(tab);
                     }
@@ -1161,7 +1447,7 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                         ui.spacer();
                     }
                 } else {
-                    ui.text(tr_key(lang, "closedlabel:info&notes"))
+                    ui.text(tr_key(lang, "closedlabel:info&notes")).selectable()
                         .text_sm()
                         .muted();
                     ui.spacer();
@@ -1177,36 +1463,35 @@ fn tabbed_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             }
             if open {
                 match tab {
-                    1 => candidates_tab(ui, ctrl, state),
+                    1 => {
+                        if let Some(info) = shared_info {
+                            candidates_tab(ui, ctrl, state, info);
+                        }
+                    }
                     2 => coach_tab(ui, ctrl, state),
                     3 => joseki_tab(ui, ctrl, state),
                     4 => note_tab(ui, ctrl, state),
-                    _ => info_tab(ui, ctrl, state, new_details),
+                    _ => {
+                        if let Some(info) = shared_info {
+                            info_tab(ui, ctrl, state, info, new_details);
+                        }
+                    }
                 }
             }
         });
 }
 
-fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, details: bool) {
+fn info_tab(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    info: &InfoViewModel,
+    details: bool,
+) {
     let lang = ctrl.config.general.parsed_lang();
-    let info = InfoViewModel::build(ctrl);
-    // M9-40: the Details toggle gates the verbose engine thoughts; without
-    // it the short comment (no `details` block) is shown instead.
-    let detail_comment = if details {
-        info.detail_comment.clone()
-    } else {
-        ctrl.game.format_comment_lang(
-            ctrl.game.current,
-            GameCommentOptions {
-                sgf: true,
-                teach: true,
-                details: false,
-            },
-            lang,
-        )
-    };
+    let detail_comment = info.detail_comment.clone();
     ui.column().gap(4).children(|ui| {
-        ui.row().w_fill().justify_between().children(|ui| {
+        ui.row().w_fill().justify_between().items_center().children(|ui| {
             ui.text(format!(
                 "{} {} · {}",
                 tr_ui(lang, "move_prefix"),
@@ -1216,18 +1501,30 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, d
                 } else {
                     tr_ui(lang, "white_to_play")
                 },
-            ))
+            )).selectable()
             .text_sm()
             .font_semibold();
-            if info.engine_busy || info.queries_remaining > 0 {
-                let t = ui.theme();
-                badge_pill(
-                    ui,
-                    &tr_ui(lang, "engine_analyzing"),
-                    t.warning,
-                    t.foreground,
-                );
-            }
+            ui.row().gap(4).items_center().children(|ui| {
+                if ui
+                    .button(tr_ui(lang, "coach:explain_btn_short"))
+                    .icon(IconName::Sparkle)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::ExplainCurrentMove);
+                    state.modals.request(crate::views::modals::ModalId::CoachPanel);
+                }
+                if info.engine_busy || info.queries_remaining > 0 {
+                    let t = ui.theme();
+                    badge_pill(
+                        ui,
+                        &tr_ui(lang, "engine_analyzing"),
+                        t.warning,
+                        t.foreground,
+                    );
+                }
+            });
         });
         // M8-37: single click on an occupied stone surfaces that stone's
         // info here (upstream badukpan.py:196-219 fills the info panel).
@@ -1235,44 +1532,76 @@ fn info_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, d
             stone_info_block(ui, ctrl, lang, coord);
         }
         if !detail_comment.is_empty() {
-            ui.text(detail_comment).text_sm().muted();
+            ui.text(detail_comment).selectable().text_sm().muted();
         } else {
-            stat_card(
-                ui,
-                &tr_ui(lang, "score_lead"),
-                &info
-                    .score_lead
-                    .map(|s| format!("{s:+.1}"))
-                    .unwrap_or_else(|| "-".into()),
-            );
-            stat_card(
-                ui,
-                &tr_ui(lang, "black_winrate"),
-                &info
-                    .winrate
-                    .map(|w| format!("{:.1}%", w * 100.0))
-                    .unwrap_or_else(|| "-".into()),
-            );
+            let cur_persp = info.winrate_perspective_current;
+            let wr_label = if cur_persp {
+                format!(
+                    "{} ({})",
+                    tr_key(lang, "stats:winrate"),
+                    tr_ui(lang, "wr_persp:current")
+                )
+            } else {
+                tr_ui(lang, "black_winrate")
+            };
+            let wr_val = info
+                .winrate
+                .map(|w| {
+                    let display_w = if cur_persp && info.next_player == kata_core::Color::White {
+                        1.0 - w
+                    } else {
+                        w
+                    };
+                    format!("{:.1}%", display_w * 100.0)
+                })
+                .unwrap_or_else(|| "-".into());
+            let score_val = info
+                .score_lead
+                .map(|s| {
+                    let display_s = if cur_persp {
+                        info.next_player.sign() * s
+                    } else {
+                        s
+                    };
+                    format!("{display_s:+.1}")
+                })
+                .unwrap_or_else(|| "-".into());
+            stat_card(ui, &tr_ui(lang, "score_lead"), &score_val);
+            stat_card(ui, &wr_label, &wr_val);
         }
         // `format_comment_lang` already embeds `ai_thoughts` when
         // `detail_comment` is populated; only render it separately as fallback.
         if !details && info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
             crate::cpui_compat::section_title(ui, &tr_ui(lang, "ai_thoughts"));
-            ui.text(info.ai_thoughts.clone()).text_sm().muted();
+            ui.text(info.ai_thoughts.clone()).selectable().text_sm().muted();
         }
-        // PV animation step controls.
+        // Variation-sequence animation step controls (uses localized `pv_col`).
         if ctrl.animating_pv.is_some() {
+            let pv_lbl = tr_ui(lang, "pv_col");
             ui.row().gap(6).children(|ui| {
-                if ui.button("‹").small().ghost().tooltip("PV -1").clicked() {
+                if ui
+                    .button("‹")
+                    .small()
+                    .ghost()
+                    .tooltip(format!("{pv_lbl} -1"))
+                    .clicked()
+                {
                     ctrl.pv_step(false);
                 }
                 ui.text(format!(
-                    "PV {}/{}",
+                    "{pv_lbl} {}/{}",
                     ctrl.pv_index + 1,
                     ctrl.animating_pv.as_ref().map(|p| p.len()).unwrap_or(0)
                 ))
+                .selectable()
                 .text_sm();
-                if ui.button("›").small().ghost().tooltip("PV +1").clicked() {
+                if ui
+                    .button("›")
+                    .small()
+                    .ghost()
+                    .tooltip(format!("{pv_lbl} +1"))
+                    .clicked()
+                {
                     ctrl.pv_step(true);
                 }
             });
@@ -1321,11 +1650,11 @@ fn stone_info_block(ui: &mut Ui<'_>, ctrl: &AppController, lang: Lang, coord: ka
                 "{} {}",
                 crate::board_geometry::gtp_label(coord),
                 color_label
-            ))
+            )).selectable()
             .text_sm()
             .font_semibold();
             ui.spacer();
-            ui.text(format!("{} {}", tr_ui(lang, "move_prefix"), node.depth))
+            ui.text(format!("{} {}", tr_ui(lang, "move_prefix"), node.depth)).selectable()
                 .text_sm()
                 .muted();
         });
@@ -1335,21 +1664,45 @@ fn stone_info_block(ui: &mut Ui<'_>, ctrl: &AppController, lang: Lang, coord: ka
             } else {
                 (tr_key(lang, "stats:pointsgained"), format!("{:.1}", -pl))
             };
-            ui.text(format!("{label} {value}")).text_sm().muted();
+            ui.text(format!("{label} {value}")).selectable().text_sm().muted();
         }
         if !node.note.is_empty() {
-            ui.text(node.note.clone()).text_sm().muted().truncate();
+            ui.text(node.note.clone()).selectable().text_sm().muted().truncate();
         }
     });
 }
 
-fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+fn candidates_tab(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    info: &InfoViewModel,
+) {
     let lang = ctrl.config.general.parsed_lang();
-    let info = InfoViewModel::build(ctrl);
     if info.candidates.is_empty() {
         ui.text(tr_ui(lang, "no_analysis_yet")).text_sm().muted();
         return;
     }
+    ui.row().w_fill().items_center().justify_between().children(|ui| {
+        ui.text(tr_key(lang, "stats:winrate"))
+            .selectable()
+            .text_size(11.0)
+            .muted();
+        let persp_lbl = if info.winrate_perspective_current {
+            tr_ui(lang, "wr_persp:current")
+        } else {
+            tr_ui(lang, "wr_persp:black")
+        };
+        if ui
+            .button(persp_lbl)
+            .small()
+            .ghost()
+            .tooltip(tr_ui(lang, "wr_persp:tip"))
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ToggleWinratePerspective);
+        }
+    });
     let col_move = tr_ui(lang, "move_col");
     let col_wr = tr_key(lang, "stats:winrate");
     let col_score = tr_key(lang, "tab:score");
@@ -1390,6 +1743,787 @@ fn candidates_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
     } else {
         state.candidate_selected = selected;
     }
+}
+
+fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::actions::{EditTool, MoveNumberMode};
+    use kata_core::{BoardTransform, SgfAnnotation};
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let active_tool = ctrl.edit.tool;
+
+    ui.container(panel_card_style(&t).p(8).gap(6))
+        .children(|ui| {
+            // 1. Header row: badge | spacer | Undo | Redo | Game Info icon | Exit.
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                badge_pill(
+                    ui,
+                    &tr_ui(lang, "edit:toolbox_title"),
+                    t.accent,
+                    t.foreground,
+                );
+                ui.spacer();
+                if ui
+                    .button("↺")
+                    .small()
+                    .ghost()
+                    .disabled(!ctrl.edit.can_undo())
+                    .tooltip(format!("{} (Ctrl+Z)", tr_ui(lang, "edit:undo")))
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::EditUndo);
+                }
+                if ui
+                    .button("↻")
+                    .small()
+                    .ghost()
+                    .disabled(!ctrl.edit.can_redo())
+                    .tooltip(format!("{} (Ctrl+Y)", tr_ui(lang, "edit:redo")))
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::EditRedo);
+                }
+                if ui
+                    .button("")
+                    .icon(IconName::FileText)
+                    .small()
+                    .ghost()
+                    .tooltip(tr_ui(lang, "game_info:menu"))
+                    .clicked()
+                {
+                    state.modals.request(crate::views::modals::ModalId::GameInfo);
+                }
+                if ui
+                    .button(tr_ui(lang, "edit:exit"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::SetEditMode(false));
+                }
+            });
+
+            // 2. Strict 3x3 nine-grid tool palette.
+            let nine_grid = [
+                (
+                    EditTool::BlackStone,
+                    format!("● {}", tr_ui(lang, "edit:tool_black")),
+                    "1 / Space",
+                ),
+                (
+                    EditTool::WhiteStone,
+                    format!("○ {}", tr_ui(lang, "edit:tool_white")),
+                    "2 / Space",
+                ),
+                (
+                    EditTool::AutoMove,
+                    format!("⇅ {}", tr_ui(lang, "edit:tool_auto")),
+                    "3",
+                ),
+                (EditTool::Triangle, tr_ui(lang, "edit:tool_tr"), "TR"),
+                (EditTool::Circle, tr_ui(lang, "edit:tool_cr"), "CR"),
+                (EditTool::Square, tr_ui(lang, "edit:tool_sq"), "SQ"),
+                (EditTool::Cross, tr_ui(lang, "edit:tool_ma"), "MA"),
+                (EditTool::Label, tr_ui(lang, "edit:tool_lb"), "LB"),
+                (
+                    EditTool::Eraser,
+                    format!("⌫ {}", tr_ui(lang, "edit:tool_eraser")),
+                    "4",
+                ),
+            ];
+            ui.container(Style::grid_cols(3).gap(5).w_fill())
+                .children(|ui| {
+                    for (tool, label, tip) in nine_grid {
+                        ui.key(tip, |ui| {
+                            let mut btn = ui.button(label).small().w_fill().tooltip(tip);
+                            if tool == active_tool {
+                                btn = btn.primary();
+                            }
+                            if btn.clicked() {
+                                ctrl.dispatch(UserAction::SetEditTool(tool));
+                            }
+                        });
+                    }
+                });
+
+            // 3. Strict 2-col property row: Label input | Next Player (`PL`).
+            ui.container(Style::grid_cols(2).gap(6).w_fill())
+                .children(|ui| {
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "edit:label_next"))
+                            .text_size(11.0)
+                            .muted();
+                        let mut lbl = ctrl.edit.next_label.clone();
+                        ui.text_input(&mut lbl).w_fill().mono();
+                        if lbl != ctrl.edit.next_label {
+                            ctrl.dispatch(UserAction::SetEditLabel(lbl));
+                        }
+                    });
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "edit:next_player"))
+                            .text_size(11.0)
+                            .muted();
+                        ui.spacer();
+                        let next_p = ctrl.game.next_player();
+                        let mut pl_idx = usize::from(next_p == kata_core::Color::White);
+                        let b_lbl = tr_key(lang, "short color B");
+                        let w_lbl = tr_key(lang, "short color W");
+                        let pl_changed = ui.segmented(&mut pl_idx).small().children(|g| {
+                            g.item(0, b_lbl);
+                            g.item(1, w_lbl);
+                        });
+                        if pl_changed {
+                            let color = if pl_idx == 1 {
+                                kata_core::Color::White
+                            } else {
+                                kata_core::Color::Black
+                            };
+                            ctrl.dispatch(UserAction::EditSetNextPlayer(color));
+                        }
+                    });
+                });
+
+            // Divider.
+            ui.container(Style::row().w_fill().h(1).bg(t.border))
+                .children(|_| {});
+
+            // 4. Strict 3-col sub-tab strip.
+            let active_tab = ctrl.edit.active_tab.min(2);
+            let tabs = [
+                (0usize, "edit:tab_annotate"),
+                (1usize, "edit:tab_board"),
+                (2usize, "edit:tab_export"),
+            ];
+            ui.container(Style::grid_cols(3).gap(4).w_fill())
+                .children(|ui| {
+                    for (idx, key) in tabs {
+                        ui.key(key, |ui| {
+                            let mut btn = ui.button(tr_ui(lang, key)).small().w_fill();
+                            if active_tab == idx {
+                                btn = btn.primary();
+                            } else {
+                                btn = btn.ghost();
+                            }
+                            if btn.clicked() {
+                                ctrl.edit.active_tab = idx;
+                            }
+                        });
+                    }
+                });
+
+            // 5. Tab body.
+            match active_tab {
+                0 => {
+                    let cur_anns = ctrl.game.node_sgf_annotations(ctrl.game.current);
+                    let ann_buttons = [
+                        (SgfAnnotation::Brilliant, "edit:ann_brilliant", "TE[2]"),
+                        (SgfAnnotation::Good, "edit:ann_good", "TE[1]"),
+                        (SgfAnnotation::Interesting, "edit:ann_interesting", "IT[1]"),
+                        (SgfAnnotation::Doubtful, "edit:ann_doubtful", "DO[1]"),
+                        (SgfAnnotation::Mistake, "edit:ann_mistake", "BM[1]"),
+                        (SgfAnnotation::Blunder, "edit:ann_blunder", "BM[2]"),
+                        (SgfAnnotation::GoodForBlack, "edit:ann_gb", "GB[1]"),
+                        (SgfAnnotation::GoodForWhite, "edit:ann_gw", "GW[1]"),
+                        (SgfAnnotation::Even, "edit:ann_even", "DM[1]"),
+                    ];
+                    ui.container(Style::grid_cols(3).gap(4).w_fill())
+                        .children(|ui| {
+                            for (ann, key, tip) in ann_buttons {
+                                ui.key(key, |ui| {
+                                    let active = cur_anns.contains(&ann);
+                                    let mut btn =
+                                        ui.button(tr_ui(lang, key)).small().w_fill().tooltip(tip);
+                                    if active {
+                                        btn = btn.primary();
+                                    }
+                                    if btn.clicked() {
+                                        ctrl.dispatch(UserAction::EditToggleAnnotation(ann));
+                                    }
+                                });
+                            }
+                        });
+
+                    let show_mn = ctrl.show_move_numbers;
+                    let mn_mode = ctrl.move_number_mode;
+                    let has_mn_reset = ctrl
+                        .game
+                        .tree
+                        .node(ctrl.game.current)
+                        .properties
+                        .contains_key("MN");
+                    ui.container(Style::grid_cols(4).gap(4).w_fill())
+                        .children(|ui| {
+                            ui.key("mn_hide", |ui| {
+                                let mut b = ui.button(tr_ui(lang, "edit:mn_hide")).small().w_fill();
+                                if !show_mn {
+                                    b = b.primary();
+                                }
+                                if b.clicked() {
+                                    ctrl.dispatch(UserAction::SetMoveNumberMode {
+                                        show: false,
+                                        mode: mn_mode,
+                                    });
+                                }
+                            });
+                            ui.key("mn_all", |ui| {
+                                let mut b = ui.button(tr_ui(lang, "edit:mn_all")).small().w_fill();
+                                if show_mn && mn_mode == MoveNumberMode::All {
+                                    b = b.primary();
+                                }
+                                if b.clicked() {
+                                    ctrl.dispatch(UserAction::SetMoveNumberMode {
+                                        show: true,
+                                        mode: MoveNumberMode::All,
+                                    });
+                                }
+                            });
+                            ui.key("mn_last10", |ui| {
+                                let mut b =
+                                    ui.button(tr_ui(lang, "edit:mn_last10")).small().w_fill();
+                                if show_mn && mn_mode == MoveNumberMode::Last(10) {
+                                    b = b.primary();
+                                }
+                                if b.clicked() {
+                                    ctrl.dispatch(UserAction::SetMoveNumberMode {
+                                        show: true,
+                                        mode: MoveNumberMode::Last(10),
+                                    });
+                                }
+                            });
+                            ui.key("mn_reset", |ui| {
+                                let mut b = ui
+                                    .button(tr_ui(lang, "edit:mn_reset"))
+                                    .small()
+                                    .w_fill()
+                                    .tooltip("MN[1]");
+                                if has_mn_reset {
+                                    b = b.primary();
+                                }
+                                if b.clicked() {
+                                    ctrl.dispatch(UserAction::EditToggleMoveNumberReset);
+                                }
+                            });
+                        });
+                }
+                1 => {
+                    let transforms = [
+                        (BoardTransform::FlipHorizontal, "edit:flip_h"),
+                        (BoardTransform::FlipVertical, "edit:flip_v"),
+                        (BoardTransform::RotateCw90, "edit:rotate_cw"),
+                        (BoardTransform::SwapColors, "edit:swap_colors"),
+                    ];
+                    ui.container(Style::grid_cols(4).gap(4).w_fill())
+                        .children(|ui| {
+                            for (tr, key) in transforms {
+                                ui.key(key, |ui| {
+                                    if ui.button(tr_ui(lang, key)).small().w_fill().clicked() {
+                                        ctrl.dispatch(UserAction::EditTransformBoard(tr));
+                                    }
+                                });
+                            }
+                        });
+
+                    let is_root = ctrl.game.current == ctrl.game.tree.root;
+                    ui.container(Style::grid_cols(2).gap(4).w_fill())
+                        .children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "edit:truncate_setup"))
+                                .small()
+                                .w_fill()
+                                .disabled(is_root)
+                                .clicked()
+                            {
+                                state.modals.pending_confirm = Some(
+                                    crate::views::modals::tree_zoom::ConfirmAction::TruncateToSetup,
+                                );
+                                state.modals.request(crate::views::modals::ModalId::Confirm);
+                            }
+                            if ui
+                                .button(tr_ui(lang, "edit:clear_board"))
+                                .icon(IconName::Trash)
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                if ctrl.game.tree.nodes.len() > 1
+                                    || !ctrl.game.board.stones().is_empty()
+                                {
+                                    state.modals.pending_confirm = Some(
+                                        crate::views::modals::tree_zoom::ConfirmAction::ClearBoardForEdit,
+                                    );
+                                    state.modals.request(crate::views::modals::ModalId::Confirm);
+                                } else {
+                                    ctrl.dispatch(UserAction::EditClearBoard);
+                                }
+                            }
+                        });
+
+                    ui.container(Style::grid_cols(2).gap(4).w_fill())
+                        .children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "edit:clear_marks"))
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::EditClearAllMarks);
+                            }
+                            if ui
+                                .button(tr_ui(lang, "edit:delete_branch"))
+                                .small()
+                                .w_fill()
+                                .variant(cpui::ButtonVariant::Danger)
+                                .disabled(is_root)
+                                .clicked()
+                            {
+                                state.modals.pending_confirm = Some(
+                                    crate::views::modals::tree_zoom::ConfirmAction::DeleteBranch {
+                                        node: ctrl.game.current,
+                                        subtree_count:
+                                            crate::views::modals::tree_zoom::subtree_node_count(
+                                                ctrl,
+                                                ctrl.game.current,
+                                            ),
+                                    },
+                                );
+                                state.modals.request(crate::views::modals::ModalId::Confirm);
+                            }
+                        });
+                }
+                _ => {
+                    let preview_open = ctrl.edit.show_sgf_preview;
+                    let cached_sgf: Option<std::sync::Arc<str>> = preview_open.then(|| {
+                        let cache_key = (
+                            ctrl.game.game_gen,
+                            ctrl.game.tree_gen,
+                            ctrl.tree_analysis_rev,
+                        );
+                        match &state.sgf_preview_cache {
+                            Some((k, s)) if *k == cache_key => s.clone(),
+                            _ => {
+                                let s: std::sync::Arc<str> =
+                                    std::sync::Arc::from(ctrl.sgf_string());
+                                state.sgf_preview_cache = Some((cache_key, s.clone()));
+                                s
+                            }
+                        }
+                    });
+                    let has_roi = ctrl.game.region_of_interest.is_some();
+                    ui.container(Style::grid_cols(4).gap(4).w_fill())
+                        .children(|ui| {
+                            ui.checkbox(
+                                &mut ctrl.edit.export_move_numbers,
+                                tr_ui(lang, "edit:exp_mn"),
+                            );
+                            ui.checkbox(
+                                &mut ctrl.edit.export_coords,
+                                tr_ui(lang, "edit:exp_coords"),
+                            );
+                            ui.checkbox(
+                                &mut ctrl.edit.export_marks,
+                                tr_ui(lang, "edit:exp_marks"),
+                            );
+                            ui.checkbox(
+                                &mut ctrl.edit.export_crop_roi,
+                                tr_ui(lang, "edit:exp_roi"),
+                            )
+                            .disabled(!has_roi);
+                        });
+                    ui.container(Style::grid_cols(2).gap(4).w_fill())
+                        .children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "edit:export_png"))
+                                .icon(IconName::Download)
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                state.file.export_board_png_request = true;
+                            }
+                            if ui
+                                .button(tr_ui(lang, "edit:copy_png"))
+                                .icon(IconName::Copy)
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                let theme = crate::theme::BoardTheme::from_config(
+                                    &ctrl.config.ui_state.board_theme,
+                                );
+                                let (vm, roi) =
+                                    crate::views::board::export::build_diagram_view_model(ctrl);
+                                match crate::views::board::export::render_board_diagram_png(
+                                    &vm, theme, roi,
+                                ) {
+                                    Ok((png_bytes, w, h)) => {
+                                        if let Some(img) = cpui::ClipboardImage::from_png(png_bytes)
+                                        {
+                                            ui.copy_image(img);
+                                            ctrl.set_status_bi(
+                                                format!("已复制棋图（{w}×{h}）到剪贴板"),
+                                                format!(
+                                                    "Copied board diagram ({w}×{h}) to clipboard"
+                                                ),
+                                            );
+                                        } else {
+                                            ctrl.set_status_bi(
+                                                "剪贴板图像编码失败",
+                                                "Failed to prepare clipboard image",
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        ctrl.set_status_bi(
+                                            format!("生成棋图失败: {e}"),
+                                            format!("Failed to render board diagram: {e}"),
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    ui.container(Style::grid_cols(2).gap(4).w_fill())
+                        .children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "edit:save_dojo"))
+                                .icon(IconName::PlusCircle)
+                                .small()
+                                .w_fill()
+                                .primary()
+                                .clicked()
+                            {
+                                state.modals.request(crate::views::modals::ModalId::SaveDojo);
+                            }
+                            if ui
+                                .button(tr_ui(lang, "edit:sgf_save"))
+                                .icon(IconName::Save)
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                match ctrl.game.sgf_filename.clone() {
+                                    Some(path) => ctrl.dispatch(UserAction::SaveSgf(path)),
+                                    None => state.file.save_request = true,
+                                }
+                            }
+                        });
+                    ui.container(Style::grid_cols(2).gap(4).w_fill())
+                        .children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "edit:sgf_copy"))
+                                .icon(IconName::Copy)
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                let sgf_str = ctrl.sgf_string();
+                                ui.copy_text(sgf_str);
+                                ctrl.set_status_pub(tr_ui(lang, "edit:sgf_copied"));
+                            }
+                            if ui
+                                .button(tr_ui(lang, "edit:sgf_preview"))
+                                .icon(if preview_open {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .small()
+                                .w_fill()
+                                .clicked()
+                            {
+                                ctrl.edit.show_sgf_preview = !preview_open;
+                            }
+                        });
+                    let roi_hint = if ctrl.game.region_of_interest.is_some() {
+                        tr_ui(lang, "edit:roi_crop_active")
+                    } else {
+                        tr_ui(lang, "edit:roi_export_hint")
+                    };
+                    ui.text(roi_hint).text_size(11.0).muted();
+                    if let Some(ref sgf_text) = cached_sgf {
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .p(6)
+                                .bg(t.muted)
+                                .border(1, t.border)
+                                .rounded(t.radius_sm),
+                        )
+                        .children(|ui| {
+                            ui.scroll().both_axes().w_fill().max_h(120.0).children(|ui| {
+                                ui.text(sgf_text.as_ref())
+                                    .selectable()
+                                    .text_size(11.0)
+                                    .mono();
+                            });
+                        });
+                    }
+                }
+            }
+
+            // 6. Compact 1-line shortcut hint.
+            ui.text(tr_ui(lang, "edit:manual_hint"))
+                .text_size(10.5)
+                .muted();
+        });
+}
+
+fn sync_note_drafts(ctrl: &AppController, state: &mut AppUiState) {
+    if state.note_game_gen != ctrl.game.game_gen
+        || state.note_node != Some(ctrl.game.current)
+        || state.note_history_rev != ctrl.edit.history_rev
+    {
+        state.note_game_gen = ctrl.game.game_gen;
+        state.note_node = Some(ctrl.game.current);
+        state.note_history_rev = ctrl.edit.history_rev;
+        state.note_draft = ctrl.current_note();
+        state.edit_node_name_draft = ctrl.game.node_name(ctrl.game.current).to_string();
+    }
+}
+
+fn edit_note_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    sync_note_drafts(ctrl, state);
+    let depth = ctrl.game.tree.node(ctrl.game.current).depth;
+    let title = if depth == 0 {
+        crate::i18n::tr_bi(lang, "根节点笔记", "Root Note")
+    } else {
+        tr_ui(lang, "edit:note_card_title").replace("{n}", &depth.to_string())
+    };
+    ui.container(panel_card_style(&t).p(8).gap(6))
+        .children(|ui| {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                badge_pill(ui, &title, t.warning, t.foreground);
+                ui.spacer();
+                if ui
+                    .button(tr_ui(lang, "edit:prev_note"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::JumpNote(-1));
+                }
+                if ui
+                    .button(tr_ui(lang, "edit:next_note"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::JumpNote(1));
+                }
+                if ctrl.records.active_name.is_some()
+                    && ui
+                        .button(tr_ui(lang, "note:save_inplace"))
+                        .icon(IconName::Save)
+                        .small()
+                        .ghost()
+                        .clicked()
+                {
+                    ctrl.dispatch(UserAction::SaveCommentAtCurrent(state.note_draft.clone()));
+                }
+            });
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text(tr_ui(lang, "edit:node_name"))
+                    .text_size(11.0)
+                    .muted();
+                ui.text_input(&mut state.edit_node_name_draft)
+                    .w_fill()
+                    .placeholder(tr_ui(lang, "edit:node_name_ph"));
+            });
+            ui.textarea(&mut state.note_draft)
+                .w_fill()
+                .h(72.0)
+                .placeholder(tr_key(lang, "SGF Notes Hint"));
+        });
+    let cur_name = ctrl.game.node_name(ctrl.game.current);
+    if state.edit_node_name_draft != cur_name {
+        ctrl.dispatch(UserAction::EditSetNodeName(
+            state.edit_node_name_draft.clone(),
+        ));
+    }
+    if state.note_draft != ctrl.current_note() {
+        ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
+    }
+}
+
+fn mini_eval_board_card(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    shared_info: Option<&InfoViewModel>,
+) {
+    let t = ui.theme();
+    let lang = ctrl.config.general.parsed_lang();
+    let size = ctrl.game.tree.board_size;
+    let stones: Vec<(kata_core::Coord, kata_core::Color)> = ctrl
+        .game
+        .board
+        .stones()
+        .into_iter()
+        .filter_map(|m| Some((m.coords?, m.player)))
+        .collect();
+    let ownership = ctrl
+        .game
+        .tree
+        .node(ctrl.game.current)
+        .analysis
+        .ownership
+        .clone();
+    let pv_moves: Vec<(kata_core::Coord, kata_core::Color, usize)> = ctrl
+        .animating_pv
+        .as_ref()
+        .or_else(|| {
+            shared_info
+                .and_then(|i| i.candidates.first())
+                .map(|c| &c.pv_moves)
+        })
+        .map(|pv| {
+            pv.iter()
+                .take(10)
+                .enumerate()
+                .filter_map(|(i, m)| Some((m.coords?, m.player, i + 1)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let best_caption = shared_info.and_then(|i| {
+        let c = i.candidates.first()?;
+        Some(format!("{} · {} · {}", c.label, c.winrate, c.score))
+    });
+
+    ui.container(panel_card_style(&t).p(8).gap(6))
+        .children(|ui| {
+            ui.row().w_fill().items_center().justify_between().children(|ui| {
+                ui.text(tr_ui(lang, "mini_eval:title"))
+                    .selectable()
+                    .text_sm()
+                    .font_semibold();
+                if ui
+                    .button("×")
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::ToggleMiniEvalBoard);
+                }
+            });
+            ui.row().w_fill().justify_center().children(|ui| {
+                let side = 220u32;
+                let fside = side as f32;
+                let margin = 12.0f32;
+                let rotation = ctrl.rotation % 4;
+                let view = crate::board_geometry::rotated_size(size, rotation);
+                let cols = view.x.max(2) as f32;
+                let rows = view.y.max(2) as f32;
+                let step_x = (fside - margin * 2.0) / (cols - 1.0);
+                let step_y = (fside - margin * 2.0) / (rows - 1.0);
+                let step = step_x.min(step_y);
+                let grid_w = step * (cols - 1.0);
+                let grid_h = step * (rows - 1.0);
+                let ox = (fside - grid_w) * 0.5;
+                let oy = (fside - grid_h) * 0.5;
+                let board_theme =
+                    crate::theme::BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
+                let flat_print = board_theme.is_flat_print();
+                let board_bg = board_theme.board_base();
+                let line_col = board_theme.grid_line();
+                ui.canvas(side, side).pointer_events_none().paint(move |p| {
+                    p.rounded(cpui::Rect::new(0.0, 0.0, fside, fside), 6.0, board_bg);
+                    if flat_print {
+                        p.line((0.5, 0.5), (fside - 0.5, 0.5), 1.0, cpui::Color::hex(0xCBD5E1));
+                        p.line((0.5, fside - 0.5), (fside - 0.5, fside - 0.5), 1.0, cpui::Color::hex(0xCBD5E1));
+                        p.line((0.5, 0.5), (0.5, fside - 0.5), 1.0, cpui::Color::hex(0xCBD5E1));
+                        p.line((fside - 0.5, 0.5), (fside - 0.5, fside - 0.5), 1.0, cpui::Color::hex(0xCBD5E1));
+                    }
+                    // Ownership heatmap squares (safe row/col iteration + board rotation).
+                    if let Some(ref own) = ownership {
+                        let grid = kata_core::var_to_grid(own, size);
+                        for (y, row) in grid.iter().enumerate() {
+                            for (x, &v) in row.iter().enumerate() {
+                                if v.abs() < 0.15 {
+                                    continue;
+                                }
+                                let (gx, gy) = crate::board_geometry::rotated_grid_pos(
+                                    kata_core::Coord::new(x as u8, y as u8),
+                                    size,
+                                    rotation,
+                                );
+                                let cx = ox + gx as f32 * step;
+                                let cy = oy + gy as f32 * step;
+                                let col = if v > 0.0 {
+                                    cpui::Color::hex(0x111118).alpha((v * 0.55).min(0.65))
+                                } else if flat_print {
+                                    cpui::Color::hex(0xB8C0CE).alpha((-v * 0.72).min(0.72))
+                                } else {
+                                    cpui::Color::hex(0xFFFFFF).alpha((-v * 0.65).min(0.75))
+                                };
+                                p.rounded(
+                                    cpui::Rect::new(cx - step * 0.48, cy - step * 0.48, step * 0.96, step * 0.96),
+                                    1.0,
+                                    col,
+                                );
+                            }
+                        }
+                    }
+                    // Thin grid lines.
+                    for i in 0..view.x {
+                        let x = ox + i as f32 * step;
+                        p.line((x, oy), (x, oy + grid_h), 0.7, line_col);
+                    }
+                    for j in 0..view.y {
+                        let y = oy + j as f32 * step;
+                        p.line((ox, y), (ox + grid_w, y), 0.7, line_col);
+                    }
+                    // Stones on the board.
+                    let sr = (step * 0.46).max(2.0);
+                    for &(coord, color) in &stones {
+                        let (gx, gy) =
+                            crate::board_geometry::rotated_grid_pos(coord, size, rotation);
+                        let cx = ox + gx as f32 * step;
+                        let cy = oy + gy as f32 * step;
+                        let (fill, ring, ring_w) = if flat_print {
+                            if color == kata_core::Color::Black {
+                                (cpui::Color::hex(0x111111), cpui::Color::hex(0x111111), 0.8)
+                            } else {
+                                (cpui::Color::hex(0xFFFFFF), cpui::Color::hex(0x111111), 1.0)
+                            }
+                        } else if color == kata_core::Color::Black {
+                            (cpui::Color::hex(0x18181B), cpui::Color::hex(0x334155), 0.7)
+                        } else {
+                            (cpui::Color::hex(0xF8FAFC), cpui::Color::hex(0x334155), 0.7)
+                        };
+                        p.rounded(cpui::Rect::new(cx - sr, cy - sr, sr * 2.0, sr * 2.0), sr, fill);
+                        p.circle((cx, cy), sr, ring_w, ring);
+                    }
+                    // PV numbered stones 1..=10.
+                    let font = cpui::Font::ui((step * 0.62).clamp(6.0, 10.0)).bold();
+                    for &(coord, color, num) in &pv_moves {
+                        let (gx, gy) =
+                            crate::board_geometry::rotated_grid_pos(coord, size, rotation);
+                        let cx = ox + gx as f32 * step;
+                        let cy = oy + gy as f32 * step;
+                        let (fill, ink) = if color == kata_core::Color::Black {
+                            (cpui::Color::hex(0x0F766E), cpui::Color::hex(0xFFFFFF))
+                        } else {
+                            (cpui::Color::hex(0xFDE68A), cpui::Color::hex(0x111827))
+                        };
+                        p.rounded(cpui::Rect::new(cx - sr, cy - sr, sr * 2.0, sr * 2.0), sr, fill);
+                        if flat_print {
+                            p.circle((cx, cy), sr, 0.7, cpui::Color::hex(0x111111));
+                        }
+                        let txt = num.to_string();
+                        let tw = p.measure(font, &txt);
+                        p.text(font, (cx - tw * 0.5, cy - font.size * 0.55), &txt, ink);
+                    }
+                });
+            });
+            if let Some(cap) = best_caption {
+                ui.text(cap).selectable().text_size(11.0).mono().muted();
+            } else {
+                ui.text(tr_ui(lang, "mini_eval:no_eval"))
+                    .selectable()
+                    .text_size(11.0)
+                    .muted();
+            }
+        });
 }
 
 fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -1452,6 +2586,36 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 state.modals.request(crate::views::modals::ModalId::Dojo);
             }
             if ui
+                .button(tr_ui(lang, "coach:explain_summary"))
+                .icon(IconName::FileText)
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainGameSummary);
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
+            }
+            if !ctrl.coach.display_text.is_empty()
+                && ui
+                    .button(tr_ui(lang, "coach:copy_text"))
+                    .icon(IconName::Copy)
+                    .small()
+                    .ghost()
+                    .clicked()
+            {
+                ui.copy_text(&ctrl.coach.display_text);
+                ctrl.set_status_pub(tr_ui(lang, "coach:copied"));
+            }
+            if ui
+                .button(tr_ui(lang, "coach:expand_panel"))
+                .icon(IconName::ZoomIn)
+                .small()
+                .ghost()
+                .tooltip("F4")
+                .clicked()
+            {
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
+            }
+            if ui
                 .button(tr_ui(lang, "settings"))
                 .icon(IconName::Settings)
                 .small()
@@ -1462,8 +2626,17 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             }
         });
 
+        if ctrl.coach.running {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.spinner();
+                ui.text(tr_ui(lang, "coach:streaming")).selectable()
+                    .text_sm()
+                    .text_color(t.accent);
+            });
+        }
+
         if ctrl.coach.waiting_for_review_before_batch {
-            ui.text(tr_ui(lang, "coach:waiting_review"))
+            ui.text(tr_ui(lang, "coach:waiting_review")).selectable()
                 .text_sm()
                 .text_color(t.warning);
         } else if let Some(b) = &ctrl.coach.batch {
@@ -1471,14 +2644,14 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 tr_ui(lang, "coach:batch_progress")
                     .replace("{done}", &b.completed.to_string())
                     .replace("{total}", &b.total.to_string()),
-            )
+            ).selectable()
             .text_sm()
             .mono()
             .text_color(t.accent);
         }
         if !ctrl.coach.title.is_empty() {
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(ctrl.coach.title.clone()).text_sm().font_semibold();
+                ui.text(ctrl.coach.title.clone()).selectable().text_sm().font_semibold();
                 if let Some(grade) = ctrl.coach.verdict {
                     let color = match grade {
                         kata_ai::VerdictGrade::Great | kata_ai::VerdictGrade::Good => t.success,
@@ -1491,7 +2664,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             });
         }
         if !ctrl.coach.verdict_text.is_empty() {
-            ui.text(ctrl.coach.verdict_text.clone()).text_sm();
+            ui.text(ctrl.coach.verdict_text.clone()).selectable().text_sm();
         }
         if let Some(facts) = ctrl.coach.facts.clone() {
             ui.container(
@@ -1504,7 +2677,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     .rounded(t.radius_sm),
             )
             .children(|ui| {
-                ui.text(tr_ui(lang, "coach:facts_title"))
+                ui.text(tr_ui(lang, "coach:facts_title")).selectable()
                     .text_size(11.0)
                     .font_semibold()
                     .muted();
@@ -1513,31 +2686,31 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     tr_ui(lang, "coach:facts_pos"),
                     facts.position_kind.label_zh(),
                     facts.gtp
-                ))
+                )).selectable()
                 .text_sm();
                 ui.text(format!(
                     "{}: {}",
                     tr_ui(lang, "coach:facts_touch"),
                     facts.touch_facts.describe_zh()
-                ))
+                )).selectable()
                 .text_sm();
                 ui.text(format!(
                     "{}: {}",
                     tr_ui(lang, "coach:facts_corners"),
                     facts.corner_facts.describe_zh()
-                ))
+                )).selectable()
                 .text_sm()
                 .muted();
             });
         }
         if let Some(err) = ctrl.coach.last_error.clone() {
-            ui.text(err).text_sm().text_color(t.danger);
+            ui.text(err).selectable().text_sm().text_color(t.danger);
         }
         ui.scroll().w_fill().max_h(160.0).children(|ui| {
             if !ctrl.coach.display_text.is_empty() {
-                ui.text(ctrl.coach.display_text.clone()).text_sm();
+                ui.text(ctrl.coach.display_text.clone()).selectable().text_sm();
             } else if ctrl.coach.title.is_empty() {
-                ui.text(tr_ui(lang, "coach:empty_hint")).text_sm().muted();
+                ui.text(tr_ui(lang, "coach:empty_hint")).selectable().text_sm().muted();
             }
         });
     });
@@ -1548,7 +2721,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
     let lang = ctrl.config.general.parsed_lang();
     ui.column().w_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text(tr_ui(lang, "joseki:matches_title"))
+            ui.text(tr_ui(lang, "joseki:matches_title")).selectable()
                 .text_sm()
                 .font_semibold();
             ui.spacer();
@@ -1572,6 +2745,16 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                 ctrl.dispatch(UserAction::RefreshJoseki);
             }
             if ui
+                .button(tr_ui(lang, "coach:explain_joseki"))
+                .icon(IconName::MessageSquare)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExplainJosekiContext);
+                state.modals.request(crate::views::modals::ModalId::CoachPanel);
+            }
+            if ui
                 .button(tr_ui(lang, "joseki:title"))
                 .small()
                 .clicked()
@@ -1581,7 +2764,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
         });
         let matches = ctrl.joseki.matches.clone();
         if matches.is_empty() {
-            ui.text(tr_ui(lang, "joseki:empty")).text_sm().muted();
+            ui.text(tr_ui(lang, "joseki:empty")).selectable().text_sm().muted();
             return;
         }
         ui.scroll().w_fill().max_h(180.0).gap(4).children(|ui| {
@@ -1599,7 +2782,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                     .children(|ui| {
                         ui.row().w_fill().gap(4).items_center().children(|ui| {
                             badge_pill(ui, m.quadrant.label_zh(), t.accent, t.foreground);
-                            ui.text(m.family.clone()).text_sm().font_semibold().truncate();
+                            ui.text(m.family.clone()).selectable().text_sm().font_semibold().truncate();
                         });
                         for (bi, b) in m.branches.iter().take(4).enumerate() {
                             let Some(coord) = b.board_coord else {
@@ -1618,7 +2801,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                                         ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
                                     }
                                     badge_pill(ui, b.category.label_zh(), col, t.foreground);
-                                    ui.text(b.label.clone()).text_size(11.0).truncate();
+                                    ui.text(b.label.clone()).selectable().text_size(11.0).truncate();
                                     if ctrl.config.joseki.show_ai_delta
                                         && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)
                                     {
@@ -1630,7 +2813,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                                         } else {
                                             t.danger
                                         };
-                                        ui.text(format!("{delta:+.1}"))
+                                        ui.text(format!("{delta:+.1}")).selectable()
                                             .text_size(11.0)
                                             .mono()
                                             .text_color(dcol);
@@ -1647,11 +2830,8 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
 
 fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
-    // Sync the draft when the current node changes.
-    if state.note_node != Some(ctrl.game.current) {
-        state.note_node = Some(ctrl.game.current);
-        state.note_draft = ctrl.current_note();
-    }
+    // Sync the draft when the current node, game_gen, or edit history changes.
+    sync_note_drafts(ctrl, state);
     ui.column().w_fill().gap(4).children(|ui| {
         ui.textarea(&mut state.note_draft)
             .h(96.0)

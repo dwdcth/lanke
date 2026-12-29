@@ -20,20 +20,27 @@ pub mod service;
 pub mod verdict;
 
 pub use facts::{
-    CoachMoveFacts, CornerCount, CornerFacts, PositionKind, TouchFacts, compute_move_facts,
-    corner_facts, position_kind, touch_facts,
+    BoardRegion, CoachMoveFacts, CornerCount, CornerFacts, GamePhase, PositionKind, TouchFacts,
+    board_region, compute_move_facts, corner_facts, game_phase, position_kind, touch_facts,
 };
 pub use model::{
     BatchAskAction, BatchAskContext, CoachEntry, CoachRecordFile, PickSnapshot, RestartReason,
     batch_ask_plan,
 };
 pub use prompt::{
-    COACH_PROMPT_VERSION, ExplainPromptContext, PickPromptContext, build_explain_prompt,
-    build_pick_prompt, coach_system_prompt, pick_prefill,
+    COACH_PROMPT_VERSION, CoachCandidateLine, DojoCoachContext, DraftCoachContext,
+    ExplainPromptContext, GameSummaryCoachContext, JosekiBranchBrief, JosekiCoachContext,
+    PickPromptContext, RecentMoveItem, build_dojo_prompt_for, build_draft_prompt_for,
+    build_explain_prompt, build_explain_prompt_for, build_game_summary_prompt_for,
+    build_joseki_prompt_for, build_pick_prompt, build_pick_prompt_for, coach_system_prompt,
+    coach_system_prompt_for, collect_grounded_coords_dojo, collect_grounded_coords_draft,
+    collect_grounded_coords_explain, collect_grounded_coords_joseki, collect_grounded_coords_pick,
+    pick_prefill, resolve_prompt_profile,
 };
 pub use sanitize::{
-    clean_coach_text, clean_coach_text_live, coord_ok, dedupe_repeat_sentences, is_usable,
-    strip_percent_claims, trim_coach_tail,
+    clean_coach_text, clean_coach_text_live, clean_general_coach_text, coord_ok,
+    dedupe_repeat_sentences, find_ungrounded_coords, is_usable, strip_percent_claims,
+    trim_coach_tail,
 };
 pub use service::{CoachPipeline, PipelineState};
 pub use verdict::{VerdictGrade, best_point_note, hand_verdict, verdict_lead};

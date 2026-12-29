@@ -104,14 +104,14 @@ fn text_row(
     mono: bool,
 ) {
     ui.row().gap(8).w_fill().items_center().children(|ui| {
-        ui.text(label).text_sm().w(118.0);
+        ui.text(label).selectable().text_sm().w(118.0);
         if locked {
             let shown = if value.is_empty() {
                 "-".to_string()
             } else {
                 value.clone()
             };
-            ui.text(shown).text_sm().mono().w_fill();
+            ui.text(shown).selectable().text_sm().mono().w_fill();
         } else {
             let mut buffer = value.clone();
             if mono {
@@ -138,7 +138,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
             // height on small windows: scroll the body, keep the dialog frame.
             ui.scroll().w_fill().max_h(460.0).gap(10).children(|ui| {
                 // --- KataGo binary / config overrides -------------------
-                ui.text(tr_key(lang, "katago settings"))
+                ui.text(tr_key(lang, "katago settings")).selectable()
                     .text_sm()
                     .font_semibold();
                 text_row(
@@ -158,23 +158,23 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                     true,
                 );
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "contribute:maxgames"))
+                    ui.text(tr_key(lang, "contribute:maxgames")).selectable()
                         .text_sm()
                         .w(118.0);
                     if locked {
-                        ui.text(state.modals.contribute.maxgames.to_string())
+                        ui.text(state.modals.contribute.maxgames.to_string()).selectable()
                             .text_sm();
                     } else {
                         let mut games = state.modals.contribute.maxgames;
                         ui.number_input(&mut games, 1..=64).w(90);
                         state.modals.contribute.maxgames = games.clamp(1, 64);
                     }
-                    ui.text(tr_key(lang, "contribute:maxgames:hint"))
+                    ui.text(tr_key(lang, "contribute:maxgames:hint")).selectable()
                         .text_sm()
                         .w_fill();
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "contribute:ownership"))
+                    ui.text(tr_key(lang, "contribute:ownership")).selectable()
                         .text_sm()
                         .w(118.0);
                     if locked {
@@ -182,7 +182,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             "✓"
                         } else {
                             "—"
-                        })
+                        }).selectable()
                         .text_sm();
                     } else {
                         let mut ownership = state.modals.contribute.ownership;
@@ -192,11 +192,11 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                 });
                 ui.separator();
                 // --- Spectator settings ---------------------------------
-                ui.text(tr_key(lang, "contribute:viewer settings"))
+                ui.text(tr_key(lang, "contribute:viewer settings")).selectable()
                     .text_sm()
                     .font_semibold();
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "contribute:savesgf"))
+                    ui.text(tr_key(lang, "contribute:savesgf")).selectable()
                         .text_sm()
                         .w(118.0);
                     if locked {
@@ -204,7 +204,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             "✓"
                         } else {
                             "—"
-                        })
+                        }).selectable()
                         .text_sm();
                     } else {
                         let mut saves = state.modals.contribute.savesgf;
@@ -221,24 +221,24 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                     true,
                 );
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "contribute:movespeed"))
+                    ui.text(tr_key(lang, "contribute:movespeed")).selectable()
                         .text_sm()
                         .w(118.0);
                     if locked {
-                        ui.text(format!("{:.1}", state.modals.contribute.movespeed))
+                        ui.text(format!("{:.1}", state.modals.contribute.movespeed)).selectable()
                             .text_sm();
                     } else {
                         let mut speed = state.modals.contribute.movespeed;
                         ui.slider(&mut speed, 0.1..=10.0).step(0.1).w_fill();
                         state.modals.contribute.movespeed = speed;
-                        ui.text(format!("{:.1}", state.modals.contribute.movespeed))
+                        ui.text(format!("{:.1}", state.modals.contribute.movespeed)).selectable()
                             .text_sm()
                             .w(32.0);
                     }
                 });
                 ui.separator();
                 // --- Login ----------------------------------------------
-                ui.text(tr_key(lang, "contribute:login"))
+                ui.text(tr_key(lang, "contribute:login")).selectable()
                     .text_sm()
                     .font_semibold();
                 text_row(
@@ -250,7 +250,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                     false,
                 );
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "contribute:password"))
+                    ui.text(tr_key(lang, "contribute:password")).selectable()
                         .text_sm()
                         .w(118.0);
                     if locked {
@@ -260,7 +260,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             "-".to_string()
                         } else {
                             "••••••".to_string()
-                        })
+                        }).selectable()
                         .text_sm()
                         .w_fill();
                     } else {
@@ -276,11 +276,11 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                         open_external_url(SIGNUP_URL);
                     }
                 });
-                ui.text(tr_key(lang, "contribute:passwordwarning"))
+                ui.text(tr_key(lang, "contribute:passwordwarning")).selectable()
                     .text_sm()
                     .text_color(t.danger);
                 if !state.modals.contribute.error.is_empty() {
-                    ui.text(state.modals.contribute.error.clone())
+                    ui.text(state.modals.contribute.error.clone()).selectable()
                         .text_sm()
                         .text_color(t.danger);
                 }
@@ -296,10 +296,10 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                     "{}: {}",
                     tr_ui(lang, "contrib:status"),
                     status_line
-                ))
+                )).selectable()
                 .text_sm();
                 if locked {
-                    ui.text(tr_ui(lang, "contrib:locked"))
+                    ui.text(tr_ui(lang, "contrib:locked")).selectable()
                         .text_sm()
                         .text_color(t.muted_foreground);
                 }

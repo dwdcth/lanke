@@ -90,7 +90,7 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     ui.container(bar).children(|ui| {
         file_menu(ui, ctrl, state, lang);
         ui.vertical_separator();
-        overlay_quick_toggles(ui, ctrl, lang);
+        overlay_quick_toggles(ui, ctrl, state, lang);
         analysis_options_menu(ui, ctrl, state, lang);
         ui.spacer();
         // Phase B: progressive hint button (H: 0->1->2->3->0).
@@ -106,7 +106,13 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         } else {
             hint_btn = hint_btn.ghost();
         }
-        if hint_btn.tooltip("H").clicked() {
+        let hint_tip = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::ProgressiveHint,
+        );
+        let hint_resp = hint_btn.response();
+        crate::views::onboarding::anchor_tip(ui, &hint_resp, ctrl, state, "hint", &hint_tip);
+        if hint_resp.clicked() {
             ctrl.dispatch(UserAction::RequestProgressiveHint);
         }
         // Draft (试下推演) toggle & emergency refresh.
@@ -124,17 +130,58 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         } else {
             draft_btn = draft_btn.ghost();
         }
-        if draft_btn.tooltip("Shift+T").clicked() {
+        let draft_tip = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::ToggleDraftMode,
+        );
+        let draft_resp = draft_btn.response();
+        crate::views::onboarding::anchor_tip(ui, &draft_resp, ctrl, state, "draft", &draft_tip);
+        if draft_resp.clicked() {
             ctrl.dispatch(UserAction::ToggleDraftMode);
         }
-        if ui
+        let in_edit = ctrl.edit.active;
+        let mut edit_btn = ui
+            .button(tr_ui(lang, "edit:btn"))
+            .icon(IconName::Edit)
+            .small();
+        if in_edit {
+            edit_btn = edit_btn.variant(ButtonVariant::Secondary);
+        } else {
+            edit_btn = edit_btn.ghost();
+        }
+        let edit_resp = edit_btn.response();
+        crate::views::onboarding::anchor_tip(ui, &edit_resp, ctrl, state, "edit", "");
+        if edit_resp.clicked() {
+            ctrl.dispatch(UserAction::ToggleEditMode);
+        }
+        let coach_active = ctrl.coach.running
+            || ctrl.coach.batch.as_ref().is_some_and(|b| b.active)
+            || ctrl.coach.waiting_for_review_before_batch;
+        let mut coach_btn = ui
+            .button(tr_ui(lang, "coach:panel_btn"))
+            .icon(IconName::MessageSquare)
+            .small();
+        if coach_active {
+            coach_btn = coach_btn.variant(ButtonVariant::Secondary);
+        } else {
+            coach_btn = coach_btn.ghost();
+        }
+        let coach_tip = crate::shortcuts::shortcut_label(&ctrl.config, crate::shortcuts::ShortcutAction::OpenCoachPanel);
+        let coach_sc = if coach_tip.is_empty() { "F4".into() } else { coach_tip };
+        let coach_resp = coach_btn.response();
+        crate::views::onboarding::anchor_tip(ui, &coach_resp, ctrl, state, "coach", &coach_sc);
+        if coach_resp.clicked() {
+            state.set_info_tab_index(2);
+            state.modals.request(ModalId::CoachPanel);
+        }
+        let refresh_resp = ui
             .button("")
             .icon(IconName::Refresh)
             .small()
             .ghost()
-            .tooltip(tr_ui(lang, "engine:refresh"))
-            .clicked()
-        {
+            .response();
+        crate::views::onboarding::anchor_tip(ui, &refresh_resp, ctrl, state, "refresh_engine", "");
+        if refresh_resp.clicked() {
             ctrl.dispatch(UserAction::RefreshEngine);
         }
         // Right: Play/Analyze segmented switch.
@@ -143,10 +190,21 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         } else {
             1usize
         };
-        let changed = ui.segmented(&mut mode).small().children(|group| {
-            group.item(0, tr_key(lang, "btn:Play"));
-            group.item(1, tr_key(lang, "btn:Analysis"));
-        });
+        let (changed, mode_resp) = ui
+            .row()
+            .gap(0)
+            .items_center()
+            .children_with_response(|ui| {
+                ui.segmented(&mut mode).small().children(|group| {
+                    group.item(0, tr_key(lang, "btn:Play"));
+                    group.item(1, tr_key(lang, "btn:Analysis"));
+                })
+            });
+        let mode_sc = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::ToggleMode,
+        );
+        crate::views::onboarding::anchor_tip(ui, &mode_resp, ctrl, state, "mode_switch", &mode_sc);
         if changed {
             let target = if mode == 0 {
                 AppMode::Play
@@ -158,7 +216,7 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             }
         }
         compact_settings(ui, ctrl, state, lang);
-        engine_badge(ui, ctrl);
+        engine_badge(ui, ctrl, state);
     });
 }
 
@@ -205,7 +263,7 @@ fn contribute_quick_buttons(ui: &mut Ui<'_>, ctrl: &mut AppController) {
 }
 
 /// Left main menu trigger opening the upstream-aligned slide-out drawer.
-fn file_menu(ui: &mut Ui<'_>, _ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
+fn file_menu(ui: &mut Ui<'_>, ctrl: &AppController, state: &mut AppUiState, lang: Lang) {
     let btn = ui
         .button(tr_ui(lang, "menu"))
         .icon(IconName::Menu)
@@ -213,54 +271,113 @@ fn file_menu(ui: &mut Ui<'_>, _ctrl: &mut AppController, state: &mut AppUiState,
         .ghost()
         .response();
     state.file_menu_rect = btn.rect();
+    crate::views::onboarding::anchor_tip(ui, &btn, ctrl, state, "menu", "");
     if btn.clicked() {
         state.modals.request(ModalId::MainMenu);
     }
 }
 
 /// The 5 checkbox board overlay toggles matching upstream `gui.kv:857-881`.
-fn overlay_quick_toggles(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
+fn overlay_quick_toggles(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: Lang,
+) {
+    let shortcuts = ctrl.config.shortcuts.clone();
+    let sc = |a| crate::shortcuts::shortcut_label_map(&shortcuts, a);
+    use crate::shortcuts::ShortcutAction as SA;
     let overlays = match ctrl.mode {
         AppMode::Play => ctrl.config.ui_state.play_overlays.clone(),
         AppMode::Analyze => ctrl.config.ui_state.analyze_overlays.clone(),
     };
-    ui.row().gap(10).items_center().children(|ui| {
-        let mut children = overlays.show_children;
-        ui.checkbox(&mut children, tr_inline(lang, "analysis:nextmoves"))
-            .tooltip("Q");
-        if children != overlays.show_children {
-            ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Children));
-        }
+    let (_, row_resp) = ui
+        .row()
+        .gap(10)
+        .items_center()
+        .children_with_response(|ui| {
+            let mut children = overlays.show_children;
+            let r = ui
+                .checkbox(&mut children, tr_inline(lang, "analysis:nextmoves"))
+                .response();
+            crate::views::onboarding::anchor_tip(
+                ui,
+                &r,
+                ctrl,
+                state,
+                "overlay_children",
+                &sc(SA::OverlayChildren),
+            );
+            if children != overlays.show_children {
+                ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Children));
+            }
 
-        let mut eval = overlays.eval;
-        ui.checkbox(&mut eval, tr_inline(lang, "analysis:dots"))
-            .tooltip("W");
-        if eval != overlays.eval {
-            ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
-        }
+            let mut eval = overlays.eval;
+            let r = ui
+                .checkbox(&mut eval, tr_inline(lang, "analysis:dots"))
+                .response();
+            crate::views::onboarding::anchor_tip(
+                ui,
+                &r,
+                ctrl,
+                state,
+                "overlay_eval",
+                &sc(SA::OverlayEval),
+            );
+            if eval != overlays.eval {
+                ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
+            }
 
-        let mut hints = overlays.hints;
-        ui.checkbox(&mut hints, tr_inline(lang, "analysis:topmoves"))
-            .disabled(overlays.policy)
-            .tooltip("E");
-        if hints != overlays.hints {
-            ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Hints));
-        }
+            let mut hints = overlays.hints;
+            let r = ui
+                .checkbox(&mut hints, tr_inline(lang, "analysis:topmoves"))
+                .disabled(overlays.policy)
+                .response();
+            crate::views::onboarding::anchor_tip(
+                ui,
+                &r,
+                ctrl,
+                state,
+                "overlay_hints",
+                &sc(SA::OverlayHints),
+            );
+            if hints != overlays.hints {
+                ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Hints));
+            }
 
-        let mut policy = overlays.policy;
-        ui.checkbox(&mut policy, tr_inline(lang, "analysis:policy"))
-            .tooltip("R");
-        if policy != overlays.policy {
-            ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Policy));
-        }
+            let mut policy = overlays.policy;
+            let r = ui
+                .checkbox(&mut policy, tr_inline(lang, "analysis:policy"))
+                .response();
+            crate::views::onboarding::anchor_tip(
+                ui,
+                &r,
+                ctrl,
+                state,
+                "overlay_policy",
+                &sc(SA::OverlayPolicy),
+            );
+            if policy != overlays.policy {
+                ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Policy));
+            }
 
-        let mut ownership = overlays.ownership;
-        ui.checkbox(&mut ownership, tr_inline(lang, "analysis:territory"))
-            .tooltip("T");
-        if ownership != overlays.ownership {
-            ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Ownership));
-        }
-    });
+            let mut ownership = overlays.ownership;
+            let r = ui
+                .checkbox(&mut ownership, tr_inline(lang, "analysis:territory"))
+                .response();
+            crate::views::onboarding::anchor_tip(
+                ui,
+                &r,
+                ctrl,
+                state,
+                "overlay_ownership",
+                &sc(SA::OverlayOwnership),
+            );
+            if ownership != overlays.ownership {
+                ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Ownership));
+            }
+        });
+    crate::views::onboarding::anchor(state, "overlays", row_resp.rect());
 }
 
 /// `[⋮ 分析选项]` dropdown 1:1 with upstream KaTrain v1.21.0
@@ -278,116 +395,83 @@ fn analysis_options_menu(
         .variant(ButtonVariant::Secondary)
         .response();
     state.analysis_menu_rect = btn.rect();
+    crate::views::onboarding::anchor_tip(ui, &btn, ctrl, state, "analysis_menu", "");
+    let shortcuts = ctrl.config.shortcuts.clone();
     ui.dropdown_menu(&btn).children(|ui| {
-        if ui
-            .menu_item(tr_key(lang, "analysis:extra"))
-            .icon(IconName::ZoomIn)
-            .shortcut(Shortcut::new('a'))
-            .clicked()
-        {
+        let sc = |a| crate::shortcuts::resolve_shortcut_map(&shortcuts, a);
+        use crate::shortcuts::ShortcutAction as SA;
+        let mut item = ui.menu_item(tr_key(lang, "analysis:extra")).icon(IconName::ZoomIn);
+        if let Some(s) = sc(SA::AnalyzeExtra) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:equalize"))
-            .icon(IconName::Compare)
-            .shortcut(Shortcut::new('s'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:equalize")).icon(IconName::Compare);
+        if let Some(s) = sc(SA::AnalyzeEqualize) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Equalize));
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:sweep"))
-            .icon(IconName::Move)
-            .shortcut(Shortcut::new('d'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:sweep")).icon(IconName::Move);
+        if let Some(s) = sc(SA::AnalyzeSweep) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Sweep));
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:alternatives"))
-            .icon(IconName::GitFork)
-            .shortcut(Shortcut::new('f'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:alternatives")).icon(IconName::GitFork);
+        if let Some(s) = sc(SA::AnalyzeAlternative) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:region"))
-            .icon(IconName::Crop)
-            .shortcut(Shortcut::new('g'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:region")).icon(IconName::Crop);
+        if let Some(s) = sc(SA::SelectRoi) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.selecting_roi = !ctrl.selecting_roi;
             ctrl.bump_board();
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:reset"))
-            .icon(IconName::RotateCcw)
-            .shortcut(Shortcut::command('h'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:reset")).icon(IconName::RotateCcw);
+        if let Some(s) = sc(SA::ResetAnalysis) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:insert"))
-            .icon(IconName::PlusCircle)
-            .shortcut(Shortcut::new('i'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:insert")).icon(IconName::PlusCircle);
+        if let Some(s) = sc(SA::ToggleInsertMode) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::ToggleInsertMode);
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:playtoend"))
-            .icon(IconName::Flag)
-            .shortcut(Shortcut::new('l'))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:playtoend")).icon(IconName::Flag);
+        if let Some(s) = sc(SA::SelfplayToEnd) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::SelfplayToEnd);
         }
         ui.menu_separator();
-        if ui
-            .menu_item(tr_key(lang, "analysis:game"))
-            .icon(IconName::FileSearch)
-            .shortcut(Shortcut::new(Key::F2))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:game")).icon(IconName::FileSearch);
+        if let Some(s) = sc(SA::OpenReanalyze) { item = item.shortcut(s); }
+        if item.clicked() {
             state.modals.request(ModalId::Reanalyze);
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:report"))
-            .icon(IconName::Diagram)
-            .shortcut(Shortcut::new(Key::F3))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:report")).icon(IconName::Diagram);
+        if let Some(s) = sc(SA::OpenReport) { item = item.shortcut(s); }
+        if item.clicked() {
             state.modals.request(ModalId::Report);
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:tsumegoframe"))
-            .icon(IconName::Table)
-            .shortcut(Shortcut::new(Key::F10))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:tsumegoframe")).icon(IconName::Table);
+        if let Some(s) = sc(SA::OpenTsumego) { item = item.shortcut(s); }
+        if item.clicked() {
             state.modals.request(ModalId::Tsumego);
         }
         ui.menu_separator();
-        if ui
+        let mut item = ui
             .menu_item(tr_key(lang, "analysis:continuous"))
             .icon(if ctrl.pondering {
                 IconName::Pause
             } else {
                 IconName::Play
-            })
-            .shortcut(Shortcut::new(Key::Space))
-            .clicked()
-        {
+            });
+        if let Some(s) = sc(SA::TogglePonder) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::TogglePonder);
         }
-        if ui
-            .menu_item(tr_key(lang, "analysis:aimove"))
-            .icon(IconName::Cpu)
-            .shortcut(Shortcut::new(Key::Enter))
-            .clicked()
-        {
+        let mut item = ui.menu_item(tr_key(lang, "analysis:aimove")).icon(IconName::Cpu);
+        if let Some(s) = sc(SA::AiMove) { item = item.shortcut(s); }
+        if item.clicked() {
             ctrl.dispatch(UserAction::RequestAiMove);
         }
         ui.menu_separator();
@@ -405,72 +489,158 @@ fn analysis_options_menu(
 /// Compact right-side settings cluster: engine / sound / theme / language / dark mode.
 fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
     ui.row().gap(3).items_center().children(|ui| {
+        let eng_tip = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::OpenEngineSettings,
+        );
         let eng_btn = ui
             .button(tr_ui(lang, "engine"))
             .icon(IconName::Settings)
             .small()
             .ghost()
-            .tooltip("F8")
             .response();
+        crate::views::onboarding::anchor_tip(ui, &eng_btn, ctrl, state, "engine_menu", &eng_tip);
         ui.dropdown_menu(&eng_btn).children(|ui| {
-            if ui
-                .menu_item(tr_key(lang, "menu:settings"))
-                .icon(IconName::Settings)
-                .shortcut(Shortcut::new(Key::F8))
-                .clicked()
-            {
+            let sc = |a| crate::shortcuts::resolve_shortcut(&ctrl.config, a);
+            use crate::shortcuts::ShortcutAction as SA;
+            let mut item = ui.menu_item(tr_key(lang, "menu:settings")).icon(IconName::Settings);
+            if let Some(s) = sc(SA::OpenEngineSettings) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.request(ModalId::Engine);
             }
-            if ui
-                .menu_item(tr_ui(lang, "coach:settings_title"))
-                .icon(IconName::MessageSquare)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_key(lang, "menu:aisettings")).icon(IconName::Cpu);
+            if let Some(s) = sc(SA::OpenAiSettings) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Ai);
+            }
+            let mut item = ui.menu_item(tr_key(lang, "menu:teachsettings")).icon(IconName::Award);
+            if let Some(s) = sc(SA::OpenTeacher) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Teacher);
+            }
+            let mut item = ui.menu_item(tr_key(lang, "menu:clocksettings")).icon(IconName::Timer);
+            if let Some(s) = sc(SA::OpenTimer) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Timer);
+            }
+            let mut item = ui.menu_item(tr_ui(lang, "coach:settings_title")).icon(IconName::MessageSquare);
+            if let Some(s) = sc(SA::OpenCoachSettings) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.request(ModalId::CoachSettings);
             }
-            if ui
-                .menu_item(tr_ui(lang, "records:title"))
-                .icon(IconName::Archive)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_ui(lang, "shortcuts:title")).icon(IconName::Keyboard);
+            if let Some(s) = sc(SA::OpenShortcuts) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Shortcuts);
+            }
+            let mut item = ui.menu_item(tr_key(lang, "menu:distributed")).icon(IconName::Users);
+            if let Some(s) = sc(SA::OpenContribute) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Contribute);
+            }
+            ui.menu_separator();
+            let mut item = ui.menu_item(tr_ui(lang, "coach:panel_title")).icon(IconName::Sparkle);
+            if let Some(s) = sc(SA::OpenCoachPanel) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.set_info_tab_index(2);
+                state.modals.request(ModalId::CoachPanel);
+            }
+            let mut item = ui.menu_item(tr_ui(lang, "records:title")).icon(IconName::Archive);
+            if let Some(s) = sc(SA::OpenRecords) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.request(ModalId::Records);
             }
-            if ui
-                .menu_item(tr_ui(lang, "joseki:title"))
-                .icon(IconName::Bookmark)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_ui(lang, "joseki:title")).icon(IconName::Bookmark);
+            if let Some(s) = sc(SA::OpenJoseki) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.request(ModalId::Joseki);
             }
-            if ui
-                .menu_item(tr_ui(lang, "dojo:classroom_menu"))
-                .icon(IconName::Sparkle)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_ui(lang, "dojo:classroom_menu")).icon(IconName::Sparkle);
+            if let Some(s) = sc(SA::OpenClassroom) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.dojo.topic_filter = 1;
                 state.modals.request(ModalId::Dojo);
             }
-            if ui
-                .menu_item(tr_ui(lang, "dojo:title"))
-                .icon(IconName::FileText)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_ui(lang, "dojo:title")).icon(IconName::FileText);
+            if let Some(s) = sc(SA::OpenDojo) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.dojo.topic_filter = 0;
                 state.modals.request(ModalId::Dojo);
             }
-            if ui
-                .menu_item(tr_ui(lang, "rating:title"))
-                .icon(IconName::Award)
-                .clicked()
-            {
+            let mut item = ui.menu_item(tr_ui(lang, "rating:title")).icon(IconName::Award);
+            if let Some(s) = sc(SA::OpenRating) { item = item.shortcut(s); }
+            if item.clicked() {
                 state.modals.request(ModalId::Rating);
             }
+            let mut item = ui.menu_item(tr_ui(lang, "battle_card:title")).icon(IconName::Diagram);
+            if let Some(s) = sc(SA::OpenBattleCard) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::BattleCard);
+            }
+            let mut item = ui.menu_item(tr_ui(lang, "ogs:title")).icon(IconName::Globe);
+            if let Some(s) = sc(SA::OpenOgs) { item = item.shortcut(s); }
+            if item.clicked() {
+                state.modals.request(ModalId::Ogs);
+            }
+            ui.menu_separator();
             if ui
-                .menu_item(tr_ui(lang, "ogs:title"))
-                .icon(IconName::Globe)
+                .menu_item(tr_ui(lang, "game_info:menu"))
+                .icon(IconName::FileText)
                 .clicked()
             {
-                state.modals.request(ModalId::Ogs);
+                state.modals.request(ModalId::GameInfo);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "engine_log:menu"))
+                .icon(IconName::Terminal)
+                .clicked()
+            {
+                state.modals.request(ModalId::EngineLog);
+            }
+            if ui
+                .menu_item(tr_ui(lang, "mini_eval:menu_toggle"))
+                .icon(IconName::Diagram)
+                .checked(ctrl.config.ui_state.show_mini_eval_board)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ToggleMiniEvalBoard);
+            }
+            if !ctrl.config.engine.profiles.is_empty() {
+                ui.menu_separator();
+                let active_id = ctrl.config.engine.active_profile_id.clone();
+                let profiles: Vec<(String, String)> = ctrl
+                    .config
+                    .engine
+                    .profiles
+                    .iter()
+                    .map(|p| {
+                        let backend_lbl = match p.backend.trim().to_ascii_lowercase().as_str() {
+                            "remote" => "remote",
+                            "custom" => "custom",
+                            _ => "local",
+                        };
+                        (
+                            p.id.clone(),
+                            format!("{} · {backend_lbl} {}v", p.name, p.max_visits),
+                        )
+                    })
+                    .collect();
+                for (pid, label) in profiles {
+                    if ui
+                        .menu_item(label)
+                        .checked(pid == active_id)
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SwitchEngineProfile(pid));
+                    }
+                }
+                if ui
+                    .menu_item(tr_ui(lang, "engine:manage_profiles"))
+                    .icon(IconName::Settings)
+                    .clicked()
+                {
+                    state.modals.request(ModalId::Engine);
+                }
             }
             ui.menu_separator();
             if ui
@@ -502,6 +672,14 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             {
                 ctrl.dispatch(UserAction::UnloadEngine);
             }
+            ui.menu_separator();
+            if ui
+                .menu_item(tr_ui(lang, "onboarding:menu"))
+                .icon(IconName::Sparkle)
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::StartOnboardingTour);
+            }
         });
         let sound_on = ctrl.config.general.stone_sound;
         let mut snd_btn = ui
@@ -516,18 +694,20 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         if sound_on {
             snd_btn = snd_btn.variant(ButtonVariant::Secondary);
         }
-        if snd_btn.tooltip(tr_ui(lang, "toggle_sound")).clicked() {
+        let snd_resp = snd_btn.response();
+        crate::views::onboarding::anchor_tip(ui, &snd_resp, ctrl, state, "sound", "");
+        if snd_resp.clicked() {
             ctrl.dispatch(UserAction::ToggleStoneSound);
         }
         // Cycle the board visual theme.
-        if ui
+        let theme_resp = ui
             .button("")
             .icon(IconName::Palette)
             .small()
             .ghost()
-            .tooltip(tr_ui(lang, "board_theme"))
-            .clicked()
-        {
+            .response();
+        crate::views::onboarding::anchor_tip(ui, &theme_resp, ctrl, state, "board_theme", "");
+        if theme_resp.clicked() {
             let current = BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
             let next = BOARD_THEMES
                 .iter()
@@ -540,28 +720,22 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ctrl.persist_config();
             ctrl.bump_board();
         }
-        // 10-language dropdown selector (synced with main menu drawer).
-        let lang_btn = ui
-            .button(lang.short_code())
-            .icon(IconName::Globe)
+        // Quick Records Library trigger (language selector lives in Settings).
+        let rec_sc = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::OpenRecords,
+        );
+        let rec_resp = ui
+            .button(tr_ui(lang, "records:short_btn"))
+            .icon(IconName::Archive)
             .small()
             .ghost()
-            .tooltip(tr_key(lang, "menu:lang"))
             .response();
-        ui.dropdown_menu(&lang_btn).children(|ui| {
-            for item in Lang::ALL {
-                if ui
-                    .menu_item(format!("{}  {}", item.short_code(), item.native_name()))
-                    .checked(item == lang)
-                    .clicked()
-                {
-                    ctrl.config.general.lang = item.code().to_string();
-                    ctrl.persist_config();
-                    ctrl.bump_board();
-                }
-            }
-        });
-        if ui
+        crate::views::onboarding::anchor_tip(ui, &rec_resp, ctrl, state, "records", &rec_sc);
+        if rec_resp.clicked() {
+            state.modals.request(ModalId::Records);
+        }
+        let dark_resp = ui
             .button("")
             .icon(if ctrl.config.ui_state.dark_mode {
                 IconName::Sun
@@ -570,18 +744,19 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             })
             .small()
             .ghost()
-            .tooltip(tr_ui(lang, "toggle_theme"))
-            .clicked()
-        {
+            .response();
+        crate::views::onboarding::anchor_tip(ui, &dark_resp, ctrl, state, "dark_mode", "");
+        if dark_resp.clicked() {
             ctrl.dispatch(UserAction::ToggleDarkMode);
         }
     });
 }
 
-fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
+fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController, state: &mut AppUiState) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let pondering = ctrl.pondering;
+    let is_stopped = matches!(ctrl.engine_status, kata_engine::EngineStatus::Stopped);
     let (label, color) = match &ctrl.engine_status {
         kata_engine::EngineStatus::Ready => {
             if ctrl.queries_remaining > 0 || pondering {
@@ -603,7 +778,22 @@ fn engine_badge(ui: &mut Ui<'_>, ctrl: &AppController) {
     } else {
         label
     };
-    badge_pill(ui, &text, color, t.foreground);
+    if is_stopped || matches!(ctrl.engine_status, kata_engine::EngineStatus::Error(_)) {
+        let eng_key = crate::shortcuts::shortcut_label_map(
+            &ctrl.config.shortcuts,
+            crate::shortcuts::ShortcutAction::OpenEngineSettings,
+        );
+        let badge_resp = ui.button(text).small().ghost().response();
+        crate::views::onboarding::anchor_tip(ui, &badge_resp, ctrl, state, "engine_badge", &eng_key);
+        if badge_resp.clicked() {
+            state.modals.request(ModalId::Engine);
+        }
+    } else {
+        let (_, badge_resp) = ui.row().gap(0).children_with_response(|ui| {
+            badge_pill(ui, &text, color, t.foreground);
+        });
+        crate::views::onboarding::anchor_tip(ui, &badge_resp, ctrl, state, "engine_badge", "");
+    }
 }
 
 /// Bottom status bar: engine status (with GPU tuning notice), queue count,
@@ -673,9 +863,9 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             .border(1, t.border),
     )
     .children(|ui| {
-        ui.text(status_text).text_sm();
+        ui.text(status_text).selectable().text_sm();
         if let Some(contribute) = contribute_text {
-            ui.text(contribute)
+            ui.text(contribute).selectable()
                 .text_sm()
                 .text_color(t.warning)
                 .truncate();
@@ -692,18 +882,18 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             contribute_quick_buttons(ui, ctrl);
         }
         if !queue_text.is_empty() {
-            ui.text(queue_text).text_sm().muted();
+            ui.text(queue_text).selectable().text_sm().muted();
         }
         if !visits_text.is_empty() {
-            ui.text(visits_text).text_sm().muted();
+            ui.text(visits_text).selectable().text_sm().muted();
         }
         if !rate_text.is_empty() {
-            ui.text(rate_text).text_sm().muted();
+            ui.text(rate_text).selectable().text_sm().muted();
         }
-        ui.text(rules).text_sm().muted();
+        ui.text(rules).selectable().text_sm().muted();
         if !ctrl.status_message.is_empty() {
             ui.spacer();
-            ui.text(ctrl.status_message.clone())
+            ui.text(ctrl.status_message.clone()).selectable()
                 .text_sm()
                 .muted()
                 .truncate();

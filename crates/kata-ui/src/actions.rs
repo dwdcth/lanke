@@ -1,6 +1,7 @@
 use kata_core::{
-    BoardSize, CoachConfig, Color, Coord, EngineConfig, Move, NodeId, OgsConfig, PlayerType,
-    RegionOfInterest, Ruleset,
+    BoardSize, BoardTransform, CoachConfig, Color, Coord, DojoTopic, EngineConfig, EngineProfile,
+    GameMetadataUpdate, Move, NodeId, OgsConfig, PlayerType, RegionOfInterest, Ruleset,
+    SgfAnnotation,
 };
 use std::path::PathBuf;
 
@@ -12,6 +13,27 @@ pub enum ExtraAnalysisKind {
     Alternative,
     Stop,
     ResetCurrent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditTool {
+    #[default]
+    AutoMove,
+    BlackStone,
+    WhiteStone,
+    Triangle,
+    Circle,
+    Square,
+    Cross,
+    Label,
+    Eraser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MoveNumberMode {
+    #[default]
+    All,
+    Last(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,8 +190,14 @@ pub enum UserAction {
     /// optionally stream LLM prose if `config.coach.backend` is enabled.
     ExplainCurrentMove,
     ExplainTopPicks,
+    ExplainDojoProblem,
+    ExplainJosekiContext,
+    ExplainGameSummary,
+    ExplainDraftComparison,
+    ExplainContextSmart,
     CancelCoach,
     UpdateCoachConfig(CoachConfig),
+    UpdateShortcuts(std::collections::BTreeMap<String, String>),
     // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
     RequestProgressiveHint,
     ClearProgressiveHint,
@@ -247,4 +275,77 @@ pub enum UserAction {
     StartOgsOAuthLogin,
     CancelOgsOAuthLogin,
     FetchOgsActiveGames,
+    // --- Phase E (Qidao Batch 1+2 & Clean-Room FoxWQ) ---
+    ToggleEditMode,
+    SetEditMode(bool),
+    SetEditTool(EditTool),
+    SetEditLabel(String),
+    EditApplyAt {
+        coord: Coord,
+        right_click: bool,
+    },
+    EditBeginStroke,
+    EditToggleManualStoneColor,
+    EditPaintStone {
+        coord: Coord,
+        color: Option<Color>,
+    },
+    EditUndo,
+    EditRedo,
+    EditSetNodeName(String),
+    EditToggleAnnotation(SgfAnnotation),
+    EditToggleMoveNumberReset,
+    SetMoveNumberMode {
+        show: bool,
+        mode: MoveNumberMode,
+    },
+    CycleMoveNumbers,
+    EditTransformBoard(BoardTransform),
+    EditTruncateToSetup,
+    JumpNote(i32),
+    SaveEditedToDojo {
+        title: String,
+        topic: DojoTopic,
+        rank_label: String,
+        open_after: bool,
+    },
+    EditClearBoard,
+    EditClearAllMarks,
+    EditSetNextPlayer(Color),
+    UpdateGameMetadata(GameMetadataUpdate),
+    SaveEngineProfile {
+        name: String,
+        profile: Option<EngineProfile>,
+    },
+    SwitchEngineProfile(String),
+    DeleteEngineProfile(String),
+    ClearEngineLogs,
+    ToggleRawEngineLogs,
+    ToggleWinratePerspective,
+    ToggleMiniEvalBoard,
+    FoxStartSearch {
+        query: String,
+        opponent: String,
+        full_history: bool,
+    },
+    FoxCancelSearch,
+    FoxToggleSelect(String),
+    FoxSelectAllFiltered(bool),
+    FoxDownloadSelected,
+    FoxDownloadSingle {
+        chessid: String,
+        open_after: bool,
+    },
+    FoxCancelDownload,
+    /// Persist per-strategy AI strength parameters & default strategy (used by New Game inline AI strength controls).
+    UpdateAiStrategySettings {
+        strategy: String,
+        settings: serde_json::Value,
+    },
+    /// JSON-driven interactive onboarding tour controls.
+    StartOnboardingTour,
+    OnboardingNext,
+    OnboardingPrev,
+    OnboardingSkip,
+    OnboardingFinish,
 }

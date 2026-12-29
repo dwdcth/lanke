@@ -8,7 +8,7 @@ pub mod srs;
 
 pub use builtin::{builtin_extended_dojo_problems, builtin_starter_problems};
 pub use curriculum::builtin_classroom_lessons;
-pub use extract::extract_mistake_problem;
+pub use extract::{build_dojo_problem_from_edit, extract_mistake_problem};
 pub use problem::{BUILTIN_CLASSIC_PACKS, BuiltinClassicPack, DojoLibrary, DojoProblem, DojoTopic};
 pub use srs::{ReviewRating, SrsCard};
 
@@ -241,6 +241,27 @@ mod tests {
         assert_eq!(imported[1].title, "第二题");
         assert_eq!(imported[2].title, "第三题说明");
         assert_eq!(lib.list().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_builtin_dojo_file_is_quarantined_and_self_heals() {
+        let dir = temp_dir("dojo_corrupt_heal");
+        let lib = DojoLibrary::new(dir.clone());
+        assert_eq!(lib.ensure_classroom_lessons().unwrap(), 16);
+        let corrupt = dir.join("lesson_01_capture.dojo.json");
+        std::fs::write(&corrupt, "{not-valid-json").unwrap();
+        // `ensure_classroom_lessons` quarantines the bad file and re-seeds it.
+        assert_eq!(lib.ensure_classroom_lessons().unwrap(), 1);
+        assert!(dir.join("lesson_01_capture.dojo.json.corrupt.bak").is_file());
+        assert!(lib.load("lesson_01_capture").is_ok());
+        // `list()` also quarantines arbitrary corrupt `.dojo.json` files.
+        let bad = dir.join("custom_bad.dojo.json");
+        std::fs::write(&bad, "broken").unwrap();
+        let listed = lib.list().unwrap();
+        assert!(listed.iter().any(|p| p.id == "lesson_01_capture"));
+        assert!(!bad.exists());
+        assert!(dir.join("custom_bad.dojo.json.corrupt.bak").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

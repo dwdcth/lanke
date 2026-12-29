@@ -38,6 +38,7 @@ pub(crate) struct DraftSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftOriginInfo {
     pub origin_depth: usize,
+    pub actual_move_gtp: Option<String>,
     pub actual_score_lead: Option<f64>,
     pub actual_winrate: Option<f64>,
     pub ai_best_score_lead: Option<f64>,
@@ -49,6 +50,20 @@ pub struct GameCommentOptions {
     pub sgf: bool,
     pub teach: bool,
     pub details: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GameMetadataUpdate {
+    pub black_name: String,
+    pub black_rank: String,
+    pub white_name: String,
+    pub white_rank: String,
+    pub game_name: String,
+    pub event: String,
+    pub date: String,
+    pub place: String,
+    pub result: String,
+    pub komi: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,15 +574,20 @@ impl Game {
         let snap = self.draft.as_ref()?;
         let origin = snap.current;
         let origin_node = snap.tree.node(origin);
-        let actual_node = origin_node
+        let first_child = origin_node
             .children
             .first()
-            .map(|&cid| snap.tree.node(cid))
+            .map(|&cid| snap.tree.node(cid));
+        let actual_move_gtp = first_child
+            .and_then(|n| n.primary_move())
+            .map(|m| m.to_gtp());
+        let actual_node = first_child
             .filter(|n| n.analysis.score().is_some() || n.analysis.winrate().is_some())
             .unwrap_or(origin_node);
         let best = snap.tree.candidate_moves(origin).into_iter().next();
         Some(DraftOriginInfo {
             origin_depth: origin_node.depth,
+            actual_move_gtp,
             actual_score_lead: actual_node.analysis.score(),
             actual_winrate: actual_node.analysis.winrate(),
             ai_best_score_lead: best.as_ref().map(|c| c.info.score_lead),
@@ -923,6 +943,630 @@ impl Game {
         self.tree.node_mut(self.current).end_state = Some(format!("{}+R", winner.as_str()));
     }
 
+    /// Update full SGF root metadata (`PB/BR/PW/WR/GN/EV/DT/PC/RE/KM`).
+    /// Returns `true` when `komi` changed (in which case all node analyses
+    /// are cleared because existing evaluations are invalidated).
+    pub fn update_metadata(&mut self, meta: &GameMetadataUpdate) -> bool {
+        fn set_or_remove(node: &mut crate::tree::GameNode, key: &str, value: &str) {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                node.properties.remove(key);
+            } else {
+                node.set_property(key, trimmed);
+            }
+        }
+        let root_id = self.tree.root;
+        let komi_changed = (self.tree.komi - meta.komi).abs() > 1e-6;
+        {
+            let root = self.tree.node_mut(root_id);
+            set_or_remove(root, "PB", &meta.black_name);
+            set_or_remove(root, "BR", &meta.black_rank);
+            set_or_remove(root, "PW", &meta.white_name);
+            set_or_remove(root, "WR", &meta.white_rank);
+            set_or_remove(root, "GN", &meta.game_name);
+            set_or_remove(root, "EV", &meta.event);
+            set_or_remove(root, "DT", &meta.date);
+            set_or_remove(root, "PC", &meta.place);
+            set_or_remove(root, "RE", &meta.result);
+            root.set_property("KM", format!("{}", meta.komi));
+        }
+        self.players[Color::Black.index()].name = meta.black_name.trim().to_string();
+        self.players[Color::Black.index()].sgf_rank = {
+            let r = meta.black_rank.trim();
+            (!r.is_empty()).then(|| r.to_string())
+        };
+        self.players[Color::White.index()].name = meta.white_name.trim().to_string();
+        self.players[Color::White.index()].sgf_rank = {
+            let r = meta.white_rank.trim();
+            (!r.is_empty()).then(|| r.to_string())
+        };
+        if komi_changed {
+            self.tree.komi = meta.komi;
+            for node in &mut self.tree.nodes {
+                node.analysis = crate::analysis::AnalysisData::default();
+                node.analysis_visits_requested = 0;
+            }
+        }
+        self.tree_gen += 1;
+        komi_changed
+    }
+
+    fn clear_subtree_analysis(&mut self, start: NodeId) {
+        let mut stack = vec![start];
+        while let Some(nid) = stack.pop() {
+            let node = self.tree.node_mut(nid);
+            node.analysis = crate::analysis::AnalysisData::default();
+            node.analysis_visits_requested = 0;
+            for &child in &node.children {
+                stack.push(child);
+            }
+        }
+    }
+
+    fn remove_prop_value(node: &mut crate::tree::GameNode, key: &str, value: &str) {
+        if let Some(vals) = node.properties.get_mut(key) {
+            vals.retain(|v| v != value);
+            if vals.is_empty() {
+                node.properties.remove(key);
+            }
+        }
+    }
+
+    fn push_prop_value_unique(node: &mut crate::tree::GameNode, key: &str, value: String) {
+        let vals = node.properties.entry(key.to_string()).or_default();
+        if !vals.iter().any(|v| v == &value) {
+            vals.push(value);
+        }
+    }
+
+    /// Edit-mode stone placement toggle (`AB`/`AW`/`AE`), preserving multi-value
+    /// SGF properties, preventing self-conflicting placements on the current
+    /// node's own played move, rolling back cleanly if path replay fails, and
+    /// invalidating board caches + subtree analyses.
+    pub fn edit_toggle_placement(&mut self, coord: Coord, color: Color) -> Result<(), CoreError> {
+        if !self.tree.board_size.contains(coord) {
+            return Ok(());
+        }
+        if self
+            .tree
+            .node(self.current)
+            .primary_move()
+            .is_some_and(|m| m.coords == Some(coord))
+        {
+            return Err(CoreError::IllegalMove(
+                "cannot place setup stone on current node's played move".to_string(),
+            ));
+        }
+        let size = self.tree.board_size;
+        let sgf_coord = Move::play(color, coord.x, coord.y).to_sgf(size);
+        let existing = self.board.at(coord);
+        let snapshot = {
+            let node = self.tree.node(self.current);
+            (
+                node.placements.clone(),
+                node.clear_placements.clone(),
+                node.properties.clone(),
+            )
+        };
+        {
+            let node = self.tree.node_mut(self.current);
+            let was_placed_same = node
+                .placements
+                .iter()
+                .any(|m| m.coords == Some(coord) && m.player == color);
+            if existing == Some(color) {
+                node.placements.retain(|m| m.coords != Some(coord));
+                Self::remove_prop_value(node, "AB", &sgf_coord);
+                Self::remove_prop_value(node, "AW", &sgf_coord);
+                if !was_placed_same {
+                    if !node.clear_placements.contains(&coord) {
+                        node.clear_placements.push(coord);
+                    }
+                    Self::push_prop_value_unique(node, "AE", sgf_coord);
+                }
+            } else {
+                node.clear_placements.retain(|&c| c != coord);
+                Self::remove_prop_value(node, "AE", &sgf_coord);
+                node.placements.retain(|m| m.coords != Some(coord));
+                Self::remove_prop_value(node, "AB", &sgf_coord);
+                Self::remove_prop_value(node, "AW", &sgf_coord);
+                node.placements.push(Move::play(color, coord.x, coord.y));
+                let key = if color == Color::Black { "AB" } else { "AW" };
+                Self::push_prop_value_unique(node, key, sgf_coord);
+            }
+        }
+        let mut rebuilt = BoardState::new(size);
+        if let Err(e) = rebuilt.rebuild_from_path(&self.tree, self.current) {
+            let node = self.tree.node_mut(self.current);
+            node.placements = snapshot.0;
+            node.clear_placements = snapshot.1;
+            node.properties = snapshot.2;
+            return Err(e);
+        }
+        self.board = rebuilt;
+        self.invalidate_board_cache();
+        self.clear_subtree_analysis(self.current);
+        self.tree_gen += 1;
+        Ok(())
+    }
+
+    /// Edit-mode eraser: removes any stone placement and mark at `coord` on the
+    /// current node, and adds `AE` if a stone from an ancestor node remains.
+    pub fn edit_clear_coord(&mut self, coord: Coord) -> Result<(), CoreError> {
+        if !self.tree.board_size.contains(coord) {
+            return Ok(());
+        }
+        let size = self.tree.board_size;
+        let sgf_coord = Move::play(Color::Black, coord.x, coord.y).to_sgf(size);
+        let label_prefix = format!("{sgf_coord}:");
+        let snapshot = {
+            let node = self.tree.node(self.current);
+            (
+                node.placements.clone(),
+                node.clear_placements.clone(),
+                node.properties.clone(),
+            )
+        };
+        {
+            let node = self.tree.node_mut(self.current);
+            node.placements.retain(|m| m.coords != Some(coord));
+            Self::remove_prop_value(node, "AB", &sgf_coord);
+            Self::remove_prop_value(node, "AW", &sgf_coord);
+            for key in ["TR", "CR", "SQ", "MA"] {
+                Self::remove_prop_value(node, key, &sgf_coord);
+            }
+            if let Some(vals) = node.properties.get_mut("LB") {
+                vals.retain(|v| !v.starts_with(&label_prefix));
+                if vals.is_empty() {
+                    node.properties.remove("LB");
+                }
+            }
+        }
+        let mut check_board = BoardState::new(size);
+        if let Err(e) = check_board.rebuild_from_path(&self.tree, self.current) {
+            let node = self.tree.node_mut(self.current);
+            node.placements = snapshot.0;
+            node.clear_placements = snapshot.1;
+            node.properties = snapshot.2;
+            return Err(e);
+        }
+        if check_board.at(coord).is_some() {
+            if self
+                .tree
+                .node(self.current)
+                .primary_move()
+                .is_some_and(|m| m.coords == Some(coord))
+            {
+                let node = self.tree.node_mut(self.current);
+                node.placements = snapshot.0;
+                node.clear_placements = snapshot.1;
+                node.properties = snapshot.2;
+                return Err(CoreError::IllegalMove(
+                    "cannot erase current node's played move".to_string(),
+                ));
+            }
+            let node = self.tree.node_mut(self.current);
+            if !node.clear_placements.contains(&coord) {
+                node.clear_placements.push(coord);
+            }
+            Self::push_prop_value_unique(node, "AE", sgf_coord);
+            check_board = BoardState::new(size);
+            if let Err(e) = check_board.rebuild_from_path(&self.tree, self.current) {
+                let node = self.tree.node_mut(self.current);
+                node.placements = snapshot.0;
+                node.clear_placements = snapshot.1;
+                node.properties = snapshot.2;
+                return Err(e);
+            }
+        }
+        self.board = check_board;
+        self.invalidate_board_cache();
+        self.clear_subtree_analysis(self.current);
+        self.tree_gen += 1;
+        Ok(())
+    }
+
+    /// Edit-mode helper: clear all SGF marks (`TR`/`CR`/`SQ`/`MA`/`LB`) on the current node.
+    pub fn edit_clear_all_marks(&mut self) {
+        let node = self.tree.node_mut(self.current);
+        let mut changed = false;
+        for key in ["TR", "CR", "SQ", "MA", "LB"] {
+            if node.properties.remove(key).is_some() {
+                changed = true;
+            }
+        }
+        if changed {
+            self.tree_gen += 1;
+        }
+    }
+
+    /// Edit-mode SGF markup toggle (`TR`/`CR`/`SQ`/`MA`/`LB`). Removes any
+    /// existing mark at `coord` across all 5 keys; if it was already under
+    /// `key`, leaves it removed and returns `false`, otherwise inserts the new
+    /// mark and returns `true`.
+    pub fn edit_toggle_mark(&mut self, coord: Coord, key: &str, label: Option<&str>) -> bool {
+        if !self.tree.board_size.contains(coord)
+            || !matches!(key, "TR" | "CR" | "SQ" | "MA" | "LB")
+        {
+            return false;
+        }
+        let size = self.tree.board_size;
+        let sgf_coord = Move::play(Color::Black, coord.x, coord.y).to_sgf(size);
+        let label_prefix = format!("{sgf_coord}:");
+        let node = self.tree.node_mut(self.current);
+        let already_same = node.properties.get(key).is_some_and(|vals| {
+            if key == "LB" {
+                vals.iter().any(|v| v.starts_with(&label_prefix))
+            } else {
+                vals.iter().any(|v| v == &sgf_coord)
+            }
+        });
+        for k in ["TR", "CR", "SQ", "MA"] {
+            Self::remove_prop_value(node, k, &sgf_coord);
+        }
+        if let Some(vals) = node.properties.get_mut("LB") {
+            vals.retain(|v| !v.starts_with(&label_prefix));
+            if vals.is_empty() {
+                node.properties.remove("LB");
+            }
+        }
+        let added = if already_same {
+            false
+        } else {
+            let entry = if key == "LB" {
+                let cleaned: String = label
+                    .unwrap_or("A")
+                    .trim()
+                    .chars()
+                    .filter(|c| !matches!(c, ']' | ':' | '\r' | '\n'))
+                    .take(4)
+                    .collect();
+                let text = if cleaned.is_empty() {
+                    "A".to_string()
+                } else {
+                    cleaned
+                };
+                format!("{sgf_coord}:{text}")
+            } else {
+                sgf_coord
+            };
+            Self::push_prop_value_unique(node, key, entry);
+            true
+        };
+        self.tree_gen += 1;
+        added
+    }
+
+    /// Edit-mode next-player override (`PL[B]` / `PL[W]`) on the current node.
+    pub fn edit_set_next_player(&mut self, color: Color) {
+        let node = self.tree.node_mut(self.current);
+        node.set_property("PL", color.as_str());
+        node.analysis = crate::analysis::AnalysisData::default();
+        node.analysis_visits_requested = 0;
+        self.tree_gen += 1;
+    }
+
+    pub fn node_name(&self, id: NodeId) -> &str {
+        if id.0 >= self.tree.nodes.len() {
+            return "";
+        }
+        self.tree.node(id).get_property("N").unwrap_or("")
+    }
+
+    pub fn edit_set_node_name(&mut self, name: &str) {
+        let trimmed = name.trim();
+        let node = self.tree.node_mut(self.current);
+        if trimmed.is_empty() {
+            node.properties.remove("N");
+        } else {
+            node.set_property("N", trimmed.to_string());
+        }
+        self.tree_gen += 1;
+    }
+
+    pub fn node_sgf_annotations(&self, id: NodeId) -> Vec<SgfAnnotation> {
+        if id.0 >= self.tree.nodes.len() {
+            return Vec::new();
+        }
+        let node = self.tree.node(id);
+        let mut out = Vec::new();
+        if let Some(v) = node.get_property("TE") {
+            if v.trim() == "2" {
+                out.push(SgfAnnotation::Brilliant);
+            } else {
+                out.push(SgfAnnotation::Good);
+            }
+        } else if node.get_property("IT").is_some() {
+            out.push(SgfAnnotation::Interesting);
+        } else if node.get_property("DO").is_some() {
+            out.push(SgfAnnotation::Doubtful);
+        } else if let Some(v) = node.get_property("BM") {
+            if v.trim() == "2" {
+                out.push(SgfAnnotation::Blunder);
+            } else {
+                out.push(SgfAnnotation::Mistake);
+            }
+        }
+        if node.get_property("GB").is_some() {
+            out.push(SgfAnnotation::GoodForBlack);
+        } else if node.get_property("GW").is_some() {
+            out.push(SgfAnnotation::GoodForWhite);
+        } else if node.get_property("DM").is_some() {
+            out.push(SgfAnnotation::Even);
+        }
+        out
+    }
+
+    pub fn edit_toggle_annotation(&mut self, ann: SgfAnnotation) {
+        let active = self.node_sgf_annotations(self.current).contains(&ann);
+        let (key, val) = ann.sgf_pair();
+        let node = self.tree.node_mut(self.current);
+        for k in ann.group_keys() {
+            node.properties.remove(*k);
+        }
+        if !active {
+            node.set_property(key, val);
+        }
+        self.tree_gen += 1;
+    }
+
+    /// Toggle `MN[1]` move-number reset on the current node. Returns `true` if set.
+    pub fn edit_toggle_move_number_reset(&mut self) -> bool {
+        let node = self.tree.node_mut(self.current);
+        let enabled = if node.properties.contains_key("MN") {
+            node.properties.remove("MN");
+            false
+        } else {
+            node.set_property("MN", "1");
+            true
+        };
+        self.tree_gen += 1;
+        enabled
+    }
+
+    /// Build a standalone setup-rooted tree from `self.current` (preserving live
+    /// stones as `AB`/`AW`, `PL`, root metadata, current marks/notes/annotations,
+    /// and all descendant variation subtrees).
+    pub(crate) fn build_truncated_setup_tree(&self) -> GameTree {
+        let size = self.tree.board_size;
+        let next_player = self.next_player();
+        let mut new_tree = GameTree::new(size, self.tree.komi, self.tree.ruleset.clone());
+        new_tree.initial_player = next_player;
+        let new_root = new_tree.root;
+
+        // Copy root metadata.
+        let src_root = self.tree.node(self.tree.root);
+        let dst_root = new_tree.node_mut(new_root);
+        for key in [
+            "GM", "FF", "CA", "AP", "SZ", "KM", "RU", "GN", "EV", "RO", "DT", "PC", "PB", "PW",
+            "BR", "WR", "RE", "TM", "OT", "HA", "KTV",
+        ] {
+            if let Some(vals) = src_root.properties.get(key) {
+                dst_root.properties.insert(key.to_string(), vals.clone());
+            }
+        }
+        // Clear any inherited setup/move properties before replacing with current live board.
+        for key in ["AB", "AW", "AE", "B", "W", "PL", "TR", "CR", "SQ", "MA", "LB", "N", "TE", "IT", "DO", "BM", "GB", "GW", "DM", "UC"] {
+            dst_root.properties.remove(key);
+        }
+        dst_root.moves.clear();
+        dst_root.placements.clear();
+        dst_root.clear_placements.clear();
+
+        let stones = self.board.stones();
+        for mv in stones {
+            if mv.coords.is_none() {
+                continue;
+            }
+            let key = if mv.player == Color::Black { "AB" } else { "AW" };
+            Self::push_prop_value_unique(dst_root, key, mv.to_sgf(size));
+            dst_root.placements.push(mv);
+        }
+        dst_root.set_property("PL", next_player.as_str());
+
+        let cur = self.tree.node(self.current);
+        for key in ["TR", "CR", "SQ", "MA", "LB", "N", "TE", "IT", "DO", "BM", "GB", "GW", "DM", "UC"] {
+            if let Some(vals) = cur.properties.get(key) {
+                dst_root.properties.insert(key.to_string(), vals.clone());
+            }
+        }
+        dst_root.note = cur.note.clone();
+        dst_root.depth = 0;
+        dst_root.move_number = 0;
+
+        copy_subtree_children(&self.tree, self.current, &mut new_tree, new_root, 0, 0);
+        new_tree
+    }
+
+    /// Compress all moves up to `self.current` into root `AB`/`AW` setup stones,
+    /// keeping all descendant variations below `self.current`.
+    pub fn edit_truncate_to_setup(&mut self) -> Result<(), CoreError> {
+        if self.current == self.tree.root {
+            return Err(CoreError::IllegalMove("already at root node".into()));
+        }
+        let new_tree = self.build_truncated_setup_tree();
+        let mut rebuilt = BoardState::new(new_tree.board_size);
+        rebuilt.rebuild_from_path(&new_tree, new_tree.root)?;
+        self.tree = new_tree;
+        self.current = self.tree.root;
+        self.board = rebuilt;
+        self.draft = None;
+        self.invalidate_board_cache();
+        self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        self.tree_gen += 1;
+        Ok(())
+    }
+
+    /// Transform every coordinate or stone color in the entire game tree.
+    pub fn edit_transform(&mut self, t: BoardTransform) -> Result<(), CoreError> {
+        let old = self.tree.board_size;
+        let new_size = match t {
+            BoardTransform::RotateCw90 => BoardSize::new(old.y, old.x),
+            _ => old,
+        };
+        let is_spatial = !matches!(t, BoardTransform::SwapColors);
+
+        self.tree.board_size = new_size;
+        if new_size != old {
+            let sz_val = if new_size.x == new_size.y {
+                format!("{}", new_size.x)
+            } else {
+                format!("{}:{}", new_size.x, new_size.y)
+            };
+            self.tree.node_mut(self.tree.root).set_property("SZ", sz_val);
+        }
+
+        for node in &mut self.tree.nodes {
+            if is_spatial {
+                for mv in &mut node.moves {
+                    if let Some(c) = mv.coords {
+                        mv.coords = Some(transform_coord(c, old, t));
+                    }
+                }
+                for mv in &mut node.placements {
+                    if let Some(c) = mv.coords {
+                        mv.coords = Some(transform_coord(c, old, t));
+                    }
+                }
+                for c in &mut node.clear_placements {
+                    *c = transform_coord(*c, old, t);
+                }
+                for key in ["B", "W", "AB", "AW", "AE", "TR", "CR", "SQ", "MA"] {
+                    if let Some(vals) = node.properties.get_mut(key) {
+                        for v in vals.iter_mut() {
+                            if let Ok(mv) = Move::from_sgf(v, old, Color::Black)
+                                && let Some(c) = mv.coords
+                            {
+                                let nc = transform_coord(c, old, t);
+                                *v = Move::play(Color::Black, nc.x, nc.y).to_sgf(new_size);
+                            }
+                        }
+                    }
+                }
+                if let Some(vals) = node.properties.get_mut("LB") {
+                    for v in vals.iter_mut() {
+                        if let Some((coord_s, label)) = v.split_once(':')
+                            && let Ok(mv) = Move::from_sgf(coord_s, old, Color::Black)
+                            && let Some(c) = mv.coords
+                        {
+                            let nc = transform_coord(c, old, t);
+                            let nsgf = Move::play(Color::Black, nc.x, nc.y).to_sgf(new_size);
+                            *v = format!("{nsgf}:{label}");
+                        }
+                    }
+                }
+                for key in ["AR", "LN"] {
+                    if let Some(vals) = node.properties.get_mut(key) {
+                        for v in vals.iter_mut() {
+                            if let Some((from_s, to_s)) = v.split_once(':')
+                                && let Ok(mf) = Move::from_sgf(from_s, old, Color::Black)
+                                && let Ok(mt) = Move::from_sgf(to_s, old, Color::Black)
+                                && let (Some(cf), Some(ct)) = (mf.coords, mt.coords)
+                            {
+                                let ncf = transform_coord(cf, old, t);
+                                let nct = transform_coord(ct, old, t);
+                                let nf = Move::play(Color::Black, ncf.x, ncf.y).to_sgf(new_size);
+                                let nt = Move::play(Color::Black, nct.x, nct.y).to_sgf(new_size);
+                                *v = format!("{nf}:{nt}");
+                            }
+                        }
+                    }
+                }
+            } else {
+                for mv in &mut node.moves {
+                    mv.player = mv.player.opponent();
+                }
+                for mv in &mut node.placements {
+                    mv.player = mv.player.opponent();
+                }
+                for (a, b) in [
+                    ("B", "W"),
+                    ("AB", "AW"),
+                    ("PB", "PW"),
+                    ("BR", "WR"),
+                    ("GB", "GW"),
+                ] {
+                    let va = node.properties.remove(a);
+                    let vb = node.properties.remove(b);
+                    if let Some(v) = vb {
+                        node.properties.insert(a.to_string(), v);
+                    }
+                    if let Some(v) = va {
+                        node.properties.insert(b.to_string(), v);
+                    }
+                }
+                if let Some(pl) = node.get_property("PL").map(|s| s.trim().to_string()) {
+                    let flipped = if pl.eq_ignore_ascii_case("B") {
+                        "W"
+                    } else if pl.eq_ignore_ascii_case("W") {
+                        "B"
+                    } else {
+                        ""
+                    };
+                    if !flipped.is_empty() {
+                        node.set_property("PL", flipped);
+                    }
+                }
+            }
+            node.analysis = crate::analysis::AnalysisData::default();
+            node.analysis_from_sgf = None;
+            node.analysis_visits_requested = 0;
+            if !is_spatial {
+                node.end_state = None;
+            }
+        }
+
+        if is_spatial {
+            if let Some(roi) = self.region_of_interest {
+                let c1 = transform_coord(Coord::new(roi.x_min, roi.y_min), old, t);
+                let c2 = transform_coord(Coord::new(roi.x_max, roi.y_max), old, t);
+                self.region_of_interest =
+                    RegionOfInterest::normalized(c1.x, c2.x, c1.y, c2.y, new_size);
+            }
+        } else {
+            self.tree.initial_player = self.tree.initial_player.opponent();
+            self.tree.komi = if self.tree.komi == 0.0 {
+                0.0
+            } else {
+                -self.tree.komi
+            };
+            let new_komi = self.tree.komi;
+            let root = self.tree.node_mut(self.tree.root);
+            root.set_property("KM", format!("{new_komi}"));
+            root.properties.remove("RE");
+            root.properties.remove("HA");
+            let b_name = self.players[0].name.clone();
+            let b_rank = self.players[0].sgf_rank.clone();
+            self.players[0].name = self.players[1].name.clone();
+            self.players[0].sgf_rank = self.players[1].sgf_rank.clone();
+            self.players[1].name = b_name;
+            self.players[1].sgf_rank = b_rank;
+        }
+
+        let mut rebuilt = BoardState::new(new_size);
+        rebuilt.rebuild_from_path(&self.tree, self.current)?;
+        self.board = rebuilt;
+        self.invalidate_board_cache();
+        self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        self.tree_gen += 1;
+        Ok(())
+    }
+
+    pub fn restore_edit_snapshot(
+        &mut self,
+        tree: GameTree,
+        current: NodeId,
+        board: BoardState,
+    ) {
+        self.tree = tree;
+        self.current = current;
+        self.board = board;
+        self.draft = None;
+        self.invalidate_board_cache();
+        self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        self.tree_gen += 1;
+    }
+
     /// Teaching auto-undo check on a completed analysis (`game.py:790-815`).
     /// Returns `Some(undid)` when applicable, `None` when not.
     pub fn analyze_undo(&mut self, node_id: NodeId, trainer: &TrainerConfig) -> Option<bool> {
@@ -1117,5 +1761,106 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     }
     s[..end].to_string()
 }
+/// Standard SGF move- and position-evaluation annotation marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SgfAnnotation {
+    Brilliant,
+    Good,
+    Interesting,
+    Doubtful,
+    Mistake,
+    Blunder,
+    GoodForBlack,
+    GoodForWhite,
+    Even,
+}
+
+impl SgfAnnotation {
+    pub const fn sgf_pair(self) -> (&'static str, &'static str) {
+        match self {
+            SgfAnnotation::Brilliant => ("TE", "2"),
+            SgfAnnotation::Good => ("TE", "1"),
+            SgfAnnotation::Interesting => ("IT", "1"),
+            SgfAnnotation::Doubtful => ("DO", "1"),
+            SgfAnnotation::Mistake => ("BM", "1"),
+            SgfAnnotation::Blunder => ("BM", "2"),
+            SgfAnnotation::GoodForBlack => ("GB", "1"),
+            SgfAnnotation::GoodForWhite => ("GW", "1"),
+            SgfAnnotation::Even => ("DM", "1"),
+        }
+    }
+
+    pub const fn group_keys(self) -> &'static [&'static str] {
+        match self {
+            SgfAnnotation::Brilliant
+            | SgfAnnotation::Good
+            | SgfAnnotation::Interesting
+            | SgfAnnotation::Doubtful
+            | SgfAnnotation::Mistake
+            | SgfAnnotation::Blunder => &["TE", "IT", "DO", "BM"],
+            SgfAnnotation::GoodForBlack
+            | SgfAnnotation::GoodForWhite
+            | SgfAnnotation::Even => &["GB", "GW", "DM", "UC"],
+        }
+    }
+}
+
+/// Real SGF-rewriting board transformations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoardTransform {
+    FlipHorizontal,
+    FlipVertical,
+    RotateCw90,
+    SwapColors,
+}
+
+fn transform_coord(c: Coord, old: BoardSize, t: BoardTransform) -> Coord {
+    match t {
+        BoardTransform::FlipHorizontal => Coord::new(old.x.saturating_sub(1).saturating_sub(c.x), c.y),
+        BoardTransform::FlipVertical => Coord::new(c.x, old.y.saturating_sub(1).saturating_sub(c.y)),
+        BoardTransform::RotateCw90 => Coord::new(c.y, old.x.saturating_sub(1).saturating_sub(c.x)),
+        BoardTransform::SwapColors => c,
+    }
+}
+
+fn copy_subtree_children(
+    src_tree: &GameTree,
+    src_parent: NodeId,
+    dst_tree: &mut GameTree,
+    dst_parent: NodeId,
+    parent_depth: usize,
+    parent_mn: usize,
+) {
+    let children = src_tree.node(src_parent).children.clone();
+    for src_cid in children {
+        let src = src_tree.node(src_cid);
+        let new_id = NodeId(dst_tree.nodes.len());
+        let depth = parent_depth + 1;
+        let move_number = if !src.moves.is_empty() {
+            parent_mn + 1
+        } else {
+            parent_mn
+        };
+        let mut node = crate::tree::GameNode::new(new_id, Some(dst_parent), depth);
+        node.properties = src.properties.clone();
+        node.moves = src.moves.clone();
+        node.placements = src.placements.clone();
+        node.clear_placements = src.clear_placements.clone();
+        node.auto_undo = src.auto_undo;
+        node.note = src.note.clone();
+        node.move_number = move_number;
+        node.time_used = src.time_used;
+        node.end_state = src.end_state.clone();
+        node.analysis = crate::analysis::AnalysisData::default();
+        node.analysis_from_sgf = None;
+        node.analysis_visits_requested = 0;
+        node.shortcuts_to.clear();
+        node.shortcut_from = None;
+        dst_tree.nodes.push(node);
+        dst_tree.node_mut(dst_parent).children.push(new_id);
+        copy_subtree_children(src_tree, src_cid, dst_tree, new_id, depth, move_number);
+    }
+}
+
 #[cfg(test)]
 mod tests;

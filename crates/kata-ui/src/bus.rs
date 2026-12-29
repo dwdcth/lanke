@@ -17,7 +17,10 @@ impl std::fmt::Debug for RedactedToken {
 
 #[derive(Debug)]
 pub enum AppMsg {
-    Engine(EngineEvent),
+    Engine {
+        epoch: u64,
+        event: EngineEvent,
+    },
     Toast {
         message: String,
         is_error: bool,
@@ -44,6 +47,25 @@ pub enum AppMsg {
     },
     OgsActiveGamesFinished(Result<Vec<kata_engine::OgsGameSummary>, String>),
     CoachProbeFinished(Result<(String, Vec<String>), String>),
+    FoxSearchBatch {
+        epoch: u64,
+        user: Option<kata_engine::FoxUser>,
+        entries: Vec<kata_engine::FoxGameEntry>,
+        done: bool,
+        truncated: bool,
+        error: Option<String>,
+    },
+    FoxDownloadProgress {
+        epoch: u64,
+        done: usize,
+        total: usize,
+        skipped: usize,
+        failed: usize,
+        saved_name: Option<String>,
+        open_after: bool,
+        finished: bool,
+        error: Option<String>,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

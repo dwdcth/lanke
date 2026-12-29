@@ -98,11 +98,16 @@ pub fn declare(
         let mut pill_hit: Option<u8> = None;
         let mut toggle_panel = false;
         ui.row().w_fill().justify_between().children(|ui| {
-            if open {
-                ui.text(title.clone()).text_sm().font_semibold();
+            let hdr_r = if open {
+                ui.text(title.clone())
+                    .selectable()
+                    .text_sm()
+                    .font_semibold()
+                    .response()
             } else {
-                ui.text(title.clone()).text_sm().muted();
-            }
+                ui.text(title.clone()).selectable().text_sm().muted().response()
+            };
+            crate::views::onboarding::tip(ui, &hdr_r, ctrl, "studio_graph", "");
             if open {
                 ui.row().gap(4).children(|ui| {
                     let score_label = tr_key(lang, "tab:score");
@@ -320,20 +325,26 @@ fn paint_graph(
         muted_fg,
     );
     let lx = w - pad - right_gutter + 2.0;
+    let invert = vm.winrate_perspective_current && vm.next_player == kata_core::Color::White;
     let b_short = kata_core::tr(lang, "short color B");
     let w_short = kata_core::tr(lang, "short color W");
+    let (top_side, bot_side) = if invert {
+        (w_short, b_short)
+    } else {
+        (b_short, w_short)
+    };
     let jigo = kata_core::tr(lang, "Jigo");
     p.text(
         font,
         (lx, pad),
-        format!("{b_short}+{:.0}", score_scale),
+        format!("{top_side}+{:.0}", score_scale),
         muted_fg,
     );
     p.text(font, (lx, mid - 10.0), jigo, muted_fg);
     p.text(
         font,
         (lx, h - pad - 10.0),
-        format!("{w_short}+{:.0}", score_scale),
+        format!("{bot_side}+{:.0}", score_scale),
         muted_fg,
     );
     if state.show_pointloss {
@@ -350,12 +361,18 @@ fn paint_graph(
 
     // Draw the enabled curves.
     let xs: Vec<f32> = (0..vm.points.len()).map(x_of).collect();
+    let score_of = |pt: &crate::view_model::GraphPoint| {
+        if invert { -pt.score_black } else { pt.score_black }
+    };
+    let wr_of = |pt: &crate::view_model::GraphPoint| {
+        if invert { 1.0 - pt.winrate_black } else { pt.winrate_black }
+    };
     if state.show_score {
-        let vals: Vec<f64> = vm.points.iter().map(|pt| pt.score_black).collect();
+        let vals: Vec<f64> = vm.points.iter().map(score_of).collect();
         draw_series(p, &xs, &vals, &score_to_y, SCORE_BLUE);
     }
     if state.show_winrate {
-        let vals: Vec<f64> = vm.points.iter().map(|pt| pt.winrate_black).collect();
+        let vals: Vec<f64> = vm.points.iter().map(wr_of).collect();
         draw_series(p, &xs, &vals, &wr_to_y, WINRATE_GREEN);
     }
     if state.show_pointloss {
@@ -372,10 +389,10 @@ fn paint_graph(
         let x = x_of(idx);
         p.line((x, pad), (x, h - pad), 1.0, Color::hex(0xE8590C).alpha(0.9));
         if state.show_score && point.score_black.is_finite() {
-            p.circle((x, score_to_y(point.score_black)), 3.6, 2.0, SCORE_BLUE);
+            p.circle((x, score_to_y(score_of(point))), 3.6, 2.0, SCORE_BLUE);
         }
         if state.show_winrate && point.winrate_black.is_finite() {
-            p.circle((x, wr_to_y(point.winrate_black)), 3.6, 2.0, WINRATE_GREEN);
+            p.circle((x, wr_to_y(wr_of(point))), 3.6, 2.0, WINRATE_GREEN);
         }
         if state.show_pointloss && pointloss.get(idx).is_some_and(|pl| pl.is_finite()) {
             p.circle((x, pl_to_y(pointloss[idx])), 3.6, 2.0, POINTLOSS_GOLD);

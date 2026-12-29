@@ -32,12 +32,21 @@ pub fn battle_card_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
                     render_battle_card_body(ui, &snap, lang);
                     if !ctrl.rating.last_battle_card_status.is_empty() {
-                        ui.text(ctrl.rating.last_battle_card_status.clone())
+                        ui.text(ctrl.rating.last_battle_card_status.clone()).selectable()
                             .text_sm()
                             .text_color(t.accent);
                     }
                 });
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "coach:explain_summary"))
+                        .icon(IconName::Sparkle)
+                        .clicked()
+                    {
+                        ctrl.dispatch(crate::actions::UserAction::ExplainGameSummary);
+                        ui.close_dialog(DLG_BATTLE_CARD);
+                        state.modals.request(super::ModalId::CoachPanel);
+                    }
                     if ui
                         .button(tr_ui(lang, "battle_card:export_png"))
                         .icon(IconName::Download)
@@ -68,12 +77,12 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
     )
     .children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(snap.title.clone()).text_size(16.0).font_semibold();
+            ui.text(snap.title.clone()).selectable().text_size(16.0).font_semibold();
             ui.spacer();
             badge_pill(ui, &snap.result_label, t.accent, t.foreground);
         });
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(format!("{} (B)  vs  {} (W)", snap.black_name, snap.white_name))
+            ui.text(format!("{} (B)  vs  {} (W)", snap.black_name, snap.white_name)).selectable()
                 .text_sm()
                 .font_medium()
                 .truncate();
@@ -83,7 +92,7 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
                 snap.ruleset_label,
                 snap.move_count,
                 tr_ui(lang, "battle_card:moves_unit")
-            ))
+            )).selectable()
             .text_size(11.0)
             .mono()
             .muted();
@@ -102,7 +111,7 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
                 .rounded(t.radius),
         )
         .children(|ui| {
-            ui.text(tr_ui(lang, "radar:title")).text_sm().font_semibold();
+            ui.text(tr_ui(lang, "radar:title")).selectable().text_sm().font_semibold();
             let labels = [
                 tr_ui(lang, "radar:opening"),
                 tr_ui(lang, "radar:fighting"),
@@ -135,10 +144,10 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
                 t.foreground,
             );
             ui.row().w_fill().gap(10).justify_center().children(|ui| {
-                ui.text(format!("■ {}", tr_ui(lang, "dojo:color_black")))
+                ui.text(format!("■ {}", tr_ui(lang, "dojo:color_black"))).selectable()
                     .text_size(11.0)
                     .text_color(t.accent);
-                ui.text(format!("■ {}", tr_ui(lang, "dojo:color_white")))
+                ui.text(format!("■ {}", tr_ui(lang, "dojo:color_white"))).selectable()
                     .text_size(11.0)
                     .text_color(t.warning);
             });
@@ -156,20 +165,20 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
                     .rounded(t.radius),
             )
             .children(|ui| {
-                ui.text(tr_ui(lang, "rating:track_match"))
+                ui.text(tr_ui(lang, "rating:track_match")).selectable()
                     .text_size(11.0)
                     .muted();
                 ui.text(format!(
                     "{} ({:.0} ± {:.0})",
                     snap.glicko_rank_zh, snap.glicko_rating, snap.glicko_rd
-                ))
+                )).selectable()
                 .text_sm()
                 .font_semibold();
                 ui.text(format!(
                     "{}: {}",
                     tr_ui(lang, "rating:track_accuracy"),
                     snap.estimated_rank_zh
-                ))
+                )).selectable()
                 .text_sm()
                 .muted();
             });
@@ -185,7 +194,7 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
                     .rounded(t.radius),
             )
             .children(|ui| {
-                ui.text(tr_ui(lang, "battle_card:annotations"))
+                ui.text(tr_ui(lang, "battle_card:annotations")).selectable()
                     .text_sm()
                     .font_semibold();
                 ui.flow().gap(6).children(|ui| {
@@ -238,7 +247,7 @@ fn render_battle_card_body(ui: &mut Ui<'_>, snap: &BattleCardSnapshot, lang: Lan
             .rounded(t.radius),
     )
     .children(|ui| {
-        ui.text(tr_ui(lang, "battle_card:score_curve"))
+        ui.text(tr_ui(lang, "battle_card:score_curve")).selectable()
             .text_sm()
             .font_semibold();
         paint_score_curve(ui, &snap.score_series, t.accent, t.border, t.muted_foreground);

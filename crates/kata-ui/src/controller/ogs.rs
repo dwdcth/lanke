@@ -92,12 +92,17 @@ impl AppController {
         self.ogs.loading = false;
         self.ogs.error = None;
         self.dojo.board_mode = false;
+        self.edit.active = false;
         self.joseki.drill = None;
         self.joseki.drill_entered_draft = false;
         self.joseki.drill_hint_coord = None;
         self.joseki.explore_mode = false;
         self.joseki.explore_entered_draft = false;
         self.joseki.explore_title.clear();
+        if self.game.is_in_draft() {
+            let _ = self.game.exit_draft();
+        }
+        self.stop_contribute();
         self.teardown_engine();
         self.cancel_coach();
         self.clear_progressive_hint();
@@ -105,16 +110,21 @@ impl AppController {
         for nid in self.game.tree.nodes_in_tree() {
             self.game.tree.node_mut(nid).analysis.clear();
         }
+        self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+        self.reset_clocks();
         self.pondering = false;
         self.selfplaying = false;
         self.mode = AppMode::Play;
-        self.set_status(OGS_LOCK_MESSAGE);
+        self.set_status(self.ogs_lock_message());
         self.bump_board();
     }
 
     pub(crate) fn leave_ogs_active_game(&mut self) {
         self.ogs.active_game = None;
-        self.set_status("已退出 OGS 活跃对局，分析与讲棋锁定已解除");
+        self.set_status_bi(
+            "已退出 OGS 活跃对局，锁定已解除（可切至分析模式或按 F2 恢复复盘）",
+            "Left active OGS game; lock lifted (switch to Analyze or press F2 to resume review)",
+        );
         self.bump_board();
     }
 
@@ -122,7 +132,7 @@ impl AppController {
         self.config.ogs = cfg;
         self.persist_config();
         self.ogs.error = None;
-        self.set_status("OGS 配置已保存");
+        self.set_status_bi("OGS 配置已保存", "OGS settings saved");
     }
 
     pub(crate) fn start_ogs_oauth_login(&mut self) {
@@ -141,7 +151,10 @@ impl AppController {
         self.ogs.oauth_in_progress = true;
         self.ogs.oauth_epoch = self.ogs.oauth_epoch.wrapping_add(1);
         self.ogs.error = None;
-        self.set_status("正在打开浏览器进行 OGS OAuth2 授权…");
+        self.set_status_bi(
+            "正在打开浏览器进行 OGS OAuth2 授权…",
+            "Opening browser for OGS OAuth2 login…",
+        );
     }
 
     pub(crate) fn cancel_ogs_oauth_login(&mut self) {
@@ -151,7 +164,7 @@ impl AppController {
         self.ogs.oauth_epoch = self.ogs.oauth_epoch.wrapping_add(1);
         self.ogs.pending_oauth_login = false;
         self.ogs.oauth_in_progress = false;
-        self.set_status("已取消 OGS 登录");
+        self.set_status_bi("已取消 OGS 登录", "OGS login cancelled");
     }
 
     pub fn on_ogs_auth_finished_with_epoch(&mut self, epoch: u64, res: Result<String, String>) {
@@ -168,7 +181,10 @@ impl AppController {
             Ok(tok) if !tok.trim().is_empty() => {
                 self.ogs.session_access_token = Some(tok);
                 self.ogs.error = None;
-                self.set_status("OGS OAuth2 登录成功（令牌仅驻留内存）");
+                self.set_status_bi(
+                    "OGS OAuth2 登录成功（令牌仅驻留内存）",
+                    "OGS OAuth2 login succeeded (token kept in memory only)",
+                );
             }
             Ok(_) => {
                 self.ogs.error = Some("OGS OAuth2 返回了空令牌".into());
@@ -176,7 +192,10 @@ impl AppController {
             Err(e) => {
                 let safe = redact_secrets(&e);
                 self.ogs.error = Some(safe.clone());
-                self.set_status(format!("OGS OAuth2 登录失败: {safe}"));
+                self.set_status_bi(
+                    format!("OGS OAuth2 登录失败: {safe}"),
+                    format!("OGS OAuth2 login failed: {safe}"),
+                );
             }
         }
     }
@@ -192,7 +211,10 @@ impl AppController {
         self.ogs.loading = true;
         self.ogs.pending_active_games_fetch = true;
         self.ogs.error = None;
-        self.set_status("正在拉取 OGS 进行中通信对局列表…");
+        self.set_status_bi(
+            "正在拉取 OGS 进行中通信对局列表…",
+            "Fetching active OGS correspondence games…",
+        );
     }
 
     pub fn on_ogs_active_games_finished(&mut self, res: Result<Vec<OgsGameSummary>, String>) {
@@ -202,12 +224,18 @@ impl AppController {
                 let count = games.len();
                 self.ogs.active_games = games;
                 self.ogs.error = None;
-                self.set_status(format!("已拉取 {count} 局进行中的 OGS 对局"));
+                self.set_status_bi(
+                    format!("已拉取 {count} 局进行中的 OGS 对局"),
+                    format!("Fetched {count} active OGS game(s)"),
+                );
             }
             Err(e) => {
                 let safe = redact_secrets(&e);
                 self.ogs.error = Some(safe.clone());
-                self.set_status(format!("拉取 OGS 对局列表失败: {safe}"));
+                self.set_status_bi(
+                    format!("拉取 OGS 对局列表失败: {safe}"),
+                    format!("Failed to fetch OGS active games: {safe}"),
+                );
             }
         }
     }
@@ -215,7 +243,7 @@ impl AppController {
     pub(crate) fn request_ogs_spectator_fetch(&mut self, game_id: u64) {
         if self.is_ogs_analysis_blocked() {
             self.ogs.error = Some(OGS_LOCK_MESSAGE.into());
-            self.set_status(OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         if game_id == 0 {
@@ -225,14 +253,17 @@ impl AppController {
         self.ogs.loading = true;
         self.ogs.error = None;
         self.ogs.pending_fetch_game_id = Some(game_id);
-        self.set_status(format!("正在只读拉取 OGS 观战棋谱 #{game_id}…"));
+        self.set_status_bi(
+            format!("正在只读拉取 OGS 观战棋谱 #{game_id}…"),
+            format!("Fetching read-only OGS spectator game #{game_id}…"),
+        );
     }
 
     pub fn on_ogs_fetch_finished(&mut self, result: Result<(String, String), String>) {
         self.ogs.loading = false;
         if self.is_ogs_analysis_blocked() {
             self.ogs.error = Some(OGS_LOCK_MESSAGE.into());
-            self.set_status(OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         match result {
@@ -244,17 +275,26 @@ impl AppController {
                 self.rating.campaign_ai_kyu_override = None;
                 match self.load_sgf_content(&sgf) {
                     Ok(()) => {
-                        self.set_status(format!("已载入 OGS 观战棋谱：{summary}"));
+                        self.set_status_bi(
+                            format!("已载入 OGS 观战棋谱：{summary}"),
+                            format!("Loaded OGS spectator game: {summary}"),
+                        );
                     }
                     Err(e) => {
                         self.ogs.error = Some(format!("解析 OGS SGF 失败: {e}"));
-                        self.set_status(format!("解析 OGS SGF 失败: {e}"));
+                        self.set_status_bi(
+                            format!("解析 OGS SGF 失败: {e}"),
+                            format!("Failed to parse OGS SGF: {e}"),
+                        );
                     }
                 }
             }
             Err(e) => {
                 self.ogs.error = Some(e.clone());
-                self.set_status(format!("拉取 OGS 棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("拉取 OGS 棋谱失败: {e}"),
+                    format!("Failed to fetch OGS game: {e}"),
+                );
             }
         }
     }

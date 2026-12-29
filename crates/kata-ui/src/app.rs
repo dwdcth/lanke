@@ -22,6 +22,9 @@ use crate::views::{controls, modals};
 const FD_SGF_OPEN: &str = "sgf-open";
 const FD_SGF_SAVE: &str = "sgf-save";
 
+pub type AnnotationCacheKey = (u64, u64, usize);
+pub type AnnotationCache = (AnnotationCacheKey, Arc<Vec<kata_ai::AnnotatedMove>>);
+
 /// UI-only state: interaction bookkeeping, caches and modal drafts.
 pub struct AppUiState {
     pub board: BoardInteraction,
@@ -33,6 +36,11 @@ pub struct AppUiState {
     info_tab: usize,
     pub note_draft: String,
     pub note_node: Option<kata_core::NodeId>,
+    pub edit_node_name_draft: String,
+    pub note_history_rev: u64,
+    pub note_game_gen: u64,
+    /// Named screen rectangles captured every frame for onboarding spotlights.
+    pub onboarding_anchors: std::collections::HashMap<&'static str, Rect>,
     /// Selected row of the candidates table (clickable move list).
     pub candidate_selected: Option<usize>,
     /// Trigger button rects cached for headless menu visual tests.
@@ -45,6 +53,10 @@ pub struct AppUiState {
     pub player_name_draft: String,
     /// Problem ID whose Dojo solution hint pills are currently expanded.
     pub dojo_hint_problem: Option<String>,
+    /// Memoized `annotate_game` results keyed by `(game_gen, tree_analysis_rev, nodes_len)`.
+    pub cached_annotations: Option<AnnotationCache>,
+    /// Memoized SGF preview string keyed by `(game_gen, tree_gen, tree_analysis_rev)`.
+    pub sgf_preview_cache: Option<((u64, u64, u64), Arc<str>)>,
 }
 
 #[derive(Default)]
@@ -62,6 +74,8 @@ pub struct FileUiState {
     pub joseki_import_request: bool,
     /// Phase C: one-shot trigger for battle card PNG export.
     pub export_battle_card_request: bool,
+    /// Edit mode board diagram PNG export.
+    pub export_board_png_request: bool,
     /// P1-1: one-shot triggers for dojo SGF collection import & directory selection.
     pub dojo_import_request: bool,
     pub dojo_dir_request: bool,
@@ -85,6 +99,10 @@ impl AppUiState {
             info_tab: 0,
             note_draft: String::new(),
             note_node: None,
+            edit_node_name_draft: String::new(),
+            note_history_rev: 0,
+            note_game_gen: 0,
+            onboarding_anchors: std::collections::HashMap::new(),
             candidate_selected: None,
             file_menu_rect: Rect::default(),
             analysis_menu_rect: Rect::default(),
@@ -92,7 +110,28 @@ impl AppUiState {
             editing_player: None,
             player_name_draft: String::new(),
             dojo_hint_problem: None,
+            cached_annotations: None,
+            sgf_preview_cache: None,
         }
+    }
+
+    pub fn annotations_for(&mut self, ctrl: &AppController) -> Arc<Vec<kata_ai::AnnotatedMove>> {
+        let key = (
+            ctrl.game.game_gen,
+            ctrl.tree_analysis_rev,
+            ctrl.game.tree.nodes.len(),
+        );
+        if let Some((cached_key, cached)) = &self.cached_annotations
+            && *cached_key == key
+        {
+            return Arc::clone(cached);
+        }
+        let computed = Arc::new(kata_ai::annotate_game(
+            &ctrl.game.tree,
+            &kata_ai::AnnotationThresholds::default(),
+        ));
+        self.cached_annotations = Some((key, Arc::clone(&computed)));
+        computed
     }
 
     pub fn info_tab_index(&self) -> usize {
@@ -284,6 +323,8 @@ pub struct KataApp {
     start_sgf: Option<PathBuf>,
     sound: SoundPlayer,
     last_tick: Option<Instant>,
+    /// Tracks previous play-clock running state to avoid a stale `dt` jump on resume.
+    was_clock_running: bool,
     /// Draggable studio-panel width (the board takes the rest).
     sidebar_w: f32,
     /// Window client size in logical px, recorded every frame for the
@@ -314,6 +355,7 @@ impl KataApp {
             start_sgf,
             sound: SoundPlayer::new(),
             last_tick: None,
+            was_clock_running: false,
             sidebar_w: 400.0,
             window_px: None,
         }
@@ -473,6 +515,25 @@ impl KataApp {
                 }
             }
         }
+        // Unconditional polling for Edit Mode board diagram PNG export.
+        if let Some(paths) = ui.file_dialog_result(board::export::FD_EXPORT_BOARD_PNG)
+            && let Some(p) = paths.first()
+        {
+            match board::export::export_board_diagram_png(&self.controller, p) {
+                Ok((w, h)) => {
+                    self.controller.set_status_bi(
+                        format!("棋图已导出（{w}×{h}）：{}", p.display()),
+                        format!("Board diagram exported ({w}×{h}): {}", p.display()),
+                    );
+                }
+                Err(e) => {
+                    self.controller.set_status_bi(
+                        format!("导出棋图失败：{e}"),
+                        format!("Failed to export board diagram: {e}"),
+                    );
+                }
+            }
+        }
 
         // One-shot triggers for opening the dialogs.
         let lang = self.controller.config.general.parsed_lang();
@@ -546,6 +607,15 @@ impl KataApp {
                     .file_name("battle_card.png"),
             );
         }
+        if std::mem::take(&mut self.ui.file.export_board_png_request) {
+            let depth = self.controller.game.tree.node(self.controller.game.current).depth;
+            ui.show_file_dialog(
+                board::export::FD_EXPORT_BOARD_PNG,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_ui(lang, "edit:export_png"))
+                    .file_name(format!("board_move_{depth}.png")),
+            );
+        }
         if std::mem::take(&mut self.ui.file.save_request) {
             // M9-27/M3-12: prefill the original filename, falling back to the
             // generated `KaTrain_{B} vs {W} … .sgf` suggestion for fresh games.
@@ -602,7 +672,14 @@ impl KataApp {
             .map(|last| now.duration_since(last).as_secs_f64().min(1.0))
             .unwrap_or(0.0);
         self.last_tick = Some(now);
-        let sound = self.controller.tick_timers(dt);
+        let clock_running = self.controller.is_play_clock_running();
+        let clock_dt = if clock_running && !self.was_clock_running {
+            0.0
+        } else {
+            dt
+        };
+        self.was_clock_running = clock_running;
+        let sound = self.controller.tick_timers(clock_dt);
         match sound {
             ClockSound::Countdown if self.controller.config.timer.sound => {
                 // M10-03: softer beep while more than one byo-yomi period
@@ -620,20 +697,16 @@ impl KataApp {
         // M5-52: advance the contribute spectator games with the frame dt.
         self.controller.tick_contribute(dt);
         // Repaint ONLY while something actually animates: a ticking human
-        // clock in Play mode, a PV animation (0% idle CPU in Analyze mode), or
+        // clock in Play mode, a visible PV animation (0% idle CPU in Analyze mode), or
         // an active contribute engine streaming games.
-        let human_clock_ticking = self.controller.config.timer.main_time > 0
+        let clocks_configured = self.controller.config.timer.main_time > 0
             || self.controller.config.timer.byo_periods > 0;
-        let timer_active = human_clock_ticking
-            && self.controller.mode == kata_core::AppMode::Play
-            && self.controller.game.end_result().is_none()
-            && !self
-                .controller
-                .game
-                .player_info(self.controller.game.next_player())
-                .is_ai();
+        let timer_active = clocks_configured && clock_running;
+        let pv_active = self.controller.animating_pv.is_some()
+            && !self.controller.dojo.board_mode
+            && !self.controller.ui_modal_open;
         let contribute_active = self.controller.contribute_status().is_some();
-        if timer_active || self.controller.animating_pv.is_some() {
+        if timer_active || pv_active {
             ui.request_repaint_after(Duration::from_millis(80));
         } else if contribute_active
             || !self.controller.contribute.active_games.is_empty()
@@ -976,6 +1049,7 @@ impl KataApp {
             return;
         };
         self.controller.coach.probe_running = true;
+        self.controller.coach.probe_is_error = false;
         self.controller.coach.probe_status = Some("正在探测/启动服务…".into());
         let cached_llama = Arc::clone(&self.coach_llama);
         let coach_shutdown = Arc::clone(&self.coach_shutdown);
@@ -1020,6 +1094,7 @@ impl KataApp {
             });
         if let Err(e) = spawned {
             self.controller.coach.probe_running = false;
+            self.controller.coach.probe_is_error = true;
             self.controller.coach.probe_status = Some(format!("启动探测线程失败: {e}"));
         }
     }
@@ -1170,6 +1245,301 @@ impl KataApp {
         }
     }
 
+    fn poll_fox_jobs(&mut self) {
+        if let Some(job) = self.controller.fox.pending_search_job.take() {
+            if let Some(bus) = self.bus.clone() {
+                let epoch = job.epoch;
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("fox-search".into())
+                    .spawn(move || {
+                        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let client = kata_engine::FoxClient::new();
+                            if !job.full_history {
+                                let user = match client.query_user(&job.query) {
+                                    Ok(u) => u,
+                                    Err(e) => {
+                                        bus.send(AppMsg::FoxSearchBatch {
+                                            epoch,
+                                            user: None,
+                                            entries: Vec::new(),
+                                            done: true,
+                                            truncated: false,
+                                            error: Some(e.to_string()),
+                                        });
+                                        return;
+                                    }
+                                };
+                                if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    bus.send(AppMsg::FoxSearchBatch {
+                                        epoch,
+                                        user: Some(user),
+                                        entries: Vec::new(),
+                                        done: true,
+                                        truncated: false,
+                                        error: None,
+                                    });
+                                    return;
+                                }
+                                let uid = user.uid.clone();
+                                match client.fetch_latest(&uid) {
+                                    Ok(games) => {
+                                        if games.is_empty() {
+                                            bus.send(AppMsg::FoxSearchBatch {
+                                                epoch,
+                                                user: Some(user),
+                                                entries: Vec::new(),
+                                                done: true,
+                                                truncated: false,
+                                                error: None,
+                                            });
+                                            return;
+                                        }
+                                        let chunks: Vec<&[kata_engine::FoxGameEntry]> =
+                                            games.chunks(20).collect();
+                                        let total_chunks = chunks.len();
+                                        for (idx, chunk) in chunks.into_iter().enumerate() {
+                                            if job.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                                            {
+                                                break;
+                                            }
+                                            bus.send(AppMsg::FoxSearchBatch {
+                                                epoch,
+                                                user: (idx == 0).then(|| user.clone()),
+                                                entries: chunk.to_vec(),
+                                                done: idx + 1 == total_chunks,
+                                                truncated: false,
+                                                error: None,
+                                            });
+                                        }
+                                    }
+                                    Err(e) => {
+                                        bus.send(AppMsg::FoxSearchBatch {
+                                            epoch,
+                                            user: Some(user),
+                                            entries: Vec::new(),
+                                            done: true,
+                                            truncated: false,
+                                            error: Some(e.to_string()),
+                                        });
+                                    }
+                                }
+                            } else {
+                                let user_opt = client.query_user(&job.query).ok();
+                                let keyword = if job.opponent.is_empty() {
+                                    job.query.clone()
+                                } else {
+                                    format!("{} {}", job.query, job.opponent)
+                                };
+                                let mut last_err: Option<String> = None;
+                                for page in 1..=20u32 {
+                                    if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    if page > 1 {
+                                        std::thread::sleep(Duration::from_millis(120));
+                                    }
+                                    match client.fetch_qipu_search_page(&keyword, page) {
+                                        Ok((entries, has_more)) => {
+                                            let is_last = !has_more || page == 20;
+                                            bus.send(AppMsg::FoxSearchBatch {
+                                                epoch,
+                                                user: (page == 1).then(|| user_opt.clone()).flatten(),
+                                                entries,
+                                                done: is_last,
+                                                truncated: has_more && page == 20,
+                                                error: None,
+                                            });
+                                            if is_last {
+                                                return;
+                                            }
+                                        }
+                                        Err(e) => {
+                                            last_err = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                                bus.send(AppMsg::FoxSearchBatch {
+                                    epoch,
+                                    user: user_opt,
+                                    entries: Vec::new(),
+                                    done: true,
+                                    truncated: false,
+                                    error: last_err,
+                                });
+                            }
+                        }));
+                        if panic_res.is_err() {
+                            bus_err.send(AppMsg::FoxSearchBatch {
+                                epoch,
+                                user: None,
+                                entries: Vec::new(),
+                                done: true,
+                                truncated: false,
+                                error: Some("野狐搜索线程异常退出".into()),
+                            });
+                        }
+                    });
+                if let Err(e) = spawned {
+                    self.controller.fox.searching = false;
+                    self.controller.fox.last_error = Some(e.to_string());
+                }
+            } else {
+                self.controller.fox.searching = false;
+            }
+        }
+
+        if let Some(job) = self.controller.fox.pending_download_job.take() {
+            if let Some(bus) = self.bus.clone() {
+                let epoch = job.epoch;
+                let total = job.entries.len();
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("fox-download".into())
+                    .spawn(move || {
+                        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let client = kata_engine::FoxClient::new();
+                            let lib = kata_core::RecordLibrary::new(job.library_root);
+                            let mut done = 0usize;
+                            let mut skipped = 0usize;
+                            let mut failed = 0usize;
+                            let mut failed_ids: Vec<String> = Vec::new();
+                            let mut last_err: Option<String> = None;
+                            let mut net_calls = 0usize;
+                            for entry in &job.entries {
+                                if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    break;
+                                }
+                                let suffix = format!("_{}.sgf", entry.chessid);
+                                let exact = format!("fox_{}.sgf", entry.chessid);
+                                if let Some(existing) = job
+                                    .existing_names
+                                    .iter()
+                                    .find(|n| *n == &exact || n.ends_with(&suffix))
+                                {
+                                    skipped += 1;
+                                    bus.send(AppMsg::FoxDownloadProgress {
+                                        epoch,
+                                        done,
+                                        total,
+                                        skipped,
+                                        failed,
+                                        saved_name: (job.open_after && total == 1)
+                                            .then(|| existing.clone()),
+                                        open_after: job.open_after && total == 1,
+                                        finished: false,
+                                        error: None,
+                                    });
+                                    continue;
+                                }
+                                if net_calls > 0 {
+                                    std::thread::sleep(Duration::from_millis(120));
+                                }
+                                net_calls += 1;
+                                let filename = kata_engine::safe_fox_filename(entry);
+                                match client.fetch_sgf(&entry.chessid).and_then(|raw| {
+                                    kata_engine::normalize_fox_sgf(&raw, Some(entry))
+                                }) {
+                                    Ok(sgf) => match lib.save(&filename, &sgf, encoding_rs::UTF_8) {
+                                        Ok(()) => {
+                                            done += 1;
+                                            bus.send(AppMsg::FoxDownloadProgress {
+                                                epoch,
+                                                done,
+                                                total,
+                                                skipped,
+                                                failed,
+                                                saved_name: Some(filename),
+                                                open_after: job.open_after && total == 1,
+                                                finished: false,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            failed += 1;
+                                            if failed_ids.len() < 5 {
+                                                failed_ids.push(entry.chessid.clone());
+                                            }
+                                            last_err = Some(e.to_string());
+                                            bus.send(AppMsg::FoxDownloadProgress {
+                                                epoch,
+                                                done,
+                                                total,
+                                                skipped,
+                                                failed,
+                                                saved_name: None,
+                                                open_after: false,
+                                                finished: false,
+                                                error: last_err.clone(),
+                                            });
+                                        }
+                                    },
+                                    Err(e) => {
+                                        failed += 1;
+                                        if failed_ids.len() < 5 {
+                                            failed_ids.push(entry.chessid.clone());
+                                        }
+                                        last_err = Some(e.to_string());
+                                        bus.send(AppMsg::FoxDownloadProgress {
+                                            epoch,
+                                            done,
+                                            total,
+                                            skipped,
+                                            failed,
+                                            saved_name: None,
+                                            open_after: false,
+                                            finished: false,
+                                            error: last_err.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                            let final_err = if !failed_ids.is_empty() {
+                                Some(format!(
+                                    "{} ({})",
+                                    last_err.unwrap_or_default(),
+                                    failed_ids.join(", ")
+                                ))
+                            } else {
+                                last_err
+                            };
+                            bus.send(AppMsg::FoxDownloadProgress {
+                                epoch,
+                                done,
+                                total,
+                                skipped,
+                                failed,
+                                saved_name: None,
+                                open_after: false,
+                                finished: true,
+                                error: final_err,
+                            });
+                        }));
+                        if panic_res.is_err() {
+                            bus_err.send(AppMsg::FoxDownloadProgress {
+                                epoch,
+                                done: 0,
+                                total,
+                                skipped: 0,
+                                failed: total,
+                                saved_name: None,
+                                open_after: false,
+                                finished: true,
+                                error: Some("野狐下载线程异常退出".into()),
+                            });
+                        }
+                    });
+                if let Err(e) = spawned {
+                    self.controller.fox.downloading = false;
+                    self.controller.fox.last_error = Some(e.to_string());
+                }
+            } else {
+                self.controller.fox.downloading = false;
+            }
+        }
+    }
+
     fn poll_ogs_jobs(&mut self) {
         // 1. Anonymous read-only spectator fetch.
         if let Some(game_id) = self.controller.ogs.pending_fetch_game_id.take() {
@@ -1310,7 +1680,9 @@ impl App for KataApp {
             let bus = UiBus::new(self.tx.clone(), app.waker());
             let sink_bus = bus.clone();
             self.controller
-                .attach_engine_sink(Arc::new(move |ev| sink_bus.send(AppMsg::Engine(ev))));
+                .attach_engine_epoch_sink(Arc::new(move |epoch, event| {
+                    sink_bus.send(AppMsg::Engine { epoch, event });
+                }));
             self.bus = Some(bus);
         }
         if self.waker.is_none() {
@@ -1324,7 +1696,9 @@ impl App for KataApp {
         }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                AppMsg::Engine(ev) => self.controller.handle_engine_event(ev),
+                AppMsg::Engine { epoch, event } => {
+                    self.controller.handle_engine_event_for_epoch(epoch, event);
+                }
                 AppMsg::Toast { message, .. } => self.controller.status_message = message,
                 AppMsg::DownloadProgress(progress) => {
                     self.ui.modals.settings.download.progress = Some(progress);
@@ -1462,6 +1836,7 @@ impl App for KataApp {
                 }
                 AppMsg::CoachProbeFinished(res) => {
                     self.controller.coach.probe_running = false;
+                    self.controller.coach.probe_is_error = res.is_err();
                     match res {
                         Ok((summary, models)) => {
                             self.controller.coach.probe_status = Some(summary.clone());
@@ -1471,11 +1846,51 @@ impl App for KataApp {
                             self.controller.set_status_pub(summary);
                         }
                         Err(err) => {
-                            let safe = kata_engine::redact_secrets(&err);
+                            let direct_key = self.controller.config.coach.api_key.trim();
+                            let scrubbed = if direct_key.len() >= 4 {
+                                err.replace(direct_key, "***")
+                            } else {
+                                err
+                            };
+                            let safe = kata_engine::redact_secrets(&scrubbed);
                             self.controller.coach.probe_status = Some(safe.clone());
                             self.controller.set_status_pub(safe);
                         }
                     }
+                }
+                AppMsg::FoxSearchBatch {
+                    epoch,
+                    user,
+                    entries,
+                    done,
+                    truncated,
+                    error,
+                } => {
+                    self.controller
+                        .fox_on_search_batch(epoch, user, entries, done, truncated, error);
+                }
+                AppMsg::FoxDownloadProgress {
+                    epoch,
+                    done,
+                    total,
+                    skipped,
+                    failed,
+                    saved_name,
+                    open_after,
+                    finished,
+                    error,
+                } => {
+                    self.controller.fox_on_download_progress(
+                        epoch,
+                        done,
+                        total,
+                        skipped,
+                        failed,
+                        saved_name,
+                        open_after,
+                        finished,
+                        error,
+                    );
                 }
             }
         }
@@ -1497,14 +1912,14 @@ impl App for KataApp {
         // 1. File dialogs / drag-drop plumbing (unconditional polling first).
         self.poll_file_dialogs(ui);
 
-        // 2. Load a command-line SGF once, on the first frame (upstream
-        // `__main__.py:208-212` loads CLI replays with fast+rewind).
+        // 2. Load a command-line SGF once, on the first frame, honoring the
+        // user's `load_sgf_rewind` preference (default `false`: final move).
         if let Some(path) = self.start_sgf.take() {
             self.controller
                 .dispatch(crate::actions::UserAction::LoadSgfFileWithOptions {
                     path,
                     fast_analysis: true,
-                    rewind: true,
+                    rewind: self.controller.config.general.load_sgf_rewind,
                 });
         }
 
@@ -1513,6 +1928,11 @@ impl App for KataApp {
 
         // 4. Global shortcuts (skipped while a modal is open / typing).
         crate::shortcuts::handle(ui, &mut self.controller, &mut self.ui, modal_was_open);
+
+        // Sync modal state before ticking clocks/PV animations so opening a
+        // sheet/dialog or onboarding tour immediately pauses play clocks and countdown beeps.
+        self.controller.ui_modal_open =
+            modal_was_open || self.ui.modals.has_pending() || self.controller.onboarding.active;
 
         // 5. Clocks + PV animation + contribute spectator advance.
         self.tick(ui);
@@ -1555,7 +1975,11 @@ impl App for KataApp {
                                     vm.clone(),
                                     &mut self.ui.board,
                                 );
-                                controls::playback::playback_bar(ui, &mut self.controller);
+                                controls::playback::playback_bar(
+                                    ui,
+                                    &mut self.controller,
+                                    &mut self.ui,
+                                );
                             });
                         })
                         .second(|ui| {
@@ -1570,7 +1994,7 @@ impl App for KataApp {
                             vm.clone(),
                             &mut self.ui.board,
                         );
-                        controls::playback::playback_bar(ui, &mut self.controller);
+                        controls::playback::playback_bar(ui, &mut self.controller, &mut self.ui);
                     });
                 } else {
                     // Board only, centered and enlarged.
@@ -1599,8 +2023,14 @@ impl App for KataApp {
                     controls::status_bar(ui, &mut self.controller);
                 }
                 modals::declare_all(ui, &mut self.controller, &mut self.ui);
+                let board_rect = self.ui.board.rect;
+                crate::views::onboarding::anchor(&mut self.ui, "board", board_rect);
+                crate::views::onboarding::overlay(ui, &mut self.controller, &mut self.ui);
             });
         self.sidebar_w = sidebar_w;
+        // Flush deferred UI actions BEFORE polling worker launchers so clicks
+        // (e.g. FoxWQ "Review"/"Download"/"Search") start immediately this frame.
+        self.controller.end_deferred_frame();
         self.poll_download_requests();
         self.poll_fetch_list_requests();
         self.poll_coach_jobs();
@@ -1609,7 +2039,7 @@ impl App for KataApp {
         self.poll_update_check();
         self.poll_resource_pack_downloads();
         self.poll_ogs_jobs();
-        self.controller.end_deferred_frame();
+        self.poll_fox_jobs();
         self.flush_pending_sounds();
     }
 
@@ -1646,6 +2076,7 @@ impl App for KataApp {
         if let Some(cancel) = self.controller.ogs.oauth_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
+        self.controller.fox.cancel_all_threads();
         self.controller.coach.running = false;
         self.controller.coach.pending_job = None;
         self.evict_cached_llama_nonblocking();

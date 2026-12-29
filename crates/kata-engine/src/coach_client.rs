@@ -504,6 +504,8 @@ impl std::fmt::Debug for OpenAiCompatClient {
     }
 }
 
+pub use kata_core::is_valid_env_var_name;
+
 impl OpenAiCompatClient {
     pub fn new(cfg: &CoachConfig) -> Result<Self, EngineError> {
         let base_url = validate_base_url_with_lan(&cfg.api_base_url, cfg.allow_lan_http)?;
@@ -513,7 +515,7 @@ impl OpenAiCompatClient {
                 "coach api_model 为空：请填写服务端要求的模型 id".into(),
             ));
         }
-        let api_key = resolve_optional_api_key(&cfg.api_key_env)?;
+        let api_key = resolve_coach_api_key(cfg)?;
         Ok(Self {
             base_url,
             api_key,
@@ -527,7 +529,7 @@ impl OpenAiCompatClient {
     /// `api_model` to be filled in first.
     pub fn for_probe(cfg: &CoachConfig) -> Result<Self, EngineError> {
         let base_url = validate_base_url_with_lan(&cfg.api_base_url, cfg.allow_lan_http)?;
-        let api_key = resolve_optional_api_key(&cfg.api_key_env)?;
+        let api_key = resolve_coach_api_key(cfg)?;
         Ok(Self {
             base_url,
             api_key,
@@ -535,6 +537,16 @@ impl OpenAiCompatClient {
             api_mode: cfg.api_endpoint_mode,
             assistant_prefill: cfg.api_assistant_prefill,
         })
+    }
+
+    /// Scrub both the exact configured key (even for custom prefixes like
+    /// `wk-...`) and standard credential patterns from an error string.
+    fn redact_error(&self, text: &str) -> String {
+        let exact = match self.api_key.as_deref() {
+            Some(key) if key.len() >= 4 => text.replace(key, "***"),
+            _ => text.to_string(),
+        };
+        redact_secrets(&exact)
     }
 
     /// Fetch available model IDs from `GET {base_url}/models`.
@@ -556,12 +568,15 @@ impl OpenAiCompatClient {
         }
         let resp = req
             .call()
-            .map_err(|e| EngineError::Transport(redact_secrets(&format!("探测 {url} 失败: {e}"))))?;
+            .map_err(|e| EngineError::Transport(self.redact_error(&format!("探测 {url} 失败: {e}"))))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(EngineError::Transport(redact_secrets(&format!(
-                "探测 {url} 返回 HTTP {status}"
-            ))));
+            let detail = extract_http_error_detail(resp);
+            let msg = match detail {
+                Some(d) => format!("探测 {url} 返回 HTTP {status}: {d}"),
+                None => format!("探测 {url} 返回 HTTP {status}"),
+            };
+            return Err(EngineError::Transport(self.redact_error(&msg)));
         }
         let mut reader = resp
             .into_body()
@@ -668,13 +683,16 @@ impl CoachTransport for OpenAiCompatClient {
         let resp = http_req
             .send(json_body(&body)?)
             .map_err(|e| {
-                EngineError::Transport(redact_secrets(&format!("OpenAI 接口请求失败: {e}")))
+                EngineError::Transport(self.redact_error(&format!("OpenAI 接口请求失败: {e}")))
             })?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(EngineError::Transport(redact_secrets(&format!(
-                "OpenAI 接口返回 HTTP {status}（{url}）"
-            ))));
+            let detail = extract_http_error_detail(resp);
+            let msg = match detail {
+                Some(d) => format!("OpenAI 接口返回 HTTP {status}（{url}）: {d}"),
+                None => format!("OpenAI 接口返回 HTTP {status}（{url}）"),
+            };
+            return Err(EngineError::Transport(self.redact_error(&msg)));
         }
         let reader = BufReader::new(resp.into_body().into_reader());
         if use_completions {
@@ -791,9 +809,51 @@ pub fn is_loopback_host(url: &str) -> bool {
     })
 }
 
+/// Extract a short, single-line error snippet (<= 160 chars) from a non-2xx
+/// HTTP response body (reads at most 512 bytes). Callers must pass the result
+/// through [`OpenAiCompatClient::redact_error`].
+fn extract_http_error_detail(resp: ureq::http::Response<ureq::Body>) -> Option<String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let _ = resp.into_body().into_reader().take(512).read_to_end(&mut bytes);
+    if bytes.is_empty() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    let extracted = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| raw.into_owned());
+    let compact: String = extracted
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if compact.is_empty() {
+        None
+    } else {
+        Some(compact.chars().take(160).collect())
+    }
+}
+
+/// Resolve the coach API key: prefer direct `cfg.api_key` when non-empty,
+/// otherwise fall back to reading the env var named by `cfg.api_key_env`.
+fn resolve_coach_api_key(cfg: &CoachConfig) -> Result<Option<String>, EngineError> {
+    let direct = cfg.api_key.trim();
+    if !direct.is_empty() {
+        return Ok(Some(direct.to_string()));
+    }
+    resolve_optional_api_key(&cfg.api_key_env)
+}
+
 /// Read an optional API key from the env var named `env_name`. Empty
 /// `env_name` means unauthenticated self-hosted deployment (`Ok(None)`).
-/// Errors mention only the variable NAME — never a key value.
+/// Errors mention only valid variable NAMES — never a key value.
 fn resolve_optional_api_key(env_name: &str) -> Result<Option<String>, EngineError> {
     let name = env_name.trim();
     if name.is_empty() {
@@ -801,13 +861,34 @@ fn resolve_optional_api_key(env_name: &str) -> Result<Option<String>, EngineErro
     }
     match std::env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_string())),
-        Ok(_) => Err(EngineError::InvalidConfig(format!("环境变量 {name} 为空"))),
-        Err(std::env::VarError::NotPresent) => Err(EngineError::InvalidConfig(format!(
-            "环境变量 {name} 未设置（请配置后重启应用）"
-        ))),
-        Err(std::env::VarError::NotUnicode(_)) => Err(EngineError::InvalidConfig(format!(
-            "环境变量 {name} 含非 UTF-8 内容"
-        ))),
+        Ok(_) if is_valid_env_var_name(name) => {
+            Err(EngineError::InvalidConfig(format!("环境变量 {name} 为空")))
+        }
+        Ok(_) => Err(EngineError::InvalidConfig(
+            "检测到「密钥环境变量」中填写的不是合法环境变量名（疑似直接粘贴了 API 密钥），请切换到「直接填写密钥」粘贴"
+                .into(),
+        )),
+        Err(std::env::VarError::NotPresent) => {
+            if is_valid_env_var_name(name) {
+                Err(EngineError::InvalidConfig(format!(
+                    "环境变量 {name} 未设置（请配置后重启应用）"
+                )))
+            } else {
+                Err(EngineError::InvalidConfig(
+                    "检测到「密钥环境变量」中填写的不是合法环境变量名（疑似直接粘贴了 API 密钥），请切换到「直接填写密钥」粘贴"
+                        .into(),
+                ))
+            }
+        }
+        Err(std::env::VarError::NotUnicode(_)) if is_valid_env_var_name(name) => {
+            Err(EngineError::InvalidConfig(format!(
+                "环境变量 {name} 含非 UTF-8 内容"
+            )))
+        }
+        Err(std::env::VarError::NotUnicode(_)) => Err(EngineError::InvalidConfig(
+            "检测到「密钥环境变量」中填写的不是合法环境变量名（疑似直接粘贴了 API 密钥），请切换到「直接填写密钥」粘贴"
+                .into(),
+        )),
     }
 }
 
@@ -1569,5 +1650,57 @@ mod tests {
             "expected Transport error on truncated SSE, got {res:?}"
         );
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn direct_api_key_auth_and_env_var_safety() {
+        assert!(is_valid_env_var_name("DEEPSEEK_API_KEY"));
+        assert!(is_valid_env_var_name("_LOCAL_KEY_2"));
+        assert!(!is_valid_env_var_name(""));
+        assert!(!is_valid_env_var_name("123_KEY"));
+        assert!(!is_valid_env_var_name("wk-fake-secret-99999999"));
+
+        // Raw key accidentally placed in api_key_env must NOT be echoed back.
+        let err = resolve_optional_api_key("wk-fake-secret-99999999").unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("wk-fake-secret"), "{msg}");
+        assert!(msg.contains("直接填写密钥"), "{msg}");
+
+        // Direct api_key works without setting any env var, sends Bearer header,
+        // and masks custom prefixes in Debug and redact_error.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind direct key");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let head = read_http_request(&mut stream);
+            let payload = r#"{"data":[{"id":"agnes-3.0-flash"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            head
+        });
+        let cfg = CoachConfig {
+            api_base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_model: "agnes-3.0-flash".into(),
+            api_key: "wk-fake-secret-99999999".into(),
+            ..CoachConfig::default()
+        };
+        let client = OpenAiCompatClient::new(&cfg).expect("direct key client");
+        assert!(format!("{client:?}").contains("\"***\""));
+        assert!(!format!("{client:?}").contains("wk-fake-secret"));
+        let scrubbed = client.redact_error("echo wk-fake-secret-99999999 failed");
+        assert_eq!(scrubbed, "echo *** failed");
+
+        let probe = OpenAiCompatClient::for_probe(&cfg).expect("direct key probe");
+        let models = probe.list_models().expect("list_models");
+        assert_eq!(models, vec!["agnes-3.0-flash".to_string()]);
+        let head = server.join().unwrap();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer wk-fake-secret-99999999"),
+            "{head}"
+        );
     }
 }

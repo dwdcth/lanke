@@ -101,5 +101,6 @@ fn main() -> Result<(), cpui::Error> {
     };
     app.controller
         .set_config_path(save_path.unwrap_or_else(kata_core::Config::default_config_path));
+    app.controller.maybe_start_first_run_onboarding();
     cpui::run(app.main_window_options(), app)
 }

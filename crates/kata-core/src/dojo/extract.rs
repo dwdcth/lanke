@@ -154,3 +154,73 @@ pub fn extract_mistake_problem(
         srs: SrsCard::default(),
     })
 }
+
+/// Build a self-contained [`DojoProblem`] from the current edited position,
+/// preserving live stones as `AB`/`AW`, `PL`, ROI, user notes, and all
+/// descendant variation branches (including `TE`/`BM`/`DO`/`C[...]`/`N[...]`)
+/// so the Dojo solution-tree judge grades every branch.
+pub fn build_dojo_problem_from_edit(
+    game: &Game,
+    title: String,
+    topic: DojoTopic,
+    rank_label: String,
+) -> Result<DojoProblem, CoreError> {
+    let setup_stones = game.board.stones();
+    if setup_stones.is_empty() {
+        return Err(CoreError::Tsumego("当前棋盘为空，无法收进道场".into()));
+    }
+    let clean_title = title.trim().to_string();
+    let final_title = if clean_title.is_empty() {
+        "自建死活题".to_string()
+    } else {
+        clean_title
+    };
+    let clean_rank = rank_label.trim().to_string();
+    let final_rank = if clean_rank.is_empty() {
+        "-".to_string()
+    } else {
+        clean_rank
+    };
+    let temp_tree = game.build_truncated_setup_tree();
+    let opts = crate::sgf::SgfSaveOptions {
+        save_comments_player: [false, false],
+        save_comments_class: Vec::new(),
+        eval_thresholds: Vec::new(),
+        save_analysis: false,
+        save_marks: true,
+    };
+    let solution_tree_sgf = crate::sgf::serialize_sgf(&temp_tree, &opts);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let id = format!("custom_{}", now_ms);
+    let roi = game
+        .region_of_interest
+        .map(|r| (r.x_min, r.x_max, r.y_min, r.y_max));
+    let first_player = game.next_player();
+    let source_note = {
+        let n = game.node_name(game.current).trim();
+        if n.is_empty() {
+            "由编辑模式自建入库".to_string()
+        } else {
+            format!("自建题目：{n}")
+        }
+    };
+    Ok(DojoProblem {
+        id,
+        title: final_title,
+        topic,
+        rank_label: final_rank,
+        board_size: game.tree.board_size,
+        first_player,
+        komi: game.tree.komi,
+        roi,
+        setup_stones,
+        solution_tree_sgf,
+        source_note,
+        source_game_gen: Some(game.game_gen),
+        lesson_brief: None,
+        srs: SrsCard::default(),
+    })
+}

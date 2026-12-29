@@ -64,6 +64,8 @@ pub struct EngineDraft {
     pub load_fast_analysis: bool,
     pub load_sgf_rewind: bool,
     pub debug_level: i32,
+    pub selected_profile_id: String,
+    pub profile_name_draft: String,
 }
 
 /// AI settings draft: selected strategy + param values keyed `"{strategy}/{param}"`.
@@ -327,6 +329,13 @@ impl SettingsDrafts {
         draft.load_fast_analysis = general.load_fast_analysis;
         draft.load_sgf_rewind = general.load_sgf_rewind;
         draft.debug_level = general.debug_level;
+        draft.selected_profile_id = engine.active_profile_id.clone();
+        draft.profile_name_draft = engine
+            .profiles
+            .iter()
+            .find(|p| p.id == engine.active_profile_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
         // M5-41: refresh the local-asset dropdown candidates on every open.
         draft.katago_candidates = kata_engine::local::discover_local_binaries()
             .into_iter()
@@ -471,7 +480,7 @@ fn path_row(
     let label_w = if lang.is_cjk() { 88.0 } else { 104.0 };
     let (status_label, ok) = status;
     ui.row().gap(8).w_fill().items_center().children(|ui| {
-        ui.text(label).text_sm().w(label_w);
+        ui.text(label).selectable().text_sm().w(label_w);
         let mut buffer = value.clone();
         ui.text_input(&mut buffer)
             .w_fill()
@@ -551,7 +560,140 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
             // Cancelled drafts reload from config on re-open.
             let mut cancelled = false;
             let mut redetect = false;
+            let mut confirm_delete_profile: Option<(String, String)> = None;
             ui.column().gap(8).w_fill().children(|ui| {
+                // Multi-engine profiles bar (snapshot/switch/delete named presets).
+                {
+                    let mut profile_opts: Vec<(String, String)> =
+                        vec![(String::new(), tr_ui(lang, "engine:profile_none"))];
+                    for p in &ctrl.config.engine.profiles {
+                        profile_opts.push((p.id.clone(), p.name.clone()));
+                    }
+                    let mut pending_switch: Option<String> = None;
+                    let mut pending_save: Option<kata_core::EngineProfile> = None;
+                    let mut pending_delete: Option<String> = None;
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .px(8)
+                            .py(6)
+                            .gap(6)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.row().gap(6).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "engine:profiles_title"))
+                                .selectable()
+                                .text_size(11.0)
+                                .font_semibold();
+                            let mut sel = draft.selected_profile_id.clone();
+                            ui.select(&mut sel, &profile_opts).w_fill();
+                            if sel != draft.selected_profile_id {
+                                draft.selected_profile_id = sel.clone();
+                                if let Some(prof) =
+                                    ctrl.config.engine.profiles.iter().find(|p| p.id == sel)
+                                {
+                                    draft.backend = match prof.backend.as_str() {
+                                        "remote" => 1,
+                                        "custom" => 2,
+                                        _ => 0,
+                                    };
+                                    draft.katago = prof.katago.clone();
+                                    draft.model = prof.model.clone();
+                                    draft.human_model = prof.humanlike_model.clone();
+                                    draft.config_path = prof.config.clone();
+                                    draft.remote_url = prof.remote_url.clone();
+                                    draft.altcommand = prof.altcommand.clone();
+                                    draft.visits = prof.max_visits;
+                                    draft.fast_visits = prof.fast_visits;
+                                    draft.max_time = prof.max_time;
+                                    draft.profile_name_draft = prof.name.clone();
+                                }
+                            }
+                            if ui
+                                .button(tr_ui(lang, "engine:profile_switch"))
+                                .small()
+                                .disabled(draft.selected_profile_id.is_empty())
+                                .clicked()
+                            {
+                                pending_switch = Some(draft.selected_profile_id.clone());
+                            }
+                        });
+                        ui.row().gap(6).w_fill().items_center().children(|ui| {
+                            ui.text_input(&mut draft.profile_name_draft)
+                                .w_fill()
+                                .placeholder(tr_ui(lang, "engine:profile_name_hint"));
+                            if ui
+                                .button(tr_ui(lang, "engine:profile_save"))
+                                .small()
+                                .primary()
+                                .disabled(draft.profile_name_draft.trim().is_empty())
+                                .clicked()
+                            {
+                                let backend = match draft.backend {
+                                    1 => "remote".to_string(),
+                                    2 => "custom".to_string(),
+                                    // P2-12: General tab preserves currently configured backend.
+                                    3 => {
+                                        let cur = ctrl.config.engine.backend.trim();
+                                        if cur.is_empty() {
+                                            "local".to_string()
+                                        } else {
+                                            cur.to_string()
+                                        }
+                                    }
+                                    _ => "local".to_string(),
+                                };
+                                pending_save = Some(kata_core::EngineProfile {
+                                    id: String::new(),
+                                    name: draft.profile_name_draft.trim().to_string(),
+                                    backend,
+                                    katago: draft.katago.clone(),
+                                    model: draft.model.clone(),
+                                    humanlike_model: draft.human_model.clone(),
+                                    config: draft.config_path.clone(),
+                                    remote_url: draft.remote_url.clone(),
+                                    altcommand: draft.altcommand.clone(),
+                                    max_visits: draft.visits,
+                                    fast_visits: draft.fast_visits,
+                                    max_time: draft.max_time,
+                                });
+                            }
+                            if ui
+                                .button(tr_ui(lang, "engine:profile_delete"))
+                                .small()
+                                .variant(cpui::ButtonVariant::Danger)
+                                .disabled(draft.selected_profile_id.is_empty())
+                                .clicked()
+                            {
+                                pending_delete = Some(draft.selected_profile_id.clone());
+                            }
+                        });
+                    });
+                    if let Some(prof) = pending_save {
+                        let name = prof.name.clone();
+                        ctrl.dispatch(UserAction::SaveEngineProfile {
+                            name,
+                            profile: Some(prof),
+                        });
+                    }
+                    if let Some(id) = pending_switch {
+                        ctrl.dispatch(UserAction::SwitchEngineProfile(id));
+                    }
+                    if let Some(id) = pending_delete {
+                        let name = ctrl
+                            .config
+                            .engine
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| id.clone());
+                        confirm_delete_profile = Some((id, name));
+                    }
+                }
                 let mut backend = draft.backend;
                 let changed = ui.segmented(&mut backend).children(|group| {
                     group.item(0, tr_key(lang, "engine:tab:local"));
@@ -566,7 +708,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     1 => {
                         let mut url = draft.remote_url.clone();
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "remote_url")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "remote_url")).selectable().text_sm().w(lw);
                             ui.text_input(&mut url)
                                 .w_fill()
                                 .mono()
@@ -577,7 +719,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     2 => {
                         let mut cmd = draft.altcommand.clone();
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "custom_cmd")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "custom_cmd")).selectable().text_sm().w(lw);
                             ui.text_input(&mut cmd).w_fill().mono();
                         });
                         draft.altcommand = cmd;
@@ -585,13 +727,13 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     // M9-24: General settings (upstream popups.kv:320-361).
                     3 => {
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "anim_pv_time")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "anim_pv_time")).selectable().text_sm().w(lw);
                             let mut time = draft.anim_pv_time as f32;
                             ui.number_input(&mut time, 0.05..=10.0).decimals(2).w_fill();
                             draft.anim_pv_time = time.max(0.02) as f64;
                         });
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "anim_pv_moves")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "anim_pv_moves")).selectable().text_sm().w(lw);
                             let mut moves = draft.anim_pv_moves as i64;
                             ui.number_input(&mut moves, 1..=500).w_fill();
                             draft.anim_pv_moves = moves.clamp(1, 500) as usize;
@@ -606,10 +748,10 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         ui.switch(&mut rewind, tr_ui(lang, "load_sgf_rewind"));
                         draft.load_sgf_rewind = rewind;
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "debug_level")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "debug_level")).selectable().text_sm().w(lw);
                             let mut level = draft.debug_level;
                             ui.slider(&mut level, 0..=3).w_fill();
-                            ui.text(format!("{level}")).text_sm().mono().w(16.0);
+                            ui.text(format!("{level}")).selectable().text_sm().mono().w(16.0);
                             draft.debug_level = level;
                         });
                         // Territory overlay style (`ui_state.extra
@@ -634,7 +776,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             _ => 0,
                         };
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ui:ownership-style")).text_sm().w(lw);
+                            ui.text(tr_ui(lang, "ui:ownership-style")).selectable().text_sm().w(lw);
                             let mut style = current_style;
                             ui.select(&mut style, &styles).w_fill();
                             if style != current_style {
@@ -643,6 +785,50 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                     "ownership_style".to_string(),
                                     serde_json::Value::String(key.to_string()),
                                 );
+                                ctrl.persist_config();
+                                ctrl.bump_board();
+                            }
+                        });
+                        // Board appearance theme selector (synced with main menu & top bar).
+                        let current_board_theme =
+                            crate::theme::BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
+                        let theme_opts: Vec<(usize, String)> = crate::theme::BOARD_THEMES
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, (_, theme))| (idx, tr_ui(lang, theme.i18n_key())))
+                            .collect();
+                        let current_theme_idx = crate::theme::BOARD_THEMES
+                            .iter()
+                            .position(|(_, theme)| *theme == current_board_theme)
+                            .unwrap_or(0);
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "board_theme")).selectable().text_sm().w(lw);
+                            let mut selected_theme = current_theme_idx;
+                            ui.select(&mut selected_theme, &theme_opts).w_fill();
+                            if selected_theme != current_theme_idx
+                                && let Some((_, next_theme)) =
+                                    crate::theme::BOARD_THEMES.get(selected_theme)
+                            {
+                                ctrl.config.ui_state.board_theme = next_theme.key().to_string();
+                                ctrl.persist_config();
+                                ctrl.bump_board();
+                            }
+                        });
+                        // Language selector (moved from top bar into Settings).
+                        let lang_opts: Vec<(usize, String)> = Lang::ALL
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, l)| (idx, l.native_name().to_string()))
+                            .collect();
+                        let current_lang_idx = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
+                        ui.row().gap(8).w_fill().items_center().children(|ui| {
+                            ui.text(tr_key(lang, "menu:lang")).selectable().text_sm().w(lw);
+                            let mut selected_lang = current_lang_idx;
+                            ui.select(&mut selected_lang, &lang_opts).w_fill();
+                            if selected_lang != current_lang_idx
+                                && let Some(&next_lang) = Lang::ALL.get(selected_lang)
+                            {
+                                ctrl.config.general.lang = next_lang.code().to_string();
                                 ctrl.persist_config();
                                 ctrl.bump_board();
                             }
@@ -706,7 +892,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 .collect();
                             if !katago_options.is_empty() {
                                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                                    ui.text(tr_ui(lang, "engine:local-binaries"))
+                                    ui.text(tr_ui(lang, "engine:local-binaries")).selectable()
                                         .text_sm()
                                         .w(lw);
                                     let mut picked = draft.katago.clone();
@@ -724,7 +910,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 .collect();
                             if !model_options.is_empty() {
                                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                                    ui.text(tr_ui(lang, "engine:local-models")).text_sm().w(lw);
+                                    ui.text(tr_ui(lang, "engine:local-models")).selectable().text_sm().w(lw);
                                     let mut picked = draft.model.clone();
                                     ui.select(&mut picked, &model_options).w_fill();
                                     if picked != draft.model && !picked.is_empty() {
@@ -771,14 +957,14 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             )
                             .children(|ui| {
                                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                                    ui.text(tr_ui(lang, "engine_download"))
+                                    ui.text(tr_ui(lang, "engine_download")).selectable()
                                         .text_sm()
                                         .font_semibold();
                                     ui.spacer();
                                     // M5-38: refresh the newest training-network list
                                     // from katagotraining.org in the background.
                                     if dl.fetch_running {
-                                        ui.text(tr_ui(lang, "engine:fetching"))
+                                        ui.text(tr_ui(lang, "engine:fetching")).selectable()
                                             .text_size(11.0)
                                             .muted();
                                     } else if ui
@@ -788,7 +974,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                     {
                                         dl.fetch_requested = true;
                                     }
-                                    ui.text(tr_ui(lang, "dl:mirror-note"))
+                                    ui.text(tr_ui(lang, "dl:mirror-note")).selectable()
                                         .text_size(11.0)
                                         .muted()
                                         .tooltip(tr_ui(lang, "dl:mirror-tip"));
@@ -801,7 +987,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                         "{}: {}",
                                         tr_ui(lang, "engine:remote-newest"),
                                         names
-                                    ))
+                                    )).selectable()
                                     .text_size(11.0)
                                     .muted()
                                     .truncate()
@@ -810,7 +996,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 // Label width `lw - 12` + 12px card padding = `lw`, aligning
                                 // the dropdown cleanly with the form inputs above and below.
                                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                                    ui.text(tr_ui(lang, "main_model")).text_sm().w(lw - 12.0);
+                                    ui.text(tr_ui(lang, "main_model")).selectable().text_sm().w(lw - 12.0);
                                     let mut selected = dl.selected_model_id.clone();
                                     ui.select(&mut selected, &model_options)
                                         .w_fill()
@@ -845,7 +1031,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                     }
                                 });
                                 if let Some(p) = &dl.progress {
-                                    ui.text(format_download_status(p, lang))
+                                    ui.text(format_download_status(p, lang)).selectable()
                                         .text_size(11.0)
                                         .muted()
                                         .truncate();
@@ -859,12 +1045,12 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                     };
                                     ui.progress(frac);
                                 } else if let Some(err) = &dl.last_error {
-                                    ui.text(err.clone())
+                                    ui.text(err.clone()).selectable()
                                         .text_size(11.0)
                                         .text_color(t.danger)
                                         .truncate();
                                 } else if let Some(summary) = &dl.last_summary {
-                                    ui.text(summary.clone())
+                                    ui.text(summary.clone()).selectable()
                                         .text_size(11.0)
                                         .text_color(t.success)
                                         .truncate();
@@ -875,19 +1061,19 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
                 ui.separator();
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_visits")).text_sm().w(lw);
+                    ui.text(tr_ui(lang, "max_visits")).selectable().text_sm().w(lw);
                     let mut visits = draft.visits as i64;
                     ui.number_input(&mut visits, 1..=1_000_000).w_fill();
                     draft.visits = visits.clamp(1, 1_000_000) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "fast_visits")).text_sm().w(lw);
+                    ui.text(tr_ui(lang, "fast_visits")).selectable().text_sm().w(lw);
                     let mut fast = draft.fast_visits as i64;
                     ui.number_input(&mut fast, 1..=100_000).w_fill();
                     draft.fast_visits = fast.clamp(1, 100_000) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_time_s")).text_sm().w(lw);
+                    ui.text(tr_ui(lang, "max_time_s")).selectable().text_sm().w(lw);
                     let mut max_time = draft.max_time as f32;
                     ui.number_input(&mut max_time, 1.0..=600.0)
                         .decimals(1)
@@ -895,7 +1081,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     draft.max_time = max_time as f64;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "wide_root_noise")).text_sm().w(lw);
+                    ui.text(tr_ui(lang, "wide_root_noise")).selectable().text_sm().w(lw);
                     let mut noise = draft.wide_root_noise as f32;
                     ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
                     draft.wide_root_noise = noise as f64;
@@ -955,6 +1141,15 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     }
                 });
             });
+            if let Some((id, name)) = confirm_delete_profile {
+                state.modals.pending_confirm = Some(
+                    crate::views::modals::tree_zoom::ConfirmAction::DeleteEngineProfile {
+                        id,
+                        name,
+                    },
+                );
+                state.modals.request(ModalId::Confirm);
+            }
             // Reset a cancelled draft so re-opening reloads from config +
             // auto-detection instead of showing the abandoned edits (P1-11).
             if cancelled {
@@ -1043,7 +1238,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 || kata_engine::local::env_file_override(&["KATAGO_HUMAN_MODEL"]).is_some();
             let draft = &mut state.modals.settings.ai;
             if metadata.is_empty() {
-                ui.text(tr_ui(lang, "no_tunable_params")).text_sm().muted();
+                ui.text(tr_ui(lang, "no_tunable_params")).selectable().text_sm().muted();
                 ui.row().gap(8).w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {
                         ui.close_dialog(DLG_AI);
@@ -1060,7 +1255,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
             ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
                 // Strategy selector row.
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "aistrategy")).text_sm().w(lw);
+                    ui.text(tr_key(lang, "aistrategy")).selectable().text_sm().w(lw);
                     let mut selected = draft.selected.clone();
                     ui.select(&mut selected, &options).w_fill();
                     draft.selected = selected;
@@ -1074,7 +1269,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     .map(|r| kata_ai::format_rank_label(r, lang))
                     .unwrap_or_else(|| "-".to_string());
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_key(lang, "estimated strength")).text_sm().w(lw);
+                    ui.text(tr_key(lang, "estimated strength")).selectable().text_sm().w(lw);
                     crate::cpui_compat::badge_pill(ui, &rank, t.accent, t.foreground);
                     if selected_meta.is_some_and(|m| m.uses_human_model) && !has_human_model {
                         crate::cpui_compat::badge_pill(
@@ -1098,7 +1293,7 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(help_text).text_size(11.5).muted();
+                        ui.text(help_text).selectable().text_size(11.5).muted();
                     });
                 }
                 // Parameters card (key properties sorted first, scrollable > 4).
@@ -1116,18 +1311,18 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                     )
                     .children(|ui| {
                         ui.row().w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "strength_params"))
+                            ui.text(tr_ui(lang, "strength_params")).selectable()
                                 .text_sm()
                                 .font_semibold();
                             ui.spacer();
                             if sorted_params.is_empty() {
-                                ui.text(tr_ui(lang, "no_tunable_params"))
+                                ui.text(tr_ui(lang, "no_tunable_params")).selectable()
                                     .text_size(11.0)
                                     .muted();
                             }
                         });
                         if sorted_params.is_empty() {
-                            ui.text(tr_ui(lang, "empty_params_note"))
+                            ui.text(tr_ui(lang, "empty_params_note")).selectable()
                                 .text_size(11.5)
                                 .muted();
                         } else {
@@ -1219,40 +1414,47 @@ fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 }
 
 fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &ParamSpec, lang: Lang) {
+    render_ai_param_row(ui, &mut draft.values, strategy, param, lang);
+}
+
+pub(super) fn render_ai_param_row(
+    ui: &mut Ui<'_>,
+    values: &mut BTreeMap<String, serde_json::Value>,
+    strategy: &str,
+    param: &ParamSpec,
+    lang: Lang,
+) {
     let key = format!("{strategy}/{}", param.key);
     let label = kata_core::tr(lang, param.label_key);
     match &param.kind {
         ParamKind::Bool => {
-            let mut value = draft
-                .values
+            let mut value = values
                 .get(&key)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             ui.switch(&mut value, &label);
-            draft.values.insert(key, serde_json::json!(value));
+            values.insert(key, serde_json::json!(value));
         }
         ParamKind::Float { min, max, step } => {
-            let mut value = draft
-                .values
+            let mut value = values
                 .get(&key)
                 .and_then(|v| v.as_f64())
                 .unwrap_or(param.default.as_f64().unwrap_or(*min))
                 as f32;
             let range_tip = format!("{min:.2}–{max:.2}");
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(label).text_sm().w(116.0).tooltip(range_tip);
+                ui.text(label).selectable().text_sm().w(116.0).tooltip(range_tip);
                 ui.slider(&mut value, (*min as f32)..=(*max as f32))
                     .step(*step as f32)
                     .w_fill();
                 ui.row().w(64.0).justify_end().children(|ui| {
-                    ui.text(format!("{value:.2}")).text_sm().mono();
+                    ui.text(format!("{value:.2}")).selectable().text_sm().mono();
                 });
             });
-            draft.values.insert(key, serde_json::json!(value as f64));
+            values.insert(key, serde_json::json!(value as f64));
         }
         ParamKind::Int { min, max, step } => {
-            let mut value = draft
-                .values
+            let mut value = values
                 .get(&key)
                 .and_then(|v| v.as_f64())
                 .unwrap_or_else(|| param.default.as_f64().unwrap_or(*min as f64))
@@ -1260,20 +1462,19 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
             let mut slider_val = value as f32;
             let range_tip = format!("{min}–{max}");
             ui.row().gap(8).w_fill().items_center().children(|ui| {
-                ui.text(label).text_sm().w(116.0).tooltip(range_tip);
+                ui.text(label).selectable().text_sm().w(116.0).tooltip(range_tip);
                 ui.slider(&mut slider_val, (*min as f32)..=(*max as f32))
                     .step((*step).max(1) as f32)
                     .w_fill();
                 value = (slider_val.round() as i64).clamp(*min, *max);
                 ui.row().w(64.0).justify_end().children(|ui| {
-                    ui.text(format!("{value}")).text_sm().mono();
+                    ui.text(format!("{value}")).selectable().text_sm().mono();
                 });
             });
-            draft.values.insert(key, serde_json::json!(value));
+            values.insert(key, serde_json::json!(value));
         }
         ParamKind::Choice(options) => {
-            let current = draft
-                .values
+            let current = values
                 .get(&key)
                 .cloned()
                 .unwrap_or_else(|| param.default.clone());
@@ -1289,16 +1490,16 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                 let max_idx = (options.len() - 1) as f32;
                 let mut selection = index;
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(label).text_sm().w(116.0);
+                    ui.text(label).selectable().text_sm().w(116.0);
                     ui.slider(&mut slider_val, 0.0..=max_idx).step(1.0).w_fill();
                     selection = (slider_val.round() as usize).min(options.len() - 1);
                     let readout = localize_choice_label(lang, &options[selection].1);
                     ui.row().w(64.0).justify_end().children(|ui| {
-                        ui.text(readout).text_sm().mono();
+                        ui.text(readout).selectable().text_sm().mono();
                     });
                 });
                 if let Some(v) = option_values.get(selection) {
-                    draft.values.insert(key, v.clone());
+                    values.insert(key, v.clone());
                 }
             } else {
                 let readout = options
@@ -1306,12 +1507,12 @@ fn param_row(ui: &mut Ui<'_>, draft: &mut AiDraft, strategy: &str, param: &Param
                     .map(|(_, l)| localize_choice_label(lang, l))
                     .unwrap_or_default();
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(label).text_sm().w(116.0);
+                    ui.text(label).selectable().text_sm().w(116.0);
                     ui.spacer();
-                    ui.text(readout).text_sm().mono();
+                    ui.text(readout).selectable().text_sm().mono();
                 });
                 if let Some(v) = option_values.first() {
-                    draft.values.insert(key, v.clone());
+                    values.insert(key, v.clone());
                 }
             }
         }
@@ -1326,7 +1527,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
             let draft = &mut state.modals.settings.teacher;
             ui.column().gap(10).w_fill().children(|ui| {
                 ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
-                    ui.text(tr_ui(lang, "eval_thresholds_hdr"))
+                    ui.text(tr_ui(lang, "eval_thresholds_hdr")).selectable()
                         .text_sm()
                         .font_semibold();
                     // Compact single-row per tier keyed by index so all 6 tiers +
@@ -1335,13 +1536,13 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     for i in 0..len {
                         ui.key(i, |ui| {
                             ui.row().gap(6).w_fill().items_center().children(|ui| {
-                                ui.text(format!("{}{}", tr_ui(lang, "tier"), i + 1))
+                                ui.text(format!("{}{}", tr_ui(lang, "tier"), i + 1)).selectable()
                                     .text_sm()
                                     .w(34.0);
                                 let mut value = draft.thresholds[i] as f32;
                                 ui.slider(&mut value, 0.0..=20.0).step(0.5).w_fill();
                                 draft.thresholds[i] = value as f64;
-                                ui.text(format!("{value:>4.1}")).text_sm().mono().w(34.0);
+                                ui.text(format!("{value:>4.1}")).selectable().text_sm().mono().w(34.0);
                                 let mut prompts =
                                     draft.undo_prompts.get(i).copied().unwrap_or(0.0) as f32;
                                 ui.number_input(&mut prompts, 0.0..=3.0).decimals(1).w(68);
@@ -1364,7 +1565,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     }
                     ui.separator();
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "show_last_n")).text_sm().w(148.0);
+                        ui.text(tr_ui(lang, "show_last_n")).selectable().text_sm().w(148.0);
                         let mut last = draft.eval_show_last as i64;
                         ui.number_input(&mut last, 1..=100).w_fill();
                         draft.eval_show_last = last.clamp(1, 100) as usize;
@@ -1381,13 +1582,13 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         (5, tr_key(lang, "top_move_nothing")),
                     ];
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "top_move_primary")).text_sm().w(120.0);
+                        ui.text(tr_ui(lang, "top_move_primary")).selectable().text_sm().w(120.0);
                         let mut primary = draft.top_moves_show;
                         ui.select(&mut primary, &displays).w_fill();
                         draft.top_moves_show = primary;
                     });
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "top_move_secondary"))
+                        ui.text(tr_ui(lang, "top_move_secondary")).selectable()
                             .text_sm()
                             .w(120.0);
                         let mut secondary = draft.top_moves_show_secondary;
@@ -1410,13 +1611,13 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         (1, tr_ui(lang, "teacher:theme-colourblind")),
                     ];
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "teacher:theme")).text_sm().w(120.0);
+                        ui.text(tr_ui(lang, "teacher:theme")).selectable().text_sm().w(120.0);
                         let mut theme = draft.theme_index;
                         ui.select(&mut theme, &themes).w_fill();
                         draft.theme_index = theme;
                     });
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "teacher:low_visits"))
+                        ui.text(tr_ui(lang, "teacher:low_visits")).selectable()
                             .text_sm()
                             .w(120.0);
                         let mut low = draft.low_visits as i64;

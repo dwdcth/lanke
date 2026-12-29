@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kata_core::{
-    AnalysisResponse, AppMode, Color, Config, Coord, Move, MoveInfo, RecordLibrary, RootInfo,
-    mainline_sig,
+    AnalysisResponse, AppMode, Color, Config, Coord, Move, MoveInfo, NodeId, RecordLibrary,
+    RootInfo, mainline_sig,
 };
 use kata_engine::mock::MockOutcome;
 use kata_engine::{EngineEvent, MockEngine};
@@ -1123,5 +1123,530 @@ fn records_trash_list_restore_purge_and_empty_roundtrip() {
     assert_eq!(ctrl.records.trash_entries.len(), 1);
     ctrl.dispatch(UserAction::EmptyRecordsTrash);
     assert!(ctrl.records.trash_entries.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn update_coach_config_clears_stale_error_and_probe_status() {
+    let mut ctrl = isolated_controller();
+    ctrl.coach.last_error = Some("old error".into());
+    ctrl.coach.probe_status = Some("old probe error".into());
+    ctrl.coach.probe_is_error = true;
+    let next = kata_core::CoachConfig {
+        backend: kata_core::CoachBackend::OpenAiCompat,
+        api_base_url: "https://api.example.com/v1".into(),
+        api_model: "agnes-3.0-flash".into(),
+        api_key: "wk-fake-secret-99999999".into(),
+        ..kata_core::CoachConfig::default()
+    };
+    ctrl.dispatch(UserAction::UpdateCoachConfig(next));
+    assert_eq!(ctrl.coach.last_error, None);
+    assert_eq!(ctrl.coach.probe_status, None);
+    assert!(!ctrl.coach.probe_is_error);
+}
+
+#[test]
+fn contextual_coach_actions_and_update_shortcuts() {
+    let dir = temp_dir("coach_contexts_shortcuts");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+    ctrl.config.coach.api_base_url = "https://api.example.com/v1".into();
+    ctrl.config.coach.api_model = "agnes-3.0-flash".into();
+    ctrl.config.coach.api_key = "wk-fake-secret-99999999".into();
+
+    // 1. Seed a main-game move explanation in saved_entries to ensure non-move contexts never overwrite it.
+    let _ = ctrl.game.play(Move::play(Color::Black, 3, 3), true);
+    let m1 = ctrl.game.current;
+    ctrl.coach.saved_game_gen = ctrl.game.game_gen;
+    ctrl.coach.saved_entries.insert(m1, "MAIN MOVE COMMENT".into());
+
+    // 2. Dojo context + smart routing.
+    ctrl.dispatch(UserAction::RefreshDojo);
+    let first_id = ctrl.dojo.problems[0].id.clone();
+    ctrl.dispatch(UserAction::OpenDojoProblem(first_id));
+    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+    ctrl.dispatch(UserAction::ExplainContextSmart);
+    assert_eq!(ctrl.coach.context_kind, crate::controller::CoachContextKind::Dojo);
+    assert!(!ctrl.coach.save_to_node);
+    assert!(ctrl.coach.pending_job.is_some());
+    ctrl.coach.pending_job = None;
+    ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+
+    // 3. Joseki context.
+    let catalog = ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
+    let entry = catalog.into_iter().next().expect("joseki catalog");
+    ctrl.dispatch(UserAction::ExploreJosekiOpening {
+        family: entry.family,
+        label: entry.label,
+        moves: entry.setup_moves,
+    });
+    ctrl.dispatch(UserAction::ExplainContextSmart);
+    assert_eq!(ctrl.coach.context_kind, crate::controller::CoachContextKind::Joseki);
+    assert!(!ctrl.coach.save_to_node);
+    assert!(ctrl.coach.pending_job.is_some());
+    ctrl.coach.pending_job = None;
+    ctrl.dispatch(UserAction::StopJosekiExplore);
+
+    // 4. Draft comparison context.
+    ctrl.dispatch(UserAction::ToggleDraftMode);
+    let _ = ctrl.game.play(Move::play(Color::White, 15, 15), true);
+    ctrl.dispatch(UserAction::ExplainContextSmart);
+    assert_eq!(ctrl.coach.context_kind, crate::controller::CoachContextKind::Draft);
+    assert!(!ctrl.coach.save_to_node);
+    assert!(ctrl.coach.pending_job.is_some());
+    ctrl.coach.pending_job = None;
+    ctrl.dispatch(UserAction::ToggleDraftMode);
+
+    // 5. Game summary context.
+    ctrl.dispatch(UserAction::ExplainGameSummary);
+    assert_eq!(ctrl.coach.context_kind, crate::controller::CoachContextKind::GameSummary);
+    assert!(!ctrl.coach.save_to_node);
+    assert!(ctrl.coach.pending_job.is_some());
+    assert_eq!(
+        ctrl.coach.saved_entries.get(&m1).map(String::as_str),
+        Some("MAIN MOVE COMMENT")
+    );
+
+    // 6. UpdateShortcuts persists map into config.
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("open_dojo".into(), "f11".into());
+    ctrl.dispatch(UserAction::UpdateShortcuts(map));
+    assert_eq!(ctrl.config.shortcuts.get("open_dojo").map(String::as_str), Some("f11"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dojo_hint_view_covers_solving_solved_failed_ko_no_preset_and_filters_off_tree() {
+    use crate::controller::{DojoHintBranchKind, DojoHintMode};
+
+    let dir = temp_dir("dojo_hint_view");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(UserAction::RefreshDojo);
+
+    let e6 = Move::from_gtp("E6", Color::Black).unwrap().coords.unwrap();
+    let d4 = Move::from_gtp("D4", Color::Black).unwrap().coords.unwrap();
+    let a1 = Move::from_gtp("A1", Color::Black).unwrap().coords.unwrap();
+
+    // 1. Solving lesson_01_capture shows E6 & D4 as playable preset moves.
+    ctrl.dispatch(UserAction::OpenDojoProblem("lesson_01_capture".into()));
+    let h1 = ctrl.dojo_hint_view().expect("hint view at root");
+    assert_eq!(h1.mode, DojoHintMode::TryMoves);
+    let gtps: Vec<&str> = h1.playable_moves.iter().map(|(_, g)| g.as_str()).collect();
+    assert_eq!(gtps, vec!["E6", "D4"]);
+
+    // 2. Playing an off-tree guess appends to active_tree but must NOT leak into hints.
+    ctrl.dispatch(UserAction::PlayDojoMove(a1));
+    let h2 = ctrl.dojo_hint_view().expect("hint view after off-tree move");
+    assert_eq!(h2.mode, DojoHintMode::TryMoves);
+    let gtps2: Vec<&str> = h2.playable_moves.iter().map(|(_, g)| g.as_str()).collect();
+    assert_eq!(gtps2, vec!["E6", "D4"]);
+
+    // 3. Reset & play correct move E6 -> Solved mode with reference branches and stripped tags.
+    ctrl.dispatch(UserAction::ResetDojoProblem);
+    ctrl.dispatch(UserAction::PlayDojoMove(e6));
+    assert!(matches!(
+        ctrl.dojo.last_verdict,
+        Some(kata_ai::DojoVerdict::Solved { .. })
+    ));
+    let h3 = ctrl.dojo_hint_view().expect("hint view after solve");
+    assert_eq!(h3.mode, DojoHintMode::Solved);
+    assert!(h3.playable_moves.is_empty());
+    assert_eq!(h3.reference_branches.len(), 2);
+    assert_eq!(h3.reference_branches[0].gtp, "E6");
+    assert_eq!(h3.reference_branches[0].kind, DojoHintBranchKind::Solved);
+    assert!(h3.reference_branches[0].is_played);
+    assert!(!h3.reference_branches[0].note.starts_with("【正解】"));
+    assert_eq!(h3.reference_branches[1].gtp, "D4");
+    assert_eq!(h3.reference_branches[1].kind, DojoHintBranchKind::Failed);
+    assert!(!h3.reference_branches[1].is_played);
+    assert!(!h3.reference_branches[1].note.starts_with("【失败】"));
+
+    // 4. Reset & play wrong in-tree move D4 -> FailedLeaf mode with reference branches.
+    ctrl.dispatch(UserAction::ResetDojoProblem);
+    ctrl.dispatch(UserAction::PlayDojoMove(d4));
+    assert!(matches!(
+        ctrl.dojo.last_verdict,
+        Some(kata_ai::DojoVerdict::Failed { .. })
+    ));
+    let h4 = ctrl.dojo_hint_view().expect("hint view on failed leaf");
+    assert_eq!(h4.mode, DojoHintMode::FailedLeaf);
+    assert!(h4.playable_moves.is_empty());
+    assert_eq!(h4.reference_branches.len(), 2);
+    assert_eq!(h4.reference_branches[0].kind, DojoHintBranchKind::Solved);
+    assert!(!h4.reference_branches[0].is_played);
+    assert_eq!(h4.reference_branches[1].kind, DojoHintBranchKind::Failed);
+    assert!(h4.reference_branches[1].is_played);
+
+    // 5. Ko terminal node on builtin_ko_01_corner.
+    ctrl.dispatch(UserAction::OpenDojoProblem("builtin_ko_01_corner".into()));
+    ctrl.dispatch(UserAction::PlayDojoMove(a1));
+    assert!(matches!(
+        ctrl.dojo.last_verdict,
+        Some(kata_ai::DojoVerdict::Ko { .. })
+    ));
+    let h5 = ctrl.dojo_hint_view().expect("hint view on ko terminal");
+    assert_eq!(h5.mode, DojoHintMode::KoTerminal);
+    assert!(h5.playable_moves.is_empty());
+    assert_eq!(h5.reference_branches.len(), 2);
+    assert_eq!(h5.reference_branches[0].kind, DojoHintBranchKind::Ko);
+    assert!(h5.reference_branches[0].is_played);
+    assert!(!h5.reference_branches[0].note.starts_with("【劫】"));
+
+    // 6. Preset-free classical pack problem -> NoPresetTree.
+    ctrl.dispatch(UserAction::LoadBuiltinClassicPack("xxqj".into()));
+    ctrl.dispatch(UserAction::OpenDojoProblem("xxqj-001".into()));
+    let h6 = ctrl.dojo_hint_view().expect("hint view without preset tree");
+    assert_eq!(h6.mode, DojoHintMode::NoPresetTree);
+    assert!(h6.playable_moves.is_empty());
+    assert!(h6.reference_branches.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_leaks_frozen_across_dojo_joseki_draft_modals_and_new_game() {
+    use crate::actions::NewGameParams;
+    use crate::controller::ClockSound;
+    use kata_core::{BoardSize, PlayerType, Ruleset};
+
+    let dir = temp_dir("background_leaks");
+    let mut ctrl = isolated_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.mode = AppMode::Play;
+    ctrl.config.timer.main_time = 0;
+    ctrl.config.timer.byo_length = 10;
+    ctrl.config.timer.byo_periods = 3;
+    ctrl.config.timer.minimal_use = 5;
+    ctrl.reset_clocks();
+
+    // Baseline: play clock counts down and emits Countdown beep on integer boundary.
+    assert!(ctrl.is_play_clock_running());
+    let _ = ctrl.tick_timers(0.5);
+    assert_eq!(ctrl.tick_timers(0.5), ClockSound::Countdown);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+
+    // 1. Dojo board mode freezes clock & beeps.
+    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+    assert!(ctrl.dojo.board_mode);
+    assert!(!ctrl.is_play_clock_running());
+    assert_eq!(ctrl.tick_timers(5.0), ClockSound::None);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+    assert_eq!(ctrl.clocks[Color::Black.index()].byo_periods_left, 3);
+    ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+    assert!(ctrl.is_play_clock_running());
+
+    // 2. Open modal/sheet freezes clock & beeps.
+    ctrl.ui_modal_open = true;
+    assert!(!ctrl.is_play_clock_running());
+    assert_eq!(ctrl.tick_timers(5.0), ClockSound::None);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+    ctrl.ui_modal_open = false;
+
+    // 3. Joseki drill freezes clock & beeps.
+    ctrl.dispatch(UserAction::StartJosekiDrill(Some("星位".into())));
+    assert!(ctrl.joseki.drill.is_some());
+    assert!(!ctrl.is_play_clock_running());
+    assert_eq!(ctrl.tick_timers(5.0), ClockSound::None);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+    ctrl.dispatch(UserAction::StopJosekiDrill);
+
+    // 4. Joseki explore freezes clock & beeps.
+    ctrl.dispatch(UserAction::ExploreJosekiOpening {
+        family: "星位占角".into(),
+        label: "星位".into(),
+        moves: vec![(Coord::new(15, 15), Color::Black)],
+    });
+    assert!(ctrl.joseki.explore_mode);
+    assert!(!ctrl.is_play_clock_running());
+    assert_eq!(ctrl.tick_timers(5.0), ClockSound::None);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+    ctrl.dispatch(UserAction::StopJosekiExplore);
+
+    // 5. Draft mode freezes clock, bypasses minimal_use, and never resets real byo-yomi clock.
+    ctrl.dispatch(UserAction::ToggleDraftMode);
+    assert!(ctrl.game.is_in_draft());
+    assert!(!ctrl.is_play_clock_running());
+    assert_eq!(ctrl.tick_timers(5.0), ClockSound::None);
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6);
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    assert_eq!(ctrl.game.tree.nodes.len(), 2, "minimal_use must not block draft moves");
+    assert!(
+        (ctrl.clocks[Color::Black.index()].byo_left - 9.0).abs() < 1e-6,
+        "draft move must not reset real byo-yomi clock"
+    );
+    ctrl.dispatch(UserAction::ToggleDraftMode);
+    assert!(ctrl.is_play_clock_running());
+
+    // 6. Entering Dojo board mode suspends selfplay/pondering/pending AI/PV animation,
+    //    and late analysis events produce zero main-game moves or sounds.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mock = Arc::new(MockEngine::new(Arc::new(move |ev| {
+        let _ = tx.send(ev);
+    })));
+    ctrl.install_engine(mock);
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    let _ = ctrl.take_pending_sounds();
+    let saved_node = ctrl.game.current;
+    let saved_nodes = ctrl.game.tree.nodes.len();
+    ctrl.selfplaying = true;
+    ctrl.pondering = true;
+    ctrl.pending_ai_node = Some(saved_node);
+    ctrl.animating_pv = Some(vec![Move::play(Color::White, 15, 15)]);
+    ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+    assert!(!ctrl.selfplaying);
+    assert!(!ctrl.pondering);
+    assert!(ctrl.pending_ai_node.is_none());
+    assert!(ctrl.animating_pv.is_none());
+    while let Ok(ev) = rx.try_recv() {
+        ctrl.handle_engine_event(ev);
+    }
+    assert_eq!(ctrl.game.tree.nodes.len(), saved_nodes);
+    assert!(ctrl.take_pending_sounds().is_empty());
+
+    // 7. Hidden main game is protected from playback/shortcut actions in Dojo board mode,
+    //    while RotateBoard still works.
+    let saved_rot = ctrl.rotation;
+    ctrl.dispatch(UserAction::Resign);
+    ctrl.dispatch(UserAction::Pass);
+    ctrl.dispatch(UserAction::Undo(1));
+    ctrl.dispatch(UserAction::RequestAiMove);
+    ctrl.dispatch(UserAction::SelfplayToEnd);
+    ctrl.dispatch(UserAction::TogglePonder);
+    ctrl.dispatch(UserAction::RequestProgressiveHint);
+    assert!(ctrl.game.end_result().is_none());
+    assert_eq!(ctrl.game.current, saved_node);
+    assert!(!ctrl.selfplaying);
+    assert!(!ctrl.pondering);
+    ctrl.dispatch(UserAction::RotateBoard);
+    assert_eq!(ctrl.rotation, (saved_rot + 1) % 4);
+    ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+
+    // 8. NewGame resets burned clocks, timer_paused, and selfplaying.
+    assert_eq!(ctrl.tick_timers(4.5), ClockSound::Countdown);
+    assert!((ctrl.clocks[Color::White.index()].byo_left - 5.5).abs() < 1e-6);
+    ctrl.timer_paused = true;
+    ctrl.selfplaying = true;
+    ctrl.dispatch(UserAction::NewGame(NewGameParams {
+        board_size: BoardSize::square(19),
+        komi: 7.5,
+        handicap: 0,
+        ruleset: Ruleset::Chinese,
+        black_type: PlayerType::Human,
+        white_type: PlayerType::Human,
+        black_subtype: String::new(),
+        white_subtype: String::new(),
+        black_name: None,
+        white_name: None,
+    }));
+    assert!((ctrl.clocks[Color::Black.index()].byo_left - 10.0).abs() < 1e-6);
+    assert_eq!(ctrl.clocks[Color::Black.index()].byo_periods_left, 3);
+    assert!((ctrl.clocks[Color::White.index()].byo_left - 10.0).abs() < 1e-6);
+    assert_eq!(ctrl.clocks[Color::White.index()].byo_periods_left, 3);
+    assert!(!ctrl.timer_paused);
+    assert!(!ctrl.selfplaying);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn holistic_audit_p0_p1_p2_regressions() {
+    use crate::actions::NewGameParams;
+    use kata_core::{BoardSize, PlayerType, Ruleset};
+
+    let dir = temp_dir("audit_fixes");
+    let rec_dir = dir.join("records");
+    let dojo_dir = dir.join("dojo");
+    let mut ctrl = isolated_controller();
+    ctrl.records.dir_override = Some(rec_dir.clone());
+    ctrl.dojo.dir_override = Some(dojo_dir.clone());
+
+    // 1. P1-1: cross-instance engine event veto + post-teardown drop.
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mock = Arc::new(MockEngine::new(Arc::new(move |ev| {
+        let _ = tx.send(ev);
+    })));
+    ctrl.install_engine(mock);
+    let cur_epoch = ctrl.engine_instance_epoch;
+    let stale_ev = EngineEvent::AnalysisResult {
+        query_id: kata_engine::QueryId("stale".into()),
+        node_id: NodeId(0),
+        generation: 0,
+        response: Box::new(AnalysisResponse {
+            id: "stale".into(),
+            root_info: Some(RootInfo {
+                current_player: "B".into(),
+                score_lead: 99.0,
+                winrate: 0.99,
+                visits: 500,
+                ..RootInfo::default()
+            }),
+            ..AnalysisResponse::default()
+        }),
+        partial: false,
+        refine_move: None,
+        find_alternatives: false,
+        region_of_interest: None,
+        ai_request_id: None,
+    };
+    ctrl.handle_engine_event_for_epoch(cur_epoch.wrapping_sub(1), stale_ev.clone());
+    assert!(ctrl.game.tree.node(NodeId(0)).analysis.score().is_none());
+    ctrl.coach.waiting_for_review_before_batch = true;
+    ctrl.teardown_engine();
+    assert!(
+        !ctrl.coach.waiting_for_review_before_batch,
+        "P2-3: teardown_engine must reset waiting_for_review_before_batch"
+    );
+    ctrl.handle_engine_event(stale_ev);
+    assert!(ctrl.game.tree.node(NodeId(0)).analysis.score().is_none());
+
+    // 2. P1-2 & P1-5: save `.ngf` converts to `.sgf`; guided/campaign clears active_name so save_comment never overwrites record A.
+    let _ = ctrl.game.play(Move::play(Color::Black, 3, 3), true);
+    ctrl.dispatch(UserAction::SaveCurrentToRecords(Some("legacy.ngf".into())));
+    assert_eq!(ctrl.records.active_name.as_deref(), Some("legacy.sgf"));
+    assert!(rec_dir.join("legacy.sgf").is_file());
+    assert!(!rec_dir.join("legacy.ngf").exists());
+    let original_bytes = std::fs::read_to_string(rec_dir.join("legacy.sgf")).unwrap();
+    ctrl.dispatch(UserAction::StartGuidedTeachingGame {
+        board_size: 9,
+        kyu_rank: 12.0,
+    });
+    assert!(
+        ctrl.records.active_name.is_none(),
+        "guided game must clear records.active_name"
+    );
+    assert_eq!(
+        ctrl.game.player_info(Color::White).subtype,
+        "ai:p:rank",
+        "P1-3: guided game must use valid ai:p:rank strategy key"
+    );
+    ctrl.dispatch(UserAction::SaveCommentAtCurrent("campaign note".into()));
+    assert_eq!(
+        std::fs::read_to_string(rec_dir.join("legacy.sgf")).unwrap(),
+        original_bytes
+    );
+
+    // 3. P1-4: ancient ruleset sets initial_player = White.
+    ctrl.dispatch(UserAction::NewGame(NewGameParams {
+        board_size: BoardSize::square(19),
+        komi: 0.0,
+        handicap: 0,
+        ruleset: Ruleset::AncientArea,
+        black_type: PlayerType::Human,
+        white_type: PlayerType::Human,
+        black_subtype: String::new(),
+        white_subtype: String::new(),
+        black_name: None,
+        white_name: None,
+    }));
+    assert_eq!(ctrl.game.tree.initial_player, Color::White);
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // 4. P1-6: joseki drill blocks Undo/JumpToNode.
+    ctrl.dispatch(UserAction::StartJosekiDrill(Some("星位".into())));
+    assert!(ctrl.joseki.drill.is_some());
+    let drill_start_node = ctrl.game.current;
+    let first_exp = ctrl
+        .joseki
+        .drill
+        .as_ref()
+        .unwrap()
+        .expected_next()
+        .into_iter()
+        .next()
+        .unwrap()
+        .0;
+    ctrl.dispatch(UserAction::PlayIntersection(first_exp));
+    let after_first = ctrl.game.current;
+    ctrl.dispatch(UserAction::Undo(1));
+    assert_eq!(ctrl.game.current, after_first, "Undo must be blocked during drill");
+    ctrl.dispatch(UserAction::JumpToNode(drill_start_node));
+    assert_eq!(ctrl.game.current, after_first, "JumpToNode must be blocked during drill");
+    ctrl.dispatch(UserAction::StopJosekiDrill);
+
+    // 5. P1-7 & P1-8a: Dojo coach picks 【正解】 child even when 【失败】 comes first,
+    //    and computes last_move_facts on the BEFORE-move board.
+    ctrl.dispatch(UserAction::RefreshDojo);
+    let custom_prob = kata_core::DojoProblem {
+        id: "custom_order_test".into(),
+        title: "顺序测试题".into(),
+        topic: kata_core::DojoTopic::LifeDeath,
+        rank_label: "10K".into(),
+        board_size: BoardSize::square(9),
+        first_player: Color::Black,
+        komi: 0.0,
+        roi: None,
+        setup_stones: vec![
+            Move::play(Color::White, 4, 4),
+            Move::play(Color::Black, 3, 4),
+            Move::play(Color::Black, 5, 4),
+            Move::play(Color::Black, 4, 3),
+        ],
+        // 【失败】 intentionally comes FIRST to verify explain_dojo_problem does not pick children[0].
+        solution_tree_sgf: "(;GM[1]FF[4]SZ[9]PL[B]AB[de][fe][ef]AW[ee](;B[df]C[【失败】 错着])(;B[ed]C[【正解】 正解提子]))".into(),
+        source_note: "test".into(),
+        source_game_gen: None,
+        lesson_brief: None,
+        srs: kata_core::SrsCard::default(),
+    };
+    ctrl.dojo_library().save(&custom_prob).unwrap();
+    ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+    ctrl.config.coach.api_base_url = "https://api.example.com/v1".into();
+    ctrl.config.coach.api_model = "agnes-3.0-flash".into();
+    ctrl.config.coach.api_key = "wk-fake-secret-00000000".into();
+    ctrl.config.coach.prompt_lang = "zh-CN".into();
+    ctrl.dispatch(UserAction::OpenDojoProblem("custom_order_test".into()));
+    let e6 = Move::from_gtp("E6", Color::Black).unwrap().coords.unwrap();
+    ctrl.dispatch(UserAction::PlayDojoMove(e6));
+    ctrl.dispatch(UserAction::ExplainDojoProblem);
+    let pending = ctrl.coach.pending_job.take().expect("dojo coach job");
+    assert!(
+        pending.request.user_prompt.contains("E6"),
+        "expected 【正解】 E6 in prompt: {}",
+        pending.request.user_prompt
+    );
+    assert!(
+        !pending.request.user_prompt.contains("参考正解首手：D4"),
+        "must never cite 【失败】 child D4 as correct move"
+    );
+    // On the BEFORE-move board, E6 has 1 enemy stone (E5) orthogonally adjacent;
+    // after-move E5 is captured so after-move would report 0 enemy stones!
+    let facts = ctrl.coach.facts.as_ref().expect("before-move facts");
+    assert_eq!(facts.touch_facts.enemy_adjacent, 1, "facts must be computed BEFORE capture");
+
+    // 6. P2-7 & P2-5: OGS lock exits draft & freezes play clock; Play history review freezes clock.
+    ctrl.mode = AppMode::Play;
+    ctrl.config.timer.main_time = 0;
+    ctrl.config.timer.byo_length = 10;
+    ctrl.config.timer.byo_periods = 3;
+    ctrl.reset_clocks();
+    ctrl.game
+        .play(Move::play(Color::White, 5, 5), true)
+        .expect("empty intersection in AncientArea game");
+    ctrl.dispatch(UserAction::Undo(1));
+    assert!(!ctrl.is_play_clock_running(), "history review in Play must freeze clock");
+    ctrl.dispatch(UserAction::Redo(1));
+    assert!(ctrl.is_play_clock_running());
+    ctrl.dispatch(UserAction::ToggleDraftMode);
+    assert!(ctrl.game.is_in_draft());
+    ctrl.dispatch(UserAction::EnterOgsActiveGame {
+        game_id: 42,
+        player_color: Color::Black,
+        opponent_name: "Opp".into(),
+    });
+    assert!(!ctrl.game.is_in_draft(), "OGS lock must exit draft mode");
+    assert!(!ctrl.is_play_clock_running(), "OGS lock must freeze local clock");
+    ctrl.dispatch(UserAction::LeaveOgsActiveGame);
+
+    // 7. P1-13: non-Chinese locale status strings contain no Chinese characters.
+    ctrl.config.general.lang = "en".into();
+    ctrl.dispatch(UserAction::ToggleTimerPause);
+    assert!(
+        ctrl.status_message.is_ascii(),
+        "EN status leaked non-ASCII: {}",
+        ctrl.status_message
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

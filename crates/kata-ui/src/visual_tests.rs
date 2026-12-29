@@ -558,6 +558,65 @@ fn visual_07_modal_new_game() {
     let mut app = studio_app(build_midgame_controller(), false);
     app.ui.modals.request(ModalId::NewGame);
     snapshot_scene("07_modal_new_game.png", &mut app, false, 8.0, 500);
+
+    // New Game with saved Engine Profiles + White AI + calibrated rank strength card.
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.engine.profiles.push(kata_core::EngineProfile {
+        id: "fast10b".into(),
+        name: "快析10b".into(),
+        backend: "local".into(),
+        katago: "/bin/katago".into(),
+        model: "/models/10b.bin.gz".into(),
+        humanlike_model: String::new(),
+        config: String::new(),
+        remote_url: String::new(),
+        altcommand: String::new(),
+        max_visits: 200,
+        fast_visits: 20,
+        max_time: 4.0,
+    });
+    ctrl.config.engine.profiles.push(kata_core::EngineProfile {
+        id: "strong40b".into(),
+        name: "精析40b".into(),
+        backend: "remote".into(),
+        katago: String::new(),
+        model: String::new(),
+        humanlike_model: String::new(),
+        config: String::new(),
+        remote_url: "wss://example.com/katago".into(),
+        altcommand: String::new(),
+        max_visits: 2000,
+        fast_visits: 100,
+        max_time: 15.0,
+    });
+    ctrl.config.engine.active_profile_id = "fast10b".into();
+    ctrl.config.ui_state.ai_strategy = "ai:p:rank".into();
+    let mut app_ai = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app_ai.ui.modals.request(ModalId::NewGame);
+    for _ in 0..2 {
+        let _ = ctx.frame(&mut target, &mut app_ai);
+    }
+    app_ai.ui.modals.new_game.white_kind = 2;
+    app_ai.ui.modals.new_game.ai_strategy = "ai:p:rank".into();
+    app_ai
+        .ui
+        .modals
+        .new_game
+        .ai_values
+        .insert("ai:p:rank/kyu_rank".into(), serde_json::json!(5));
+    for _ in 0..4 {
+        let _ = ctx.frame(&mut target, &mut app_ai);
+    }
+    let snapshot = target.snapshot();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("07b_modal_new_game_ai_profiles.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
 }
 
 #[test]
@@ -1080,7 +1139,7 @@ fn visual_29_records_trash() {
     for _ in 0..2 {
         ctx.frame(&mut target, &mut app);
     }
-    app.ui.modals.records.show_trash = true;
+    app.ui.modals.records.tab = 1;
     for _ in 0..4 {
         ctx.frame(&mut target, &mut app);
     }
@@ -1138,4 +1197,639 @@ fn visual_31_classroom_board() {
     let mut app = studio_app(ctrl, true);
     snapshot_scene("31_classroom_board.png", &mut app, true, 8.0, 500);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Coach modal configured for general-purpose LLM (OpenAI-compat + Direct masked key + Auto -> GeneralLlm).
+#[test]
+fn visual_32_modal_coach_general_llm() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+    ctrl.config.coach.api_base_url = "https://api.example.com/v1".into();
+    ctrl.config.coach.api_model = "agnes-3.0-flash".into();
+    ctrl.config.coach.api_key = "sk-demo-masked-key-123456".into();
+    ctrl.config.coach.prompt_profile = kata_core::CoachPromptProfile::Auto;
+    ctrl.config.coach.audience_level = kata_core::CoachAudienceLevel::Intermediate;
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::CoachSettings);
+    snapshot_scene("32_modal_coach_general_llm.png", &mut app, false, 8.0, 500);
+}
+
+/// Spacious right slide-out AI Go Coach workspace (`DLG_COACH_PANEL`).
+#[test]
+fn visual_33_sheet_coach_panel() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+    ctrl.config.coach.api_base_url = "https://api.example.com/v1".into();
+    ctrl.config.coach.api_model = "agnes-3.0-flash".into();
+    ctrl.config.coach.api_key = "sk-demo-masked-key-123456".into();
+    ctrl.config.coach.prompt_profile = kata_core::CoachPromptProfile::Auto;
+    ctrl.dispatch(crate::actions::UserAction::ExplainCurrentMove);
+    ctrl.coach.running = false;
+    ctrl.coach.pending_job = None;
+    ctrl.coach.display_text = concat!(
+        "这一手在局部急所处略显缓手，主要问题在于没有及时抢占右边的大场与要点。\n\n",
+        "1. 局势与失目：KataGo 评估本手相比首选亏约 7.2 目，黑棋胜率出现明显下滑。\n",
+        "2. 推荐着点：优先考虑回到推荐点，既能加固自身薄形，又能对白棋形成牵制。\n",
+        "3. 后续变化：若白棋继续侵消，可顺势借攻取势，避免局部陷入被动单关。"
+    )
+    .into();
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::CoachPanel);
+    snapshot_scene("33_sheet_coach_panel.png", &mut app, false, 8.0, 500);
+}
+
+/// Customizable keyboard shortcuts settings right sheet (`DLG_SHORTCUTS`).
+#[test]
+fn visual_34_sheet_shortcuts() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.shortcuts.insert("open_dojo".into(), "f11".into());
+    ctrl.config.shortcuts.insert("open_joseki".into(), String::new());
+    let mut app = studio_app(ctrl, false);
+    app.ui.modals.request(ModalId::Shortcuts);
+    snapshot_scene("34_sheet_shortcuts.png", &mut app, false, 8.0, 500);
+}
+
+/// Dojo main-board solving workspace with inline AI problem commentary card.
+#[test]
+fn visual_35_dojo_board_with_coach() {
+    let dir = std::env::temp_dir().join(format!(
+        "kata-visual-dojo-coach-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    let first_id = ctrl.dojo.problems[0].id.clone();
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem(first_id));
+    ctrl.dispatch(crate::actions::UserAction::SetDojoBoardMode(true));
+    ctrl.dispatch(crate::actions::UserAction::ExplainDojoProblem);
+    ctrl.coach.running = false;
+    ctrl.coach.pending_job = None;
+    ctrl.coach.display_text = concat!(
+        "本题要点在于先手缩小对方眼位并紧气。\n",
+        "建议观察角部关键交点，比较直接打吃与先点破眼的次序差异；\n",
+        "若顺序颠倒，白棋容易形成打劫或反杀。"
+    )
+    .into();
+    let mut app = studio_app(ctrl, true);
+    snapshot_scene("35_dojo_board_with_coach.png", &mut app, true, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dojo main-board solved state (Light theme) with Hint panel expanded alongside AI Coach card.
+#[test]
+fn visual_36_dojo_solved_hint_open() {
+    let dir = std::env::temp_dir().join(format!(
+        "kata-visual-dojo-solved-hint-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dojo dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.dojo.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+    ctrl.dispatch(crate::actions::UserAction::OpenDojoProblem(
+        "lesson_01_capture".into(),
+    ));
+    ctrl.dispatch(crate::actions::UserAction::SetDojoBoardMode(true));
+    let e6 = kata_core::Move::from_gtp("E6", kata_core::Color::Black)
+        .unwrap()
+        .coords
+        .unwrap();
+    ctrl.dispatch(crate::actions::UserAction::PlayDojoMove(e6));
+    ctrl.coach.context_kind = crate::controller::CoachContextKind::Dojo;
+    ctrl.coach.running = false;
+    ctrl.coach.pending_job = None;
+    ctrl.coach.display_text = concat!(
+        "这道题的核心在于理解“气”的概念，即棋子上下左右相邻的空交叉点。\n",
+        "参考正解 E6 直接占据了白棋仅剩的最后一口气，从而立即提走白子。"
+    )
+    .into();
+    let mut app = studio_app(ctrl, false);
+    app.ui.dojo_hint_problem = Some("lesson_01_capture".into());
+    snapshot_scene("36_dojo_solved_hint_open.png", &mut app, false, 8.0, 500);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Headless check verifying `.selectable()` text can be triple-clicked and copied via `Key::Copy`.
+#[test]
+fn selectable_text_triple_click_and_copy_works() {
+    struct LabelApp;
+    impl cpui::App for LabelApp {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            ui.column().p(10).children(|ui| {
+                ui.text("可复制围棋讲解文本 Q16").selectable();
+            });
+        }
+    }
+    let mut target = cpui::Offscreen::new(320.0, 80.0, 1.0).expect("offscreen");
+    let mut ctx = cpui::Context::new(cpui::Theme::light());
+    let mut app = LabelApp;
+    let base = std::time::Instant::now();
+    ctx.input.time = Some(base);
+    let _ = ctx.frame(&mut target, &mut app);
+    for i in 0..3u64 {
+        ctx.input.time = Some(base + std::time::Duration::from_millis(50 + i * 80));
+        ctx.input.pointer = Some((40.0, 20.0));
+        ctx.input.pressed = true;
+        let _ = ctx.frame(&mut target, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.released = true;
+        let _ = ctx.frame(&mut target, &mut app);
+        ctx.input.released = false;
+    }
+    ctx.input.time = Some(base + std::time::Duration::from_millis(400));
+    ctx.input.push_key(cpui::Key::Copy);
+    let out = ctx.frame(&mut target, &mut app);
+    assert_eq!(out.clipboard.as_deref(), Some("可复制围棋讲解文本 Q16"));
+}
+
+/// Phase E: BookPrint pure-white theme + Edit mode toolbox + expanded SGF preview + Mini Eval Board.
+#[test]
+fn visual_37_book_print_edit_mode() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.config.ui_state.board_theme = "theme:book".into();
+    ctrl.config.ui_state.show_mini_eval_board = true;
+    ctrl.dispatch(crate::actions::UserAction::SetEditMode(true));
+    ctrl.edit.show_sgf_preview = true;
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::Triangle,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditApplyAt {
+        coord: kata_core::Coord::new(3, 3),
+        right_click: false,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::Circle,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditApplyAt {
+        coord: kata_core::Coord::new(15, 15),
+        right_click: false,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::Square,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditApplyAt {
+        coord: kata_core::Coord::new(3, 15),
+        right_click: false,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::Cross,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditApplyAt {
+        coord: kata_core::Coord::new(15, 3),
+        right_click: false,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::Label,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditApplyAt {
+        coord: kata_core::Coord::new(9, 9),
+        right_click: false,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetEditTool(
+        crate::actions::EditTool::BlackStone,
+    ));
+    // Showcase inline node title, note, and manual SGF annotation on Tab 0.
+    ctrl.dispatch(crate::actions::UserAction::EditSetNodeName("AI 推荐要点".into()));
+    ctrl.dispatch(crate::actions::UserAction::SetNote("黑棋守角兼逼住，后续瞄准三三渗透。".into()));
+    ctrl.dispatch(crate::actions::UserAction::EditToggleAnnotation(
+        kata_core::SgfAnnotation::Good,
+    ));
+    ctrl.dispatch(crate::actions::UserAction::EditToggleAnnotation(
+        kata_core::SgfAnnotation::GoodForBlack,
+    ));
+    // Snapshot Tab 0: 3x3 nine-grid + Annotations & Move No. + Inline Note Card.
+    let mut app = studio_app(ctrl, false);
+    snapshot_scene("37_book_print_edit_mode.png", &mut app, false, 8.0, 500);
+
+    // Snapshot Tab 1: Board Transforms & Structure.
+    app.controller.edit.active_tab = 1;
+    snapshot_scene("37d_edit_tab_board.png", &mut app, false, 8.0, 250);
+
+    // Snapshot Tab 2: Diagram PNG Export & Save to Dojo.
+    app.controller.edit.active_tab = 2;
+    snapshot_scene("37e_edit_tab_export.png", &mut app, false, 8.0, 250);
+
+    // Snapshot Save to Dojo dialog.
+    app.ui.modals.request(crate::views::modals::ModalId::SaveDojo);
+    snapshot_scene("37f_modal_save_dojo.png", &mut app, false, 8.0, 450);
+
+    // Also snapshot BookPrint with Mini Eval Board visible above the fold (no Edit toolbox).
+    let mut ctrl_mini = build_midgame_controller();
+    ctrl_mini.config.ui_state.board_theme = "theme:book".into();
+    ctrl_mini.config.ui_state.show_mini_eval_board = true;
+    // Collapse graph/stats panels so Mini Eval Board renders right below MoveTree.
+    ctrl_mini.config.ui_state.extra.insert(
+        "panels".into(),
+        serde_json::json!({
+            "graph_panel": ["closed", {}],
+            "stats_panel": ["open", {}]
+        }),
+    );
+    let mut app_mini = studio_app(ctrl_mini, false);
+    snapshot_scene("37b_mini_eval_board.png", &mut app_mini, false, 8.0, 500);
+
+    // Also snapshot Dark UI × BookPrint board + Mini Eval Board.
+    let mut ctrl_dark = build_midgame_controller();
+    ctrl_dark.config.ui_state.board_theme = "theme:book".into();
+    ctrl_dark.config.ui_state.show_mini_eval_board = true;
+    ctrl_dark.config.ui_state.extra.insert(
+        "panels".into(),
+        serde_json::json!({
+            "graph_panel": ["closed", {}],
+            "stats_panel": ["open", {}]
+        }),
+    );
+    let mut app_dark = studio_app(ctrl_dark, true);
+    snapshot_scene("37c_book_print_dark_ui.png", &mut app_dark, true, 8.0, 500);
+}
+
+/// Phase E: Full SGF game metadata dialog & Engine Event Log right sheet.
+#[test]
+fn visual_38_modal_game_info_and_engine_log() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::UpdateGameMetadata(
+        kata_core::GameMetadataUpdate {
+            black_name: "柯洁".into(),
+            black_rank: "9P".into(),
+            white_name: "申真谞".into(),
+            white_rank: "9P".into(),
+            game_name: "决赛第一局".into(),
+            event: "世界围棋锦标赛".into(),
+            date: "2026-12-29".into(),
+            place: "首尔".into(),
+            result: "B+R".into(),
+            komi: 7.5,
+        },
+    ));
+    let mut app_a = studio_app(ctrl, false);
+    app_a.ui.modals.request(crate::views::modals::ModalId::GameInfo);
+    snapshot_scene("38a_modal_game_info.png", &mut app_a, false, 8.0, 500);
+
+    let mut ctrl_b = build_midgame_controller();
+    use crate::controller::EngineLogCategory;
+    ctrl_b
+        .engine_log
+        .push(EngineLogCategory::Info, "Engine starting (backend=local, epoch=1)", None);
+    ctrl_b.engine_log.push(
+        EngineLogCategory::Analysis,
+        "node=4 visits=500 score=+1.2 best=Q16",
+        None,
+    );
+    ctrl_b
+        .engine_log
+        .push(EngineLogCategory::Play, "AI W -> D16", None);
+    ctrl_b.engine_log.push(
+        EngineLogCategory::Warning,
+        "Remote warning: transient latency spike",
+        None,
+    );
+    ctrl_b.engine_log.push(
+        EngineLogCategory::Error,
+        "Query error: backend restarted",
+        Some("detail=redacted-ok".into()),
+    );
+    let mut app_b = studio_app(ctrl_b, false);
+    app_b.ui.modals.request(crate::views::modals::ModalId::EngineLog);
+    snapshot_scene("38b_sheet_engine_log.png", &mut app_b, false, 8.0, 500);
+
+    // Engine Settings General tab showing the 10-language selector moved from top bar.
+    let ctrl_c = build_midgame_controller();
+    let mut app_c = studio_app(ctrl_c, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app_c.ui.modals.request(ModalId::Engine);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app_c);
+    }
+    app_c.ui.modals.settings.engine.backend = 3;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app_c);
+    }
+    let snapshot = target.snapshot();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("38c_settings_general_lang.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
+}
+
+/// Phase E: Records drawer 3rd tab (FoxWQ public search & batch download).
+#[test]
+fn visual_39_records_fox_tab() {
+    let dir = std::env::temp_dir().join(format!(
+        "kata-visual-fox-tab-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp records dir");
+    std::fs::write(dir.join("fox_20260301_900001.sgf"), "(;GM[1]FF[4]SZ[19];B[pd])").unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    ctrl.dispatch(crate::actions::UserAction::RefreshRecords);
+    ctrl.fox.user = Some(kata_engine::FoxUser {
+        uid: "408617".into(),
+        username: "潜伏".into(),
+        english_name: "Qianfu".into(),
+        dan: 27,
+        total_win: 1643,
+        total_loss: 828,
+    });
+    ctrl.fox.results = (1..=6)
+        .map(|i| kata_engine::FoxGameEntry {
+            chessid: format!("90000{i}"),
+            black_uid: "408617".into(),
+            white_uid: format!("{i}"),
+            black_name: "潜伏".into(),
+            white_name: format!("对手{i}号"),
+            black_rank: "10D".into(),
+            white_rank: "9D".into(),
+            winner: if i % 2 == 0 { 2 } else { 1 },
+            result_text: if i % 2 == 0 { "W+2.5" } else { "B+R" }.into(),
+            move_count: 150 + i * 12,
+            end_time: format!("2026-03-0{i} 20:00:00"),
+            title: format!("潜伏 vs 对手{i}号"),
+        })
+        .collect();
+    ctrl.fox.selected_ids.insert("900002".into());
+    ctrl.fox.selected_ids.insert("900003".into());
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 2;
+    app.ui.modals.records.fox_query = "潜伏".into();
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snapshot = target.snapshot();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("39_records_fox_tab.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real headless Offscreen double-click regression test verifying that
+/// clicking & double-clicking directly on the row text activates:
+/// 1. Records Library (`OpenRecord` landing at final move)
+/// 2. Dojo (`OpenDojoProblem` + `SetDojoBoardMode(true)`)
+/// 3. Joseki Catalog (`ExploreJosekiOpening`)
+#[test]
+fn table_double_click_opens_records_dojo_and_joseki() {
+    fn click_at(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut KataApp,
+        pos: (f32, f32),
+        t: std::time::Instant,
+    ) {
+        ctx.input.pointer = Some(pos);
+        ctx.input.time = Some(t);
+        let _ = ctx.frame(target, app);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.input.time = Some(t + std::time::Duration::from_millis(5));
+        let _ = ctx.frame(target, app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.input.time = Some(t + std::time::Duration::from_millis(10));
+        let _ = ctx.frame(target, app);
+        ctx.input.released = false;
+    }
+
+    fn double_click_at(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut KataApp,
+        pos: (f32, f32),
+        base: std::time::Instant,
+    ) {
+        click_at(ctx, target, app, pos, base);
+        click_at(
+            ctx,
+            target,
+            app,
+            pos,
+            base + std::time::Duration::from_millis(80),
+        );
+        for i in 1..=2 {
+            ctx.input.time = Some(base + std::time::Duration::from_millis(120 + i * 20));
+            let _ = ctx.frame(target, app);
+        }
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::time::Instant::now();
+    let mut clock_ms = 0u64;
+    let mut next_time = |step_ms: u64| {
+        clock_ms += step_ms;
+        base + std::time::Duration::from_millis(clock_ms)
+    };
+
+    // 1. Records Library
+    let rec_dir =
+        std::env::temp_dir().join(format!("kata-vis-dbl-rec-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&rec_dir).expect("create temp records dir");
+    std::fs::write(
+        rec_dir.join("double_click_demo.sgf"),
+        "(;GM[1]FF[4]SZ[19]PB[A]PW[B];B[pd];W[dp];B[pp])",
+    )
+    .unwrap();
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.records.dir_override = Some(rec_dir.clone());
+        ctrl.dispatch(crate::actions::UserAction::RefreshRecords);
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        app.ui.modals.request(ModalId::Records);
+        for _ in 0..8 {
+            ctx.input.time = Some(next_time(60));
+            let _ = ctx.frame(&mut target, &mut app);
+        }
+        let mut row0_pos = None;
+        for y in (224..400).step_by(8) {
+            let p = (720.0, y as f32);
+            click_at(&mut ctx, &mut target, &mut app, p, next_time(600));
+            if app.ui.modals.records.selected_library == Some(0) {
+                row0_pos = Some(p);
+                break;
+            }
+        }
+        let pos = row0_pos.expect("locate Records Library row 0 by clicking title text");
+        double_click_at(&mut ctx, &mut target, &mut app, pos, next_time(600));
+        assert_eq!(
+            app.controller.records.active_name.as_deref(),
+            Some("double_click_demo.sgf")
+        );
+        assert_eq!(
+            app.controller
+                .game
+                .tree
+                .node(app.controller.game.current)
+                .depth,
+            3
+        );
+    }
+    let _ = std::fs::remove_dir_all(&rec_dir);
+
+    // 2. Dojo
+    let dojo_dir =
+        std::env::temp_dir().join(format!("kata-vis-dbl-dojo-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dojo_dir).expect("create temp dojo dir");
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.dojo.dir_override = Some(dojo_dir.clone());
+        ctrl.dispatch(crate::actions::UserAction::RefreshDojo);
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        app.ui.modals.request(ModalId::Dojo);
+        for _ in 0..8 {
+            ctx.input.time = Some(next_time(60));
+            let _ = ctx.frame(&mut target, &mut app);
+        }
+        let mut row0_pos = None;
+        for y in (260..460).step_by(8) {
+            let p = (720.0, y as f32);
+            click_at(&mut ctx, &mut target, &mut app, p, next_time(600));
+            if app.ui.modals.dojo.selected_row == Some(0) {
+                row0_pos = Some(p);
+                break;
+            }
+        }
+        let pos = row0_pos.expect("locate Dojo row 0 by clicking title text");
+        double_click_at(&mut ctx, &mut target, &mut app, pos, next_time(600));
+        assert!(app.controller.dojo.board_mode);
+        assert!(app.controller.dojo.active_problem.is_some());
+    }
+    let _ = std::fs::remove_dir_all(&dojo_dir);
+
+    // 3. Joseki Catalog
+    {
+        let ctrl = build_midgame_controller();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        app.ui.modals.request(ModalId::Joseki);
+        for _ in 0..8 {
+            ctx.input.time = Some(next_time(60));
+            let _ = ctx.frame(&mut target, &mut app);
+        }
+        let mut row0_pos = None;
+        for y in (320..520).step_by(8) {
+            let p = (780.0, y as f32);
+            click_at(&mut ctx, &mut target, &mut app, p, next_time(600));
+            if app.ui.modals.joseki.selected_row == Some(0) {
+                row0_pos = Some(p);
+                break;
+            }
+        }
+        let pos = row0_pos.expect("locate Joseki row 0 by clicking title text");
+        double_click_at(&mut ctx, &mut target, &mut app, pos, next_time(600));
+        assert!(app.controller.joseki.explore_mode);
+    }
+}
+
+/// Interactive JSON-driven onboarding tour + spotlight + rich hover tooltip.
+#[test]
+fn visual_40_onboarding_tour() {
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let ctrl = build_midgame_controller();
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    let mut clock = std::time::Instant::now();
+    let mut tick = |ms: u64| {
+        clock += std::time::Duration::from_millis(ms);
+        clock
+    };
+
+    // Warm up layout so all named anchors are populated.
+    for _ in 0..3 {
+        ctx.input.time = Some(tick(40));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    assert!(app.ui.onboarding_anchors.contains_key("edit"));
+    assert!(app.ui.onboarding_anchors.contains_key("studio_movetree"));
+
+    // 40a: Welcome centered card (Step 0).
+    app.controller.dispatch(crate::actions::UserAction::StartOnboardingTour);
+    for _ in 0..3 {
+        ctx.input.time = Some(tick(60));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("40a_onboarding_welcome.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // 40b: Spotlight on top-bar `编辑` button (Step 5).
+    app.controller.onboarding.step_index = 5;
+    for _ in 0..3 {
+        ctx.input.time = Some(tick(60));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("40b_onboarding_spotlight_edit.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // 40c: Spotlight on right-side `变化树` (Step 10).
+    app.controller.onboarding.step_index = 10;
+    for _ in 0..3 {
+        ctx.input.time = Some(tick(60));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("40c_onboarding_spotlight_studio.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // 40d: Skip onboarding and hover pointer over `编辑` button to show rich JSON tooltip.
+    app.controller.dispatch(crate::actions::UserAction::OnboardingSkip);
+    assert!(!app.controller.onboarding.active);
+    let edit_rect = app.ui.onboarding_anchors["edit"];
+    ctx.input.pointer = Some((edit_rect.x + edit_rect.w * 0.5, edit_rect.y + edit_rect.h * 0.5));
+    for wait_ms in [50u64, 150, 350, 150] {
+        ctx.input.time = Some(tick(wait_ms));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("40d_tooltip_edit_hover.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
 }

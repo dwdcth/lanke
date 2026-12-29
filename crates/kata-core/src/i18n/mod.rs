@@ -19,15 +19,15 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// All 10 supported upstream KaTrain locales, in upstream menu order.
+    /// All 10 supported locales, with Simplified Chinese (and Traditional Chinese) first.
     pub const ALL: [Lang; 10] = [
+        Self::ZhCn,
+        Self::ZhTw,
         Self::En,
         Self::De,
         Self::Fr,
         Self::Ua,
         Self::Ru,
-        Self::ZhCn,
-        Self::ZhTw,
         Self::Ko,
         Self::Jp,
         Self::Tr,
@@ -280,6 +280,7 @@ mod tests {
     #[test]
     fn all_ten_locales_round_trip_and_resolve_core_keys() {
         assert_eq!(Lang::ALL.len(), 10);
+        assert_eq!(Lang::ALL[0], Lang::ZhCn);
         for lang in Lang::ALL {
             assert_eq!(Lang::parse(lang.code()), lang);
             assert!(

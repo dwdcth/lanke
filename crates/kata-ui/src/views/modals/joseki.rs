@@ -6,7 +6,7 @@ use kata_core::{JosekiCategory, Move};
 use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::cpui_compat::badge_pill;
+use crate::cpui_compat::{badge_pill, table_badge_pill};
 use crate::i18n::tr_ui;
 
 use super::DLG_JOSEKI;
@@ -17,6 +17,9 @@ pub const FD_JOSEKI_IMPORT: &str = "joseki-import";
 #[derive(Debug, Clone, Default)]
 pub struct JosekiDraft {
     pub selected_family: String,
+    pub cached_catalog_key: Option<(usize, kata_core::BoardSize)>,
+    pub cached_catalog: Vec<kata_core::JosekiOpeningEntry>,
+    pub selected_row: Option<usize>,
 }
 
 pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -35,7 +38,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             "{}: {}",
                             tr_ui(lang, "joseki:entries"),
                             ctrl.joseki.index.entry_count()
-                        ))
+                        )).selectable()
                         .text_sm()
                         .mono()
                         .muted();
@@ -58,6 +61,16 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .clicked()
                         {
                             ctrl.dispatch(UserAction::AnalyzeJosekiBranches);
+                        }
+                        if ui
+                            .button(tr_ui(lang, "coach:explain_joseki"))
+                            .icon(IconName::MessageSquare)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::ExplainJosekiContext);
+                            ui.close_dialog(DLG_JOSEKI);
+                            state.modals.request(super::ModalId::CoachPanel);
                         }
                         if ui
                             .button(tr_ui(lang, "joseki:import"))
@@ -88,31 +101,31 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "joseki:packs_title"))
+                        ui.text(tr_ui(lang, "joseki:packs_title")).selectable()
                             .text_sm()
                             .font_semibold();
                         for (idx, pack) in ctrl.joseki.index.packs.iter().enumerate() {
                             ui.key(format!("joseki-pack-{idx}-{}", pack.name), |ui| {
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                    ui.text(pack.name.clone()).text_sm().font_medium();
+                                    ui.text(pack.name.clone()).selectable().text_sm().font_medium();
                                     ui.spacer();
-                                    ui.text(pack.license.clone())
+                                    ui.text(pack.license.clone()).selectable()
                                         .text_size(11.0)
                                         .muted()
                                         .truncate();
                                 });
                             });
                         }
-                        ui.text(tr_ui(lang, "joseki:kjd_notice"))
+                        ui.text(tr_ui(lang, "joseki:kjd_notice")).selectable()
                             .text_size(11.0)
                             .text_color(t.warning);
                     });
 
                     if let Some(status) = ctrl.joseki.pack_status.clone() {
-                        ui.text(status).text_sm().text_color(t.accent);
+                        ui.text(status).selectable().text_sm().text_color(t.accent);
                     }
                     if let Some(err) = ctrl.joseki.last_error.clone() {
-                        ui.text(err).text_sm().text_color(t.danger);
+                        ui.text(err).selectable().text_sm().text_color(t.danger);
                     }
 
                     // Drill controls.
@@ -127,7 +140,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     )
                     .children(|ui| {
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "joseki:drill_title"))
+                            ui.text(tr_ui(lang, "joseki:drill_title")).selectable()
                                 .text_sm()
                                 .font_semibold();
                             ui.spacer();
@@ -172,19 +185,25 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 drill.sequence.len(),
                                 tr_ui(lang, "joseki:drill_mistakes"),
                                 drill.mistakes
-                            ))
+                            )).selectable()
                             .text_sm()
                             .mono();
                         }
                         if !ctrl.joseki.drill_feedback.is_empty() {
-                            ui.text(ctrl.joseki.drill_feedback.clone()).text_sm();
+                            ui.text(ctrl.joseki.drill_feedback.clone()).selectable().text_sm();
                         }
                     });
 
-                    // Browsable catalog of built-in & loaded opening patterns.
-                    let catalog = ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
+                    // Browsable catalog of built-in & loaded opening patterns (cached by entry count + board size).
+                    let cat_key = (ctrl.joseki.index.entry_count(), ctrl.game.tree.board_size);
+                    if state.modals.joseki.cached_catalog_key != Some(cat_key) {
+                        state.modals.joseki.cached_catalog =
+                            ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
+                        state.modals.joseki.cached_catalog_key = Some(cat_key);
+                    }
+                    let catalog = state.modals.joseki.cached_catalog.clone();
                     if !catalog.is_empty() {
-                        ui.text(tr_ui(lang, "joseki:catalog_title"))
+                        ui.text(tr_ui(lang, "joseki:catalog_title")).selectable()
                             .text_sm()
                             .font_semibold();
                         let col_name = tr_ui(lang, "joseki:col_name");
@@ -203,9 +222,16 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         let table_h = ((catalog.len() as f32) * row_h + 36.0).clamp(150.0, 280.0);
                         let mut pending_explore: Option<kata_core::JosekiOpeningEntry> = None;
                         let mut pending_drill: Option<String> = None;
-                        ui.table(&columns, catalog.len())
+                        let mut selected = state
+                            .modals
+                            .joseki
+                            .selected_row
+                            .filter(|&i| i < catalog.len());
+                        let table_resp = ui
+                            .table(&columns, catalog.len())
                             .h(table_h)
                             .row_height(row_h)
+                            .selected(&mut selected)
                             .show(|row, idx| {
                                 let entry = &catalog[idx];
                                 let title = if entry.label.is_empty() || entry.label == entry.family
@@ -226,7 +252,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     });
                                 });
                                 row.cell(|ui| {
-                                    badge_pill(
+                                    table_badge_pill(
                                         ui,
                                         entry.category.label_zh(),
                                         badge_col,
@@ -249,6 +275,14 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     });
                                 });
                             });
+                        state.modals.joseki.selected_row = selected;
+                        if pending_explore.is_none()
+                            && pending_drill.is_none()
+                            && let Some(idx) = table_resp.activated()
+                            && let Some(entry) = catalog.get(idx)
+                        {
+                            pending_explore = Some(entry.clone());
+                        }
                         if let Some(entry) = pending_explore {
                             ctrl.dispatch(UserAction::ExploreJosekiOpening {
                                 family: entry.family,
@@ -266,12 +300,12 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     }
 
                     // Live matched corners & branches.
-                    ui.text(tr_ui(lang, "joseki:matches_title"))
+                    ui.text(tr_ui(lang, "joseki:matches_title")).selectable()
                         .text_sm()
                         .font_semibold();
                     let matches = ctrl.joseki.matches.clone();
                     if matches.is_empty() {
-                        ui.text(tr_ui(lang, "joseki:empty")).text_sm().muted();
+                        ui.text(tr_ui(lang, "joseki:empty")).selectable().text_sm().muted();
                     } else {
                         for m in matches {
                             ui.key(format!("jos-q-{}", m.quadrant.label_zh()), |ui| {
@@ -292,13 +326,13 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                             t.accent,
                                             t.foreground,
                                         );
-                                        ui.text(m.family.clone())
+                                        ui.text(m.family.clone()).selectable()
                                             .text_sm()
                                             .font_semibold()
                                             .truncate();
                                     });
                                     if !m.comment.is_empty() {
-                                        ui.text(m.comment.clone()).text_sm().muted().truncate();
+                                        ui.text(m.comment.clone()).selectable().text_sm().muted().truncate();
                                     }
                                     for (bi, b) in m.branches.iter().enumerate() {
                                         let Some(coord) = b.board_coord else {
@@ -334,7 +368,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                                         badge_col,
                                                         t.foreground,
                                                     );
-                                                    ui.text(b.label.clone())
+                                                    ui.text(b.label.clone()).selectable()
                                                         .text_sm()
                                                         .truncate();
                                                     if ctrl.config.joseki.show_ai_delta
@@ -349,13 +383,13 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                                         } else {
                                                             t.danger
                                                         };
-                                                        ui.text(format!("AI {delta:+.1}"))
+                                                        ui.text(format!("AI {delta:+.1}")).selectable()
                                                             .text_sm()
                                                             .mono()
                                                             .text_color(dcol);
                                                     } else if let Some(lead) = b.cached_score_lead {
                                                         ui.spacer();
-                                                        ui.text(format!("{lead:+.1}"))
+                                                        ui.text(format!("{lead:+.1}")).selectable()
                                                             .text_sm()
                                                             .mono()
                                                             .muted();

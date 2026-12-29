@@ -86,11 +86,11 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 if locked { t.danger } else { t.success },
                                 t.foreground,
                             );
-                            ui.text(tr_ui(lang, "ogs:anticheat_title"))
+                            ui.text(tr_ui(lang, "ogs:anticheat_title")).selectable()
                                 .text_sm()
                                 .font_semibold();
                         });
-                        ui.text(tr_ui(lang, "ogs:anticheat_desc"))
+                        ui.text(tr_ui(lang, "ogs:anticheat_desc")).selectable()
                             .text_size(11.0)
                             .muted();
                         if let Some(active) = ctrl.ogs.active_game.clone() {
@@ -98,7 +98,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 ui.text(format!(
                                     "#{}: vs {}",
                                     active.game_id, active.opponent_name
-                                ))
+                                )).selectable()
                                 .text_sm()
                                 .mono();
                                 ui.spacer();
@@ -128,7 +128,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         let has_mem_tok = ctrl.ogs.session_token().is_some();
                         let has_env_tok = !ctrl.config.ogs.token_env.trim().is_empty();
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ogs:oauth_title"))
+                            ui.text(tr_ui(lang, "ogs:oauth_title")).selectable()
                                 .text_sm()
                                 .font_semibold();
                             badge_pill(
@@ -182,7 +182,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                         ui.text(format!(
                                             "#{} {} vs {} ({}×{})",
                                             g.id, g.black_player, g.white_player, g.width, g.height
-                                        ))
+                                        )).selectable()
                                         .text_sm()
                                         .mono()
                                         .truncate();
@@ -228,7 +228,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "ogs:spectator_title"))
+                        ui.text(tr_ui(lang, "ogs:spectator_title")).selectable()
                             .text_sm()
                             .font_semibold();
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -263,13 +263,13 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             }
                         });
                         if ctrl.ogs.loading {
-                            ui.text(tr_ui(lang, "ogs:loading")).text_sm().muted();
+                            ui.text(tr_ui(lang, "ogs:loading")).selectable().text_sm().muted();
                         }
                         if let Some(summary) = ctrl.ogs.last_summary.clone() {
-                            ui.text(summary).text_sm().mono();
+                            ui.text(summary).selectable().text_sm().mono();
                         }
                         if let Some(err) = ctrl.ogs.error.clone() {
-                            ui.text(err).text_sm().text_color(t.danger);
+                            ui.text(err).selectable().text_sm().text_color(t.danger);
                         }
                     });
 
@@ -284,22 +284,22 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             .rounded(t.radius),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "ogs:config_title"))
+                        ui.text(tr_ui(lang, "ogs:config_title")).selectable()
                             .text_sm()
                             .font_semibold();
                         let mut enabled = state.modals.ogs.enabled;
                         ui.switch(&mut enabled, tr_ui(lang, "ogs:enabled"));
                         state.modals.ogs.enabled = enabled;
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ogs:base_url")).text_sm().w(120.0);
+                            ui.text(tr_ui(lang, "ogs:base_url")).selectable().text_sm().w(120.0);
                             ui.text_input(&mut state.modals.ogs.base_url).w_fill().mono();
                         });
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ogs:client_id")).text_sm().w(120.0);
+                            ui.text(tr_ui(lang, "ogs:client_id")).selectable().text_sm().w(120.0);
                             ui.text_input(&mut state.modals.ogs.client_id).w_fill().mono();
                         });
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ogs:token_env")).text_sm().w(120.0);
+                            ui.text(tr_ui(lang, "ogs:token_env")).selectable().text_sm().w(120.0);
                             ui.text_input(&mut state.modals.ogs.token_env)
                                 .w_fill()
                                 .mono()

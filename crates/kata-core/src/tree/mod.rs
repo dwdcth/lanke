@@ -179,6 +179,19 @@ impl GameTree {
         out
     }
 
+    /// Nodes visited in preorder using [`Self::ordered_children`].
+    pub fn preorder_nodes(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(nid) = stack.pop() {
+            out.push(nid);
+            for ch in self.ordered_children(nid).into_iter().rev() {
+                stack.push(ch);
+            }
+        }
+        out
+    }
+
     pub fn ordered_children(&self, id: NodeId) -> Vec<NodeId> {
         let mut children = self.node(id).children.clone();
         children.sort_by_key(|&cid| match self.node(cid).auto_undo {
@@ -187,6 +200,36 @@ impl GameTree {
             Some(true) => 2u8,
         });
         children
+    }
+
+    /// True when the root carries a non-handicap setup diagram (`AB` and `AW`
+    /// without `HA >= 2`), such as a tsumego/tesuji SGF where jumping to the
+    /// end of the main line would spoil the solution.
+    pub fn is_setup_problem(&self) -> bool {
+        let root = self.node(self.root);
+        if root.placements.is_empty() {
+            return false;
+        }
+        let handicap = root
+            .get_property("HA")
+            .and_then(|ha| ha.trim().parse::<u8>().ok())
+            .unwrap_or(0);
+        if handicap >= 2 {
+            return false;
+        }
+        let has_black = root.placements.iter().any(|m| m.player == Color::Black);
+        let has_white = root.placements.iter().any(|m| m.player == Color::White);
+        has_black && has_white
+    }
+
+    /// Depth of the leaf reached from `start` by following the preferred
+    /// (`ordered_children().first()`) branch.
+    pub fn line_end_depth(&self, start: NodeId) -> usize {
+        let mut node = start;
+        while let Some(&first) = self.ordered_children(node).first() {
+            node = first;
+        }
+        self.node(node).depth
     }
 
     pub fn play_child(&mut self, parent: NodeId, mv: Move) -> NodeId {

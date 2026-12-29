@@ -10,6 +10,110 @@
 use kata_core::{BoardSize, Color, Coord, Move};
 use serde::{Deserialize, Serialize};
 
+/// 落点所在的棋盘大区（角 / 边 / 中腹）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BoardRegion {
+    BottomLeftCorner,
+    TopLeftCorner,
+    BottomRightCorner,
+    TopRightCorner,
+    LeftSide,
+    RightSide,
+    TopSide,
+    BottomSide,
+    Center,
+}
+
+impl BoardRegion {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            BoardRegion::BottomLeftCorner => "左下角",
+            BoardRegion::TopLeftCorner => "左上角",
+            BoardRegion::BottomRightCorner => "右下角",
+            BoardRegion::TopRightCorner => "右上角",
+            BoardRegion::LeftSide => "左边",
+            BoardRegion::RightSide => "右边",
+            BoardRegion::TopSide => "上边",
+            BoardRegion::BottomSide => "下边",
+            BoardRegion::Center => "中腹",
+        }
+    }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            BoardRegion::BottomLeftCorner => "bottom-left corner",
+            BoardRegion::TopLeftCorner => "top-left corner",
+            BoardRegion::BottomRightCorner => "bottom-right corner",
+            BoardRegion::TopRightCorner => "top-right corner",
+            BoardRegion::LeftSide => "left side",
+            BoardRegion::RightSide => "right side",
+            BoardRegion::TopSide => "top side",
+            BoardRegion::BottomSide => "bottom side",
+            BoardRegion::Center => "center",
+        }
+    }
+}
+
+/// 按棋盘尺寸缩放的大区判定（19 路距边 ≤5 线算角/边，9 路 ≤3，13 路 ≤4）。
+pub fn board_region(size: BoardSize, coord: Coord) -> BoardRegion {
+    let thresh = (size.x.min(size.y) / 3).clamp(2, 5);
+    let is_left = coord.x < thresh;
+    let is_right = size.x.saturating_sub(coord.x) <= thresh;
+    let is_bottom = coord.y < thresh;
+    let is_top = size.y.saturating_sub(coord.y) <= thresh;
+    match (is_left, is_right, is_bottom, is_top) {
+        (true, false, true, false) => BoardRegion::BottomLeftCorner,
+        (true, false, false, true) => BoardRegion::TopLeftCorner,
+        (false, true, true, false) => BoardRegion::BottomRightCorner,
+        (false, true, false, true) => BoardRegion::TopRightCorner,
+        (true, false, _, _) => BoardRegion::LeftSide,
+        (false, true, _, _) => BoardRegion::RightSide,
+        (_, _, false, true) => BoardRegion::TopSide,
+        (_, _, true, false) => BoardRegion::BottomSide,
+        _ => BoardRegion::Center,
+    }
+}
+
+/// 对局阶段（传统中国围棋术语：布局 / 中盘 / 官子）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GamePhase {
+    Opening,
+    MiddleGame,
+    Endgame,
+}
+
+impl GamePhase {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            GamePhase::Opening => "布局",
+            GamePhase::MiddleGame => "中盘",
+            GamePhase::Endgame => "官子",
+        }
+    }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            GamePhase::Opening => "opening",
+            GamePhase::MiddleGame => "middle game",
+            GamePhase::Endgame => "endgame",
+        }
+    }
+}
+
+/// 按棋盘面积比例划分对局阶段（19×19：≤45 布局，46..=170 中盘，>170 官子）。
+pub fn game_phase(size: BoardSize, move_number: usize) -> GamePhase {
+    let scale = (size.x as f64 * size.y as f64) / 361.0;
+    let opening_end = (45.0 * scale).round().max(1.0) as usize;
+    let middle_end = (170.0 * scale).round().max((opening_end + 1) as f64) as usize;
+    if move_number <= opening_end {
+        GamePhase::Opening
+    } else if move_number <= middle_end {
+        GamePhase::MiddleGame
+    } else {
+        GamePhase::Endgame
+    }
+}
+
 /// 落点在棋盘上的位置分类（按距最近边的 1 起算线数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PositionKind {
@@ -475,5 +579,36 @@ mod tests {
         assert_eq!(total_black, 0);
         let total_white: u32 = cf.corners.iter().map(|c| c.white).sum();
         assert!(total_white >= 1);
+    }
+
+    #[test]
+    fn board_region_and_game_phase_scaling() {
+        let s19 = BoardSize::square(19);
+        assert_eq!(board_region(s19, Coord::new(3, 3)), BoardRegion::BottomLeftCorner);
+        assert_eq!(board_region(s19, Coord::new(15, 15)), BoardRegion::TopRightCorner);
+        assert_eq!(board_region(s19, Coord::new(3, 15)), BoardRegion::TopLeftCorner);
+        assert_eq!(board_region(s19, Coord::new(15, 3)), BoardRegion::BottomRightCorner);
+        assert_eq!(board_region(s19, Coord::new(2, 9)), BoardRegion::LeftSide);
+        assert_eq!(board_region(s19, Coord::new(16, 9)), BoardRegion::RightSide);
+        assert_eq!(board_region(s19, Coord::new(9, 16)), BoardRegion::TopSide);
+        assert_eq!(board_region(s19, Coord::new(9, 2)), BoardRegion::BottomSide);
+        assert_eq!(board_region(s19, Coord::new(9, 9)), BoardRegion::Center);
+        assert_eq!(BoardRegion::TopRightCorner.label_zh(), "右上角");
+        assert_eq!(BoardRegion::Center.label_en(), "center");
+
+        let s9 = BoardSize::square(9);
+        assert_eq!(board_region(s9, Coord::new(2, 2)), BoardRegion::BottomLeftCorner);
+        assert_eq!(board_region(s9, Coord::new(4, 4)), BoardRegion::Center);
+
+        assert_eq!(game_phase(s19, 12), GamePhase::Opening);
+        assert_eq!(game_phase(s19, 45), GamePhase::Opening);
+        assert_eq!(game_phase(s19, 46), GamePhase::MiddleGame);
+        assert_eq!(game_phase(s19, 170), GamePhase::MiddleGame);
+        assert_eq!(game_phase(s19, 171), GamePhase::Endgame);
+        assert_eq!(game_phase(s9, 10), GamePhase::Opening);
+        assert_eq!(game_phase(s9, 11), GamePhase::MiddleGame);
+        assert_eq!(game_phase(s9, 40), GamePhase::Endgame);
+        assert_eq!(GamePhase::Opening.label_zh(), "布局");
+        assert_eq!(GamePhase::Endgame.label_en(), "endgame");
     }
 }

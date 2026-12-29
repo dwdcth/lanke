@@ -19,17 +19,21 @@ pub use analysis::{
 };
 pub use board::BoardState;
 pub use config::{
-    AiConfig, CoachApiMode, CoachBackend, CoachConfig, Config, ContributeConfig, DojoConfig,
-    EngineBackend, EngineConfig, GameConfig, GeneralConfig, JosekiConfig, OgsConfig, RatingConfig,
-    RecordsConfig, TimerConfig, TopMoveDisplay, TrainerConfig, UiStateConfig, json_truncate_arrays,
+    AiConfig, CoachApiMode, CoachAudienceLevel, CoachBackend, CoachConfig, CoachPromptProfile,
+    Config, ContributeConfig, DojoConfig, EngineBackend, EngineConfig, EngineProfile, GameConfig,
+    GeneralConfig, JosekiConfig, OgsConfig, RatingConfig, RecordsConfig, TimerConfig,
+    TopMoveDisplay, TrainerConfig, UiStateConfig, is_valid_env_var_name, json_truncate_arrays,
 };
 pub use dojo::{
     BUILTIN_CLASSIC_PACKS, BuiltinClassicPack, DojoLibrary, DojoProblem, DojoTopic, ReviewRating,
-    SrsCard, builtin_classroom_lessons, builtin_extended_dojo_problems, builtin_starter_problems,
-    extract_mistake_problem,
+    SrsCard, build_dojo_problem_from_edit, builtin_classroom_lessons,
+    builtin_extended_dojo_problems, builtin_starter_problems, extract_mistake_problem,
 };
 pub use error::CoreError;
-pub use game::{DraftOriginInfo, Game, GameCommentOptions, MistakeNavigation};
+pub use game::{
+    BoardTransform, DraftOriginInfo, Game, GameCommentOptions, GameMetadataUpdate,
+    MistakeNavigation, SgfAnnotation,
+};
 pub use i18n::{Lang, tr};
 pub use joseki::{
     BUILTIN_JOSEKI_META_LICENSE, BUILTIN_JOSEKI_META_NAME, BUILTIN_JOSEKI_SGF, CornerCanonicalKey,
@@ -66,3 +70,8 @@ pub use types::{
     SGF_INTERNAL_COMMENTS_MARKER, SGF_SEPARATOR_MARKER, evaluation_class, format_visits,
     seat_stones,
 };
+
+/// Current local wall-clock time formatted as `HH:MM:SS` (for UI event logs).
+pub fn format_local_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}

@@ -10,10 +10,7 @@ impl AppController {
     /// or run down the play clocks; exiting restores the snapshot cleanly and
     /// bumps `game_gen` so stale async coach/analysis results are discarded.
     pub(crate) fn toggle_draft_mode(&mut self) {
-        self.clear_pending_ai();
-        self.animating_pv = None;
-        self.teaching_loss_grid = None;
-        self.setup_position = None;
+        self.suspend_main_game_background();
         self.cancel_coach();
         // Terminate in-flight queries so late draft-node results cannot race
         // against a shrunk tree snapshot on exit (or pollute draft entry).
@@ -28,24 +25,37 @@ impl AppController {
         self.joseki.explore_mode = false;
         self.joseki.explore_entered_draft = false;
         self.joseki.explore_title.clear();
+        self.edit.active = false;
         if self.game.is_in_draft() {
             match self.game.exit_draft() {
                 Ok(()) => {
                     self.after_board_change();
-                    self.set_status("已退出试下推演，已恢复原局面");
+                    self.set_status_bi(
+                        "已退出试下推演，已恢复原局面",
+                        "Exited draft mode; restored original position",
+                    );
                     self.bump_board();
                 }
-                Err(e) => self.set_status(format!("退出试下推演失败: {e}")),
+                Err(e) => self.set_status_bi(
+                    format!("退出试下推演失败: {e}"),
+                    format!("Failed to exit draft mode: {e}"),
+                ),
             }
         } else {
             self.dojo.board_mode = false;
             match self.game.enter_draft() {
                 Ok(()) => {
                     self.after_board_change();
-                    self.set_status("已进入试下推演（退出后自动复原，不污染棋谱）");
+                    self.set_status_bi(
+                        "已进入试下推演（退出后自动复原，不污染棋谱）",
+                        "Entered isolated draft mode (exiting restores original game)",
+                    );
                     self.bump_board();
                 }
-                Err(e) => self.set_status(format!("进入试下推演失败: {e}")),
+                Err(e) => self.set_status_bi(
+                    format!("进入试下推演失败: {e}"),
+                    format!("Failed to enter draft mode: {e}"),
+                ),
             }
         }
     }
@@ -59,7 +69,7 @@ impl AppController {
             self.teaching_loss_grid = None;
             self.setup_position = None;
             self.after_board_change();
-            self.set_status("已删除分支（可撤销恢复）");
+            self.set_status_bi("已删除分支（可撤销恢复）", "Branch deleted (undoable)");
             self.bump_board();
         }
     }
@@ -67,7 +77,7 @@ impl AppController {
     /// Restore the most recently deleted branch if `tree_gen` still matches.
     pub(crate) fn undo_delete_branch(&mut self) {
         let Some(trash) = self.last_deleted_branch.take() else {
-            self.set_status("没有可恢复的已删分支");
+            self.set_status_bi("没有可恢复的已删分支", "No deleted branch to restore");
             return;
         };
         match self.game.restore_branch(trash) {
@@ -76,12 +86,15 @@ impl AppController {
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.after_board_change();
-                self.set_status("已恢复删除的分支");
+                self.set_status_bi("已恢复删除的分支", "Restored deleted branch");
                 self.bump_board();
             }
             Err(e) => {
                 // Cross-game mismatch or invalid node: discard token safely.
-                self.set_status(format!("无法恢复分支: {e}"));
+                self.set_status_bi(
+                    format!("无法恢复分支: {e}"),
+                    format!("Cannot restore branch: {e}"),
+                );
             }
         }
     }
@@ -94,7 +107,10 @@ impl AppController {
         );
         let turns = kata_ai::find_turning_points(&annotated);
         if turns.is_empty() {
-            self.set_status("未发现明显恶手转折点");
+            self.set_status_bi(
+                "未发现明显恶手转折点",
+                "No major blunder turning points found",
+            );
             return;
         }
         let cur_depth = self.game.tree.node(self.game.current).depth;
@@ -120,11 +136,10 @@ impl AppController {
                 self.bump_board();
             }
         } else {
-            self.set_status(if next {
-                "后面已无恶手转折点"
-            } else {
-                "前面已无恶手转折点"
-            });
+            self.set_status_bi(
+                if next { "后面已无恶手转折点" } else { "前面已无恶手转折点" },
+                if next { "No later blunder turning points" } else { "No earlier blunder turning points" },
+            );
         }
     }
 }

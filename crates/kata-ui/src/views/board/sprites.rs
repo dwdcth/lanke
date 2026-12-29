@@ -88,6 +88,13 @@ pub fn bilinear_upscale(src: &[u8], gw: u32, gh: u32, dw: u32, dh: u32) -> Rgba 
 ///
 /// Vertical two-tone gradient with sinusoidal grain lines and a soft vignette.
 pub fn wood_texture(theme: BoardTheme, w: u32, h: u32) -> Rgba {
+    if theme.is_flat_print() {
+        return Rgba {
+            width: w,
+            height: h,
+            rgba: vec![255u8; (w as usize) * (h as usize) * 4],
+        };
+    }
     let base = theme.board_base();
     let accent = theme.board_accent();
     let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
@@ -96,6 +103,7 @@ pub fn wood_texture(theme: BoardTheme, w: u32, h: u32) -> Rgba {
         BoardTheme::ClassicWood => 11,
         BoardTheme::DarkWalnut => 47,
         BoardTheme::MinimalSlate => 83,
+        BoardTheme::BookPrint => 0,
     };
     for y in 0..h {
         // Subtle vertical wash between the two board tones.
@@ -184,6 +192,44 @@ pub fn stone_sprite(color: StoneColor, px: u32) -> Rgba {
                 let a = (shadow_cov * shadow.a * 255.0 + 0.5) as u8;
                 let shade = 38u8;
                 rgba.extend_from_slice(&[shade, shade, shade, a]);
+            }
+        }
+    }
+    Rgba {
+        width: px,
+        height: px,
+        rgba,
+    }
+}
+
+/// Render a flat matte book-print stone sprite (zero shadow, zero specular).
+/// White stones receive a crisp black ring stroke so they stand out cleanly
+/// against the pure white board background.
+pub fn flat_stone_sprite(color: StoneColor, px: u32) -> Rgba {
+    let px = px.max(4);
+    let fpx = px as f32;
+    let center = fpx * 0.5;
+    let radius = fpx * 0.47;
+    let stroke_w = (fpx * 0.055).max(1.25);
+    let inner_r = (radius - stroke_w).max(0.5);
+    let mut rgba = Vec::with_capacity((px as usize) * (px as usize) * 4);
+    for y in 0..px {
+        for x in 0..px {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dist = ((fx - center).powi(2) + (fy - center).powi(2)).sqrt();
+            let cov = 1.0 - smoothstep(radius - 0.75, radius + 0.75, dist);
+            if cov <= 0.0 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let a = (cov * 255.0 + 0.5) as u8;
+            match color {
+                StoneColor::Black => rgba.extend_from_slice(&[0x11, 0x11, 0x11, a]),
+                StoneColor::White => {
+                    let ring_t = smoothstep(inner_r - 0.65, inner_r + 0.65, dist);
+                    let lum = (255.0 - ring_t * (255.0 - 0x11 as f32)).round() as u8;
+                    rgba.extend_from_slice(&[lum, lum, lum, a]);
+                }
             }
         }
     }

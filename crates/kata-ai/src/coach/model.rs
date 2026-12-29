@@ -245,7 +245,7 @@ mod tests {
             },
         );
         let json = file.to_json_string();
-        assert!(json.contains("\"cv\":10"));
+        assert!(json.contains(&format!("\"cv\":{COACH_PROMPT_VERSION}")));
         let parsed = CoachRecordFile::parse_json(&json).expect("round trip");
         assert_eq!(parsed, file);
         assert!(CoachRecordFile::parse_json("{not json").is_err());

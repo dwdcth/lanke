@@ -1,10 +1,18 @@
-//! Global keyboard shortcuts, 1:1 with KaTrain (`theme.py:163-230`,
-//! `__main__.py:700-852`). All handlers are gated so that typing in a text
-//! input or having a modal open never gets hijacked: CPUI's
-//! `shortcut_pressed` / `key_pressed` already exclude keys claimed by the
-//! focused widget, and we additionally skip everything while a modal is open.
+//! Customizable global keyboard shortcut registry & dispatcher.
+//!
+//! Default bindings preserve 1:1 KaTrain compatibility (`theme.py:163-230`,
+//! `__main__.py:700-852`) while adding convenient shortcuts for Dojo,
+//! Classroom, Joseki, Records, Rating, Battle Card, OGS, AI Go Coach, and the
+//! Shortcuts Settings sheet (`DLG_SHORTCUTS`).
+//!
+//! All handlers are gated so typing in a text input or having a modal open
+//! never gets hijacked (except `F5`-`F9` cross-switching while one of those
+//! five settings dialogs is open).
+
+use std::collections::BTreeMap;
 
 use cpui::{Key, Shortcut, Ui};
+use kata_core::Config;
 
 use crate::actions::{ExtraAnalysisKind, OverlayKind, UserAction};
 use crate::app::AppUiState;
@@ -32,6 +40,267 @@ fn fkey_dialog_id(id: ModalId) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutCategory {
+    Training,
+    Coach,
+    Navigation,
+    Analysis,
+    FileAndPopups,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShortcutAction {
+    // Training / Learning
+    OpenDojo,
+    OpenClassroom,
+    OpenJoseki,
+    OpenRecords,
+    OpenRating,
+    OpenBattleCard,
+    OpenOgs,
+    DojoToggleBoard,
+    GuidedGame,
+    // AI Go Coach
+    OpenCoachPanel,
+    ExplainSmart,
+    ExplainTopPicks,
+    BatchCoach,
+    OpenCoachSettings,
+    // Navigation & branches
+    Undo1,
+    Undo10,
+    Redo1,
+    Redo10,
+    UndoToBranch,
+    UndoToMainBranch,
+    NextMistake,
+    PrevMistake,
+    PrevBlunder,
+    NextBlunder,
+    UndoDeleteBranch,
+    ToggleCollapseBranch,
+    DeleteBranch,
+    // Analysis & overlays
+    ToggleMode,
+    TogglePonder,
+    AiMove,
+    PassOrPauseContrib,
+    PauseTimers,
+    AnalyzeExtra,
+    AnalyzeEqualize,
+    AnalyzeSweep,
+    AnalyzeAlternative,
+    SelectRoi,
+    ResetAnalysis,
+    ToggleInsertMode,
+    SelfplayToEnd,
+    RotateBoard,
+    ToggleDraftMode,
+    ProgressiveHint,
+    OverlayChildren,
+    OverlayEval,
+    OverlayHints,
+    OverlayPolicy,
+    OverlayOwnership,
+    OverlayMoveNumbers,
+    OverlayCoordinates,
+    ZenMode,
+    // File & Popups
+    NewGame,
+    OpenSgf,
+    SaveSgf,
+    SaveSgfAs,
+    CopySgf,
+    PasteSgf,
+    OpenReanalyze,
+    OpenReport,
+    OpenTimer,
+    OpenTeacher,
+    OpenAiSettings,
+    OpenEngineSettings,
+    OpenContribute,
+    OpenTsumego,
+    OpenShortcuts,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShortcutSpec {
+    pub action: ShortcutAction,
+    pub id: &'static str,
+    pub category: ShortcutCategory,
+    pub label_key: &'static str,
+    pub default_binding: &'static str,
+}
+
+pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
+    // --- Training / Learning ---
+    ShortcutSpec { action: ShortcutAction::OpenDojo, id: "open_dojo", category: ShortcutCategory::Training, label_key: "sc:open_dojo", default_binding: "shift-d" },
+    ShortcutSpec { action: ShortcutAction::OpenClassroom, id: "open_classroom", category: ShortcutCategory::Training, label_key: "sc:open_classroom", default_binding: "shift-l" },
+    ShortcutSpec { action: ShortcutAction::OpenJoseki, id: "open_joseki", category: ShortcutCategory::Training, label_key: "sc:open_joseki", default_binding: "shift-j" },
+    ShortcutSpec { action: ShortcutAction::OpenRecords, id: "open_records", category: ShortcutCategory::Training, label_key: "sc:open_records", default_binding: "shift-r" },
+    ShortcutSpec { action: ShortcutAction::OpenRating, id: "open_rating", category: ShortcutCategory::Training, label_key: "sc:open_rating", default_binding: "shift-g" },
+    ShortcutSpec { action: ShortcutAction::OpenBattleCard, id: "open_battle_card", category: ShortcutCategory::Training, label_key: "sc:open_battle_card", default_binding: "shift-v" },
+    ShortcutSpec { action: ShortcutAction::OpenOgs, id: "open_ogs", category: ShortcutCategory::Training, label_key: "sc:open_ogs", default_binding: "shift-o" },
+    ShortcutSpec { action: ShortcutAction::DojoToggleBoard, id: "dojo_toggle_board", category: ShortcutCategory::Training, label_key: "sc:dojo_toggle_board", default_binding: "shift-m" },
+    ShortcutSpec { action: ShortcutAction::GuidedGame, id: "guided_game", category: ShortcutCategory::Training, label_key: "sc:guided_game", default_binding: "shift-a" },
+    // --- AI Go Coach ---
+    ShortcutSpec { action: ShortcutAction::OpenCoachPanel, id: "open_coach_panel", category: ShortcutCategory::Coach, label_key: "sc:open_coach_panel", default_binding: "f4" },
+    ShortcutSpec { action: ShortcutAction::ExplainSmart, id: "explain_smart", category: ShortcutCategory::Coach, label_key: "sc:explain_smart", default_binding: "shift-e" },
+    ShortcutSpec { action: ShortcutAction::ExplainTopPicks, id: "explain_top_picks", category: ShortcutCategory::Coach, label_key: "sc:explain_top_picks", default_binding: "shift-p" },
+    ShortcutSpec { action: ShortcutAction::BatchCoach, id: "batch_coach", category: ShortcutCategory::Coach, label_key: "sc:batch_coach", default_binding: "mod-shift-e" },
+    ShortcutSpec { action: ShortcutAction::OpenCoachSettings, id: "open_coach_settings", category: ShortcutCategory::Coach, label_key: "sc:open_coach_settings", default_binding: "mod-shift-k" },
+    // --- Navigation & branches ---
+    ShortcutSpec { action: ShortcutAction::Undo1, id: "undo_1", category: ShortcutCategory::Navigation, label_key: "sc:undo_1", default_binding: "z" },
+    ShortcutSpec { action: ShortcutAction::Undo10, id: "undo_10", category: ShortcutCategory::Navigation, label_key: "sc:undo_10", default_binding: "shift-z" },
+    ShortcutSpec { action: ShortcutAction::Redo1, id: "redo_1", category: ShortcutCategory::Navigation, label_key: "sc:redo_1", default_binding: "x" },
+    ShortcutSpec { action: ShortcutAction::Redo10, id: "redo_10", category: ShortcutCategory::Navigation, label_key: "sc:redo_10", default_binding: "shift-x" },
+    ShortcutSpec { action: ShortcutAction::UndoToBranch, id: "undo_to_branch", category: ShortcutCategory::Navigation, label_key: "sc:undo_to_branch", default_binding: "b" },
+    ShortcutSpec { action: ShortcutAction::UndoToMainBranch, id: "undo_to_main", category: ShortcutCategory::Navigation, label_key: "sc:undo_to_main", default_binding: "shift-b" },
+    ShortcutSpec { action: ShortcutAction::NextMistake, id: "next_mistake", category: ShortcutCategory::Navigation, label_key: "sc:next_mistake", default_binding: "n" },
+    ShortcutSpec { action: ShortcutAction::PrevMistake, id: "prev_mistake", category: ShortcutCategory::Navigation, label_key: "sc:prev_mistake", default_binding: "shift-n" },
+    ShortcutSpec { action: ShortcutAction::PrevBlunder, id: "prev_blunder", category: ShortcutCategory::Navigation, label_key: "sc:prev_blunder", default_binding: "[" },
+    ShortcutSpec { action: ShortcutAction::NextBlunder, id: "next_blunder", category: ShortcutCategory::Navigation, label_key: "sc:next_blunder", default_binding: "]" },
+    ShortcutSpec { action: ShortcutAction::UndoDeleteBranch, id: "undo_delete_branch", category: ShortcutCategory::Navigation, label_key: "sc:undo_delete_branch", default_binding: "mod-shift-z" },
+    ShortcutSpec { action: ShortcutAction::ToggleCollapseBranch, id: "collapse_branch", category: ShortcutCategory::Navigation, label_key: "sc:collapse_branch", default_binding: "c" },
+    ShortcutSpec { action: ShortcutAction::DeleteBranch, id: "delete_branch", category: ShortcutCategory::Navigation, label_key: "sc:delete_branch", default_binding: "mod-delete" },
+    // --- Analysis & overlays ---
+    ShortcutSpec { action: ShortcutAction::ToggleMode, id: "toggle_mode", category: ShortcutCategory::Analysis, label_key: "sc:toggle_mode", default_binding: "tab" },
+    ShortcutSpec { action: ShortcutAction::TogglePonder, id: "toggle_ponder", category: ShortcutCategory::Analysis, label_key: "sc:toggle_ponder", default_binding: "space" },
+    ShortcutSpec { action: ShortcutAction::AiMove, id: "ai_move", category: ShortcutCategory::Analysis, label_key: "sc:ai_move", default_binding: "enter" },
+    ShortcutSpec { action: ShortcutAction::PassOrPauseContrib, id: "pass", category: ShortcutCategory::Analysis, label_key: "sc:pass", default_binding: "p" },
+    ShortcutSpec { action: ShortcutAction::PauseTimers, id: "pause_timers", category: ShortcutCategory::Analysis, label_key: "sc:pause_timers", default_binding: "mod-p" },
+    ShortcutSpec { action: ShortcutAction::AnalyzeExtra, id: "analyze_extra", category: ShortcutCategory::Analysis, label_key: "sc:analyze_extra", default_binding: "a" },
+    ShortcutSpec { action: ShortcutAction::AnalyzeEqualize, id: "analyze_equalize", category: ShortcutCategory::Analysis, label_key: "sc:analyze_equalize", default_binding: "s" },
+    ShortcutSpec { action: ShortcutAction::AnalyzeSweep, id: "analyze_sweep", category: ShortcutCategory::Analysis, label_key: "sc:analyze_sweep", default_binding: "d" },
+    ShortcutSpec { action: ShortcutAction::AnalyzeAlternative, id: "analyze_alt", category: ShortcutCategory::Analysis, label_key: "sc:analyze_alt", default_binding: "f" },
+    ShortcutSpec { action: ShortcutAction::SelectRoi, id: "select_roi", category: ShortcutCategory::Analysis, label_key: "sc:select_roi", default_binding: "g" },
+    ShortcutSpec { action: ShortcutAction::ResetAnalysis, id: "reset_analysis", category: ShortcutCategory::Analysis, label_key: "sc:reset_analysis", default_binding: "mod-h" },
+    ShortcutSpec { action: ShortcutAction::ToggleInsertMode, id: "toggle_insert", category: ShortcutCategory::Analysis, label_key: "sc:toggle_insert", default_binding: "i" },
+    ShortcutSpec { action: ShortcutAction::SelfplayToEnd, id: "selfplay_end", category: ShortcutCategory::Analysis, label_key: "sc:selfplay_end", default_binding: "l" },
+    ShortcutSpec { action: ShortcutAction::RotateBoard, id: "rotate_board", category: ShortcutCategory::Analysis, label_key: "sc:rotate_board", default_binding: "o" },
+    ShortcutSpec { action: ShortcutAction::ToggleDraftMode, id: "toggle_draft", category: ShortcutCategory::Analysis, label_key: "sc:toggle_draft", default_binding: "shift-t" },
+    ShortcutSpec { action: ShortcutAction::ProgressiveHint, id: "progressive_hint", category: ShortcutCategory::Analysis, label_key: "sc:progressive_hint", default_binding: "h" },
+    ShortcutSpec { action: ShortcutAction::OverlayChildren, id: "overlay_children", category: ShortcutCategory::Analysis, label_key: "sc:overlay_children", default_binding: "q" },
+    ShortcutSpec { action: ShortcutAction::OverlayEval, id: "overlay_eval", category: ShortcutCategory::Analysis, label_key: "sc:overlay_eval", default_binding: "w" },
+    ShortcutSpec { action: ShortcutAction::OverlayHints, id: "overlay_hints", category: ShortcutCategory::Analysis, label_key: "sc:overlay_hints", default_binding: "e" },
+    ShortcutSpec { action: ShortcutAction::OverlayPolicy, id: "overlay_policy", category: ShortcutCategory::Analysis, label_key: "sc:overlay_policy", default_binding: "r" },
+    ShortcutSpec { action: ShortcutAction::OverlayOwnership, id: "overlay_ownership", category: ShortcutCategory::Analysis, label_key: "sc:overlay_ownership", default_binding: "t" },
+    ShortcutSpec { action: ShortcutAction::OverlayMoveNumbers, id: "overlay_move_numbers", category: ShortcutCategory::Analysis, label_key: "sc:overlay_move_numbers", default_binding: "m" },
+    ShortcutSpec { action: ShortcutAction::OverlayCoordinates, id: "overlay_coords", category: ShortcutCategory::Analysis, label_key: "sc:overlay_coords", default_binding: "k" },
+    ShortcutSpec { action: ShortcutAction::ZenMode, id: "zen_mode", category: ShortcutCategory::Analysis, label_key: "sc:zen_mode", default_binding: "f12" },
+    // --- File & Popups ---
+    ShortcutSpec { action: ShortcutAction::NewGame, id: "new_game", category: ShortcutCategory::FileAndPopups, label_key: "sc:new_game", default_binding: "mod-n" },
+    ShortcutSpec { action: ShortcutAction::OpenSgf, id: "open_sgf", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_sgf", default_binding: "mod-o" },
+    ShortcutSpec { action: ShortcutAction::SaveSgf, id: "save_sgf", category: ShortcutCategory::FileAndPopups, label_key: "sc:save_sgf", default_binding: "mod-s" },
+    ShortcutSpec { action: ShortcutAction::SaveSgfAs, id: "save_sgf_as", category: ShortcutCategory::FileAndPopups, label_key: "sc:save_sgf_as", default_binding: "mod-d" },
+    ShortcutSpec { action: ShortcutAction::CopySgf, id: "copy_sgf", category: ShortcutCategory::FileAndPopups, label_key: "sc:copy_sgf", default_binding: "mod-c" },
+    ShortcutSpec { action: ShortcutAction::PasteSgf, id: "paste_sgf", category: ShortcutCategory::FileAndPopups, label_key: "sc:paste_sgf", default_binding: "mod-v" },
+    ShortcutSpec { action: ShortcutAction::OpenReanalyze, id: "open_reanalyze", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_reanalyze", default_binding: "f2" },
+    ShortcutSpec { action: ShortcutAction::OpenReport, id: "open_report", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_report", default_binding: "f3" },
+    ShortcutSpec { action: ShortcutAction::OpenTimer, id: "open_timer", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_timer", default_binding: "f5" },
+    ShortcutSpec { action: ShortcutAction::OpenTeacher, id: "open_teacher", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_teacher", default_binding: "f6" },
+    ShortcutSpec { action: ShortcutAction::OpenAiSettings, id: "open_ai_settings", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_ai_settings", default_binding: "f7" },
+    ShortcutSpec { action: ShortcutAction::OpenEngineSettings, id: "open_engine_settings", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_engine_settings", default_binding: "f8" },
+    ShortcutSpec { action: ShortcutAction::OpenContribute, id: "open_contribute", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_contribute", default_binding: "f9" },
+    ShortcutSpec { action: ShortcutAction::OpenTsumego, id: "open_tsumego", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_tsumego", default_binding: "f10" },
+    ShortcutSpec { action: ShortcutAction::OpenShortcuts, id: "open_shortcuts", category: ShortcutCategory::FileAndPopups, label_key: "sc:open_shortcuts", default_binding: "mod-/" },
+];
+
+pub fn spec_of(action: ShortcutAction) -> &'static ShortcutSpec {
+    SHORTCUT_SPECS
+        .iter()
+        .find(|s| s.action == action)
+        .expect("ShortcutAction present in SHORTCUT_SPECS")
+}
+
+/// Effective serialized binding string (`""` means explicitly unbound).
+pub fn effective_binding_text_from_map(
+    overrides: &BTreeMap<String, String>,
+    action: ShortcutAction,
+) -> String {
+    let spec = spec_of(action);
+    overrides
+        .get(spec.id)
+        .cloned()
+        .unwrap_or_else(|| spec.default_binding.to_string())
+}
+
+pub fn effective_binding_text(cfg: &Config, action: ShortcutAction) -> String {
+    effective_binding_text_from_map(&cfg.shortcuts, action)
+}
+
+/// Resolve an action's active CPUI [`Shortcut`] from overrides map, or `None` when unbound/invalid.
+pub fn resolve_shortcut_map(
+    overrides: &BTreeMap<String, String>,
+    action: ShortcutAction,
+) -> Option<Shortcut> {
+    let raw = effective_binding_text_from_map(overrides, action);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    Shortcut::parse(&raw)
+}
+
+/// Resolve an action's active CPUI [`Shortcut`], or `None` when unbound/invalid.
+pub fn resolve_shortcut(cfg: &Config, action: ShortcutAction) -> Option<Shortcut> {
+    resolve_shortcut_map(&cfg.shortcuts, action)
+}
+
+/// Platform-native human-readable shortcut badge from overrides map, or `""` when unbound.
+pub fn shortcut_label_map(overrides: &BTreeMap<String, String>, action: ShortcutAction) -> String {
+    let raw = effective_binding_text_from_map(overrides, action);
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    Shortcut::parse(&raw)
+        .map(|sc| sc.to_string())
+        .unwrap_or_default()
+}
+
+/// Platform-native human-readable shortcut badge (e.g. `⇧D`, `⌘/`, `F4`), or `""` when unbound.
+pub fn shortcut_label(cfg: &Config, action: ShortcutAction) -> String {
+    shortcut_label_map(&cfg.shortcuts, action)
+}
+
+/// Detect conflicting bindings across `SHORTCUT_SPECS` under the given overrides map.
+pub fn find_conflicts(
+    overrides: &BTreeMap<String, String>,
+) -> Vec<(ShortcutAction, ShortcutAction, String)> {
+    let mut seen: Vec<(Shortcut, ShortcutAction, String)> = Vec::new();
+    let mut conflicts = Vec::new();
+    for spec in SHORTCUT_SPECS {
+        let raw = effective_binding_text_from_map(overrides, spec.action);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(sc) = Shortcut::parse(trimmed) else {
+            continue;
+        };
+        if let Some((_, other, _)) = seen.iter().find(|(s, _, _)| *s == sc) {
+            conflicts.push((*other, spec.action, sc.to_string()));
+        } else {
+            seen.push((sc, spec.action, sc.to_string()));
+        }
+    }
+    conflicts
+}
+
+fn triggered(ui: &Ui<'_>, overrides: &BTreeMap<String, String>, action: ShortcutAction) -> bool {
+    let raw = effective_binding_text_from_map(overrides, action);
+    !raw.trim().is_empty()
+        && Shortcut::parse(&raw).is_some_and(|sc| ui.shortcut_pressed(sc))
+}
+
+fn jump_to_end(ctrl: &mut AppController) {
+    let mut node = ctrl.game.current;
+    while let Some(&first) = ctrl.game.tree.ordered_children(node).first() {
+        node = first;
+    }
+    ctrl.dispatch(UserAction::JumpToNode(node));
+}
+
 /// Handle all global shortcuts. `modal_was_open` must be captured BEFORE the
 /// modals are declared this frame (so Escape closes the modal, not the board).
 pub fn handle(
@@ -40,11 +309,7 @@ pub fn handle(
     state: &mut AppUiState,
     modal_was_open: bool,
 ) {
-    // M9-33 pre-gate (upstream `__main__.py:747-768`): while one of the five
-    // settings dialogs is open, another F5-F9 closes it and opens its target;
-    // the same key just closes it (upstream only dismisses — RS additionally
-    // requests the target). Must run BEFORE the modal guard so the closing
-    // `close_dialog` also skips this frame's declaration of that dialog.
+    // M9-33 pre-gate: while one of F5-F9 settings dialogs is open, another F5-F9 switches to it.
     let pressed_fkey = FKEY_DIALOGS
         .iter()
         .find(|(key, _)| ui.key_pressed(*key))
@@ -57,9 +322,6 @@ pub fn handle(
     {
         ui.close_dialog(fkey_dialog_id(current));
         if current == ModalId::Engine {
-            // Leaving the engine dialog without Save/Cancel (F-key switch)
-            // must drop the abandoned edits too: the dialog's own cancel
-            // reset path never runs, so re-opening would show stale values.
             state.modals.settings.engine = EngineDraft::default();
         }
         if current != target {
@@ -71,16 +333,56 @@ pub fn handle(
     if modal_was_open {
         return;
     }
+    if ctrl.onboarding.active {
+        if ui.key_pressed(Key::Escape) {
+            ctrl.dispatch(UserAction::OnboardingSkip);
+        } else if ui.key_pressed(Key::Right) || ui.key_pressed(Key::Enter) {
+            ctrl.dispatch(UserAction::OnboardingNext);
+        } else if ui.key_pressed(Key::Left) {
+            ctrl.dispatch(UserAction::OnboardingPrev);
+        }
+        return;
+    }
+    if ctrl.edit.active {
+        use crate::actions::EditTool;
+        if ui.shortcut_pressed(Shortcut::command('z').shift())
+            || ui.shortcut_pressed(Shortcut::command('y'))
+        {
+            ctrl.dispatch(UserAction::EditRedo);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::command('z')) {
+            ctrl.dispatch(UserAction::EditUndo);
+            return;
+        }
+        if ui.key_pressed(Key::Space) {
+            ctrl.dispatch(UserAction::EditToggleManualStoneColor);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::new('1')) {
+            ctrl.dispatch(UserAction::SetEditTool(EditTool::BlackStone));
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::new('2')) {
+            ctrl.dispatch(UserAction::SetEditTool(EditTool::WhiteStone));
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::new('3')) {
+            ctrl.dispatch(UserAction::SetEditTool(EditTool::AutoMove));
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::new('4')) {
+            ctrl.dispatch(UserAction::SetEditTool(EditTool::Eraser));
+            return;
+        }
+    }
     let shift = ui.input().shift;
     let command = ui.input().command;
+    // P1-12: clone only the tiny shortcuts map instead of the entire Config struct every frame.
+    let cfg = ctrl.config.shortcuts.clone();
 
-    // --- M9-47 Zen mode -------------------------------------------------------
-    // Upstream KEY_ZEN = ["`", "~", "f12"] (theme.py:230): cycle 0 -> 1 -> 2.
-    // cpui's shortcut matching is mods-exact: the shifted backtick arrives as
-    // `{shift, '`'}` (the char is the unmodified key), so both the bare and
-    // the explicit Shift variants must be probed — plus a literal '~' key for
-    // layouts that have one.
-    if ui.key_pressed(Key::F12)
+    // --- Zen mode (configurable key + upstream `/~ fallback) ---------------
+    if triggered(ui, &cfg, ShortcutAction::ZenMode)
         || ui.shortcut_pressed(Shortcut::new('`'))
         || ui.shortcut_pressed(Shortcut::new('`').shift())
         || ui.shortcut_pressed(Shortcut::new('~'))
@@ -90,97 +392,138 @@ pub fn handle(
         ctrl.bump_board();
     }
 
-    // --- Navigation & branches --------------------------------------------
-    // Left/Right/Z/X: ±1, Shift ±10, Ctrl start/end (upstream KEY_NAV_*).
-    // Named keys (Left/Right) surface through `key_pressed` regardless of the
-    // held Shift, but character shortcuts are mods-exact, so Shift+Z / X / B
-    // / N need their explicit `.shift()` variants (the `ui.input().shift`
-    // flag alone never makes `Shortcut::new('z')` match a Shift+Z press).
+    // --- Training / Learning ------------------------------------------------
+    if triggered(ui, &cfg, ShortcutAction::OpenDojo) {
+        state.modals.dojo.topic_filter = 0;
+        state.modals.request(ModalId::Dojo);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenClassroom) {
+        state.modals.dojo.topic_filter = 1;
+        state.modals.request(ModalId::Dojo);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenJoseki) {
+        state.modals.request(ModalId::Joseki);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenRecords) {
+        state.modals.request(ModalId::Records);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenRating) {
+        state.modals.request(ModalId::Rating);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenBattleCard) {
+        state.modals.request(ModalId::BattleCard);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenOgs) {
+        state.modals.request(ModalId::Ogs);
+    }
+    if triggered(ui, &cfg, ShortcutAction::DojoToggleBoard) {
+        if ctrl.dojo.board_mode {
+            state.dojo_hint_problem = None;
+            ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+        } else {
+            ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+            if !ctrl.dojo.board_mode {
+                state.modals.dojo.topic_filter = 0;
+                state.modals.request(ModalId::Dojo);
+            }
+        }
+    }
+    if triggered(ui, &cfg, ShortcutAction::GuidedGame) {
+        ctrl.dispatch(UserAction::StartGuidedTeachingGame {
+            board_size: 9,
+            kyu_rank: 15.0,
+        });
+    }
+
+    // --- AI Go Coach --------------------------------------------------------
+    if triggered(ui, &cfg, ShortcutAction::OpenCoachPanel) {
+        state.set_info_tab_index(2);
+        state.modals.request(ModalId::CoachPanel);
+    }
+    if triggered(ui, &cfg, ShortcutAction::ExplainSmart) {
+        let in_dojo = ctrl.dojo.board_mode && ctrl.dojo.active_problem.is_some();
+        ctrl.dispatch(UserAction::ExplainContextSmart);
+        if !in_dojo {
+            state.set_info_tab_index(2);
+            state.modals.request(ModalId::CoachPanel);
+        }
+    }
+    if triggered(ui, &cfg, ShortcutAction::ExplainTopPicks) {
+        ctrl.dispatch(UserAction::ExplainTopPicks);
+        state.set_info_tab_index(2);
+        state.modals.request(ModalId::CoachPanel);
+    }
+    if triggered(ui, &cfg, ShortcutAction::BatchCoach) {
+        ctrl.dispatch(UserAction::RequestBatchCoach);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenCoachSettings) {
+        state.modals.request(ModalId::CoachSettings);
+    }
+
+    // --- Navigation & branches ----------------------------------------------
     if ui.key_pressed(Key::Left) {
         if command {
             ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
         } else {
             ctrl.dispatch(UserAction::Undo(1 + usize::from(shift) * 9));
         }
-    } else if ui.shortcut_pressed(Shortcut::new('z')) {
+    } else if triggered(ui, &cfg, ShortcutAction::Undo1) {
         ctrl.dispatch(UserAction::Undo(1));
-    } else if ui.shortcut_pressed(Shortcut::new('z').shift()) {
+    } else if triggered(ui, &cfg, ShortcutAction::Undo10) {
         ctrl.dispatch(UserAction::Undo(10));
     }
     if ui.key_pressed(Key::Right) {
         if command {
-            let mut node = ctrl.game.current;
-            while let Some(&first) = ctrl.game.tree.ordered_children(node).first() {
-                node = first;
-            }
-            ctrl.dispatch(UserAction::JumpToNode(node));
+            jump_to_end(ctrl);
         } else {
             ctrl.dispatch(UserAction::Redo(1 + usize::from(shift) * 9));
         }
-    } else if ui.shortcut_pressed(Shortcut::new('x')) {
+    } else if triggered(ui, &cfg, ShortcutAction::Redo1) {
         ctrl.dispatch(UserAction::Redo(1));
-    } else if ui.shortcut_pressed(Shortcut::new('x').shift()) {
+    } else if triggered(ui, &cfg, ShortcutAction::Redo10) {
         ctrl.dispatch(UserAction::Redo(10));
     }
     if ui.key_pressed(Key::Home) {
         ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
     }
     if ui.key_pressed(Key::End) {
-        let mut node = ctrl.game.current;
-        while let Some(&first) = ctrl.game.tree.ordered_children(node).first() {
-            node = first;
-        }
-        ctrl.dispatch(UserAction::JumpToNode(node));
+        jump_to_end(ctrl);
     }
-    // Up/Down: switch between sibling branches.
     if ui.key_pressed(Key::Up) {
         ctrl.dispatch(UserAction::SwitchBranch(-1));
     }
     if ui.key_pressed(Key::Down) {
         ctrl.dispatch(UserAction::SwitchBranch(1));
     }
-    // B: undo to branch; Shift+B: undo to main branch.
-    if ui.shortcut_pressed(Shortcut::new('b')) {
+    if triggered(ui, &cfg, ShortcutAction::UndoToBranch) {
         ctrl.dispatch(UserAction::UndoToBranch);
     }
-    if ui.shortcut_pressed(Shortcut::new('b').shift()) {
+    if triggered(ui, &cfg, ShortcutAction::UndoToMainBranch) {
         ctrl.dispatch(UserAction::UndoToMainBranch);
     }
-    // N / Shift+N: next / previous mistake.
-    if ui.shortcut_pressed(Shortcut::new('n')) {
+    if triggered(ui, &cfg, ShortcutAction::NextMistake) {
         ctrl.dispatch(UserAction::NextMistake);
     }
-    if ui.shortcut_pressed(Shortcut::new('n').shift()) {
+    if triggered(ui, &cfg, ShortcutAction::PrevMistake) {
         ctrl.dispatch(UserAction::PrevMistake);
     }
-    // Phase A: [ / ] jump to previous / next blunder turning point.
-    if ui.shortcut_pressed(Shortcut::new('[')) {
+    if triggered(ui, &cfg, ShortcutAction::PrevBlunder) {
         ctrl.dispatch(UserAction::PrevBlunder);
     }
-    if ui.shortcut_pressed(Shortcut::new(']')) {
+    if triggered(ui, &cfg, ShortcutAction::NextBlunder) {
         ctrl.dispatch(UserAction::NextBlunder);
     }
-    // Phase A: Ctrl+Shift+Z restores the most recently deleted branch.
-    if ui.shortcut_pressed(Shortcut::command('z').shift()) {
+    if triggered(ui, &cfg, ShortcutAction::UndoDeleteBranch) {
         ctrl.dispatch(UserAction::UndoDeleteBranch);
     }
-    // Phase A: Shift+T toggles isolated Draft (试下推演) mode.
-    if ui.shortcut_pressed(Shortcut::new('t').shift()) {
-        ctrl.dispatch(UserAction::ToggleDraftMode);
-    }
-    // Phase B: bare H cycles 3-tier progressive hints (0->1->2->3->0).
-    if ui.shortcut_pressed(Shortcut::new('h')) {
-        ctrl.dispatch(UserAction::RequestProgressiveHint);
-    }
-    // PageUp: make the current node mainline.
     if ui.key_pressed(Key::PageUp) {
         ctrl.dispatch(UserAction::MakeMainline(ctrl.game.current));
     }
-    // C: collapse / expand the current branch; Ctrl+Delete: delete it.
-    if ui.shortcut_pressed(Shortcut::new('c')) {
+    if triggered(ui, &cfg, ShortcutAction::ToggleCollapseBranch) {
         ctrl.dispatch(UserAction::ToggleCollapseBranch(ctrl.game.current));
     }
-    if command && ui.key_pressed(Key::Delete) && ctrl.game.current != ctrl.game.tree.root {
+    if triggered(ui, &cfg, ShortcutAction::DeleteBranch) && ctrl.game.current != ctrl.game.tree.root
+    {
         let node = ctrl.game.current;
         let subtree_count = crate::views::modals::tree_zoom::subtree_node_count(ctrl, node);
         state.modals.pending_confirm =
@@ -191,67 +534,60 @@ pub fn handle(
         state.modals.request(ModalId::Confirm);
     }
 
-    // --- Analysis & game ------------------------------------------------------
-    // Tab switches Play/Analyze (never fires while a text input has focus:
-    // claimed keys are excluded by CPUI before we see them).
-    if ui.key_pressed(Key::Tab) {
+    // --- Analysis & game ----------------------------------------------------
+    if triggered(ui, &cfg, ShortcutAction::ToggleMode) {
         ctrl.dispatch(UserAction::ToggleMode);
     }
-    if ui.key_pressed(Key::Space) {
+    if triggered(ui, &cfg, ShortcutAction::TogglePonder) {
         ctrl.dispatch(UserAction::TogglePonder);
     }
-    if ui.key_pressed(Key::Enter) {
+    if triggered(ui, &cfg, ShortcutAction::AiMove) {
         ctrl.dispatch(UserAction::RequestAiMove);
     }
-    if ui.shortcut_pressed(Shortcut::new('p')) {
-        // M9-20: while contributing the GUI is locked and Pass can never
-        // fire, so bare P pauses/resumes the contribute engine instead
-        // (upstream KEY_PAUSE_CONTRIBUTE shares the pause keys).
+    if triggered(ui, &cfg, ShortcutAction::PassOrPauseContrib) {
         if ctrl.contribute_status().is_some() {
             ctrl.dispatch(UserAction::ToggleContributePause);
         } else {
             ctrl.dispatch(UserAction::Pass);
         }
     }
-    // M9-48: pause the play clocks. Upstream binds Pause/Break/F15
-    // (theme.py:228); cpui 0.4.3's `Key` enum has no Pause variant, so only
-    // Ctrl+P is bound here.
-    if ui.shortcut_pressed(Shortcut::command('p')) {
+    if triggered(ui, &cfg, ShortcutAction::PauseTimers) {
         ctrl.dispatch(UserAction::ToggleTimerPause);
     }
-    if ui.shortcut_pressed(Shortcut::new('a')) {
+    if triggered(ui, &cfg, ShortcutAction::AnalyzeExtra) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Extra));
     }
-    if ui.shortcut_pressed(Shortcut::new('s')) {
+    if triggered(ui, &cfg, ShortcutAction::AnalyzeEqualize) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Equalize));
     }
-    if ui.shortcut_pressed(Shortcut::new('d')) {
+    if triggered(ui, &cfg, ShortcutAction::AnalyzeSweep) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Sweep));
     }
-    if ui.shortcut_pressed(Shortcut::new('f')) {
+    if triggered(ui, &cfg, ShortcutAction::AnalyzeAlternative) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::Alternative));
     }
-    // G: ROI select-box mode.
-    if ui.shortcut_pressed(Shortcut::new('g')) {
+    if triggered(ui, &cfg, ShortcutAction::SelectRoi) {
         ctrl.selecting_roi = !ctrl.selecting_roi;
         ctrl.bump_board();
     }
-    // Ctrl+H: reset the current analysis.
-    if ui.shortcut_pressed(Shortcut::command('h')) {
+    if triggered(ui, &cfg, ShortcutAction::ResetAnalysis) {
         ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));
     }
-    if ui.shortcut_pressed(Shortcut::new('i')) {
+    if triggered(ui, &cfg, ShortcutAction::ToggleInsertMode) {
         ctrl.dispatch(UserAction::ToggleInsertMode);
     }
-    // L: selfplay to the end.
-    if ui.shortcut_pressed(Shortcut::new('l')) {
+    if triggered(ui, &cfg, ShortcutAction::SelfplayToEnd) {
         ctrl.dispatch(UserAction::SelfplayToEnd);
     }
-    // O: rotate the board.
-    if ui.shortcut_pressed(Shortcut::new('o')) {
+    if triggered(ui, &cfg, ShortcutAction::RotateBoard) {
         ctrl.dispatch(UserAction::RotateBoard);
     }
-    // Escape: stop all analysis when no modal is open.
+    if triggered(ui, &cfg, ShortcutAction::ToggleDraftMode) {
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+    }
+    if triggered(ui, &cfg, ShortcutAction::ProgressiveHint) {
+        ctrl.dispatch(UserAction::RequestProgressiveHint);
+    }
     if ui.key_pressed(Key::Escape) {
         ctrl.stop_pv_animation();
         if ctrl.game.region_of_interest.is_some() {
@@ -261,80 +597,122 @@ pub fn handle(
         ctrl.dispatch(UserAction::StopAnalysis);
     }
 
-    // --- Board overlays (Q/W/E/R/T + M/K) ------------------------------------
-    if ui.shortcut_pressed(Shortcut::new('q')) {
+    // --- Board overlays -----------------------------------------------------
+    if triggered(ui, &cfg, ShortcutAction::OverlayChildren) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Children));
     }
-    if ui.shortcut_pressed(Shortcut::new('w')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayEval) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Eval));
     }
-    if ui.shortcut_pressed(Shortcut::new('e')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayHints) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Hints));
     }
-    if ui.shortcut_pressed(Shortcut::new('r')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayPolicy) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Policy));
     }
-    if ui.shortcut_pressed(Shortcut::new('t')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayOwnership) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Ownership));
     }
-    if ui.shortcut_pressed(Shortcut::new('m')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayMoveNumbers) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::MoveNumbers));
     }
-    if ui.shortcut_pressed(Shortcut::new('k')) {
+    if triggered(ui, &cfg, ShortcutAction::OverlayCoordinates) {
         ctrl.dispatch(UserAction::ToggleOverlay(OverlayKind::Coordinates));
     }
 
-    // --- File & popups ----------------------------------------------------------
-    if ui.shortcut_pressed(Shortcut::command('n')) {
+    // --- File & popups ------------------------------------------------------
+    if triggered(ui, &cfg, ShortcutAction::NewGame) {
         state.modals.request(ModalId::NewGame);
     }
-    if ui.shortcut_pressed(Shortcut::command('o')) || ui.shortcut_pressed(Shortcut::command('l')) {
+    if triggered(ui, &cfg, ShortcutAction::OpenSgf) || ui.shortcut_pressed(Shortcut::command('l')) {
         state.file.open_request = true;
     }
-    if ui.shortcut_pressed(Shortcut::command('s')) {
+    if triggered(ui, &cfg, ShortcutAction::SaveSgf) {
         match ctrl.game.sgf_filename.clone() {
             Some(path) => ctrl.dispatch(UserAction::SaveSgf(path)),
             None => state.file.save_request = true,
         }
     }
-    if ui.shortcut_pressed(Shortcut::command('d')) {
+    if triggered(ui, &cfg, ShortcutAction::SaveSgfAs) {
         state.file.save_request = true;
     }
-    if ui.shortcut_pressed(Shortcut::command('c')) {
+    if triggered(ui, &cfg, ShortcutAction::CopySgf) {
         ui.copy_text(ctrl.sgf_string());
     }
-    if ui.shortcut_pressed(Shortcut::command('v'))
+    if triggered(ui, &cfg, ShortcutAction::PasteSgf)
         && let Some(text) = ui.clipboard_text()
         && text.contains("(;")
     {
         ctrl.dispatch(UserAction::LoadSgfContent(text));
     }
-    // F-keys aligned 1:1 with upstream KaTrain (`gui.kv`):
-    // F2 Full-game analysis, F3 Performance report, F5 Timer & sound,
-    // F6 Teacher, F7 AI, F8 General & engine, F10 Tsumego frame.
-    if ui.key_pressed(Key::F2) {
+    if triggered(ui, &cfg, ShortcutAction::OpenReanalyze) {
         state.modals.request(ModalId::Reanalyze);
     }
-    if ui.key_pressed(Key::F3) {
+    if triggered(ui, &cfg, ShortcutAction::OpenReport) {
         state.modals.request(ModalId::Report);
     }
-    if ui.key_pressed(Key::F5) {
+    if triggered(ui, &cfg, ShortcutAction::OpenTimer) {
         state.modals.request(ModalId::Timer);
     }
-    if ui.key_pressed(Key::F6) {
+    if triggered(ui, &cfg, ShortcutAction::OpenTeacher) {
         state.modals.request(ModalId::Teacher);
     }
-    if ui.key_pressed(Key::F7) {
+    if triggered(ui, &cfg, ShortcutAction::OpenAiSettings) {
         state.modals.request(ModalId::Ai);
     }
-    if ui.key_pressed(Key::F8) {
+    if triggered(ui, &cfg, ShortcutAction::OpenEngineSettings) {
         state.modals.request(ModalId::Engine);
     }
-    // M5-54: contribute dialog on F9 (upstream KEY_CONTRIBUTE_POPUP).
-    if ui.key_pressed(Key::F9) {
+    if triggered(ui, &cfg, ShortcutAction::OpenContribute) {
         state.modals.request(ModalId::Contribute);
     }
-    if ui.key_pressed(Key::F10) {
+    if triggered(ui, &cfg, ShortcutAction::OpenTsumego) {
         state.modals.request(ModalId::Tsumego);
+    }
+    if triggered(ui, &cfg, ShortcutAction::OpenShortcuts) {
+        state.modals.request(ModalId::Shortcuts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_shortcuts_parse_and_have_zero_conflicts() {
+        let mut seen_ids = std::collections::HashSet::new();
+        for spec in SHORTCUT_SPECS {
+            assert!(seen_ids.insert(spec.id), "duplicate id: {}", spec.id);
+            assert!(
+                Shortcut::parse(spec.default_binding).is_some(),
+                "invalid default binding `{}` for `{}`",
+                spec.default_binding,
+                spec.id
+            );
+        }
+        let conflicts = find_conflicts(&BTreeMap::new());
+        assert!(conflicts.is_empty(), "default conflicts: {conflicts:?}");
+    }
+
+    #[test]
+    fn override_unbind_and_conflict_detection() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("open_dojo".into(), "f11".into());
+        overrides.insert("open_joseki".into(), String::new());
+        assert!(find_conflicts(&overrides).is_empty());
+
+        let cfg = Config {
+            shortcuts: overrides.clone(),
+            ..Config::default()
+        };
+        assert_eq!(resolve_shortcut(&cfg, ShortcutAction::OpenDojo), Shortcut::parse("f11"));
+        assert_eq!(resolve_shortcut(&cfg, ShortcutAction::OpenJoseki), None);
+
+        // Force conflict between OpenDojo and OpenClassroom.
+        overrides.insert("open_classroom".into(), "f11".into());
+        let conflicts = find_conflicts(&overrides);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].0, ShortcutAction::OpenDojo);
+        assert_eq!(conflicts[0].1, ShortcutAction::OpenClassroom);
     }
 }

@@ -82,11 +82,17 @@ impl AppController {
             Ok(added) => {
                 self.joseki.last_error = None;
                 self.refresh_joseki();
-                self.set_status(format!("已导入定式库，新增 {added} 个定式索引项"));
+                self.set_status_bi(
+                    format!("已导入定式库，新增 {added} 个定式索引项"),
+                    format!("Imported joseki library (+{added} entries)"),
+                );
             }
             Err(e) => {
                 self.joseki.last_error = Some(e.to_string());
-                self.set_status(format!("导入定式库失败: {e}"));
+                self.set_status_bi(
+                    format!("导入定式库失败: {e}"),
+                    format!("Failed to import joseki library: {e}"),
+                );
             }
         }
     }
@@ -115,7 +121,10 @@ impl AppController {
             Err(e) => {
                 self.joseki.pack_status = None;
                 self.joseki.last_error = Some(e.clone());
-                self.set_status(format!("下载定式库失败: {e}"));
+                self.set_status_bi(
+                    format!("下载定式库失败: {e}"),
+                    format!("Failed to download joseki pack: {e}"),
+                );
             }
         }
     }
@@ -124,7 +133,7 @@ impl AppController {
     pub(crate) fn analyze_joseki_branches(&mut self) {
         if self.is_ogs_analysis_blocked() {
             self.joseki.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         if !self.ensure_engine() {
@@ -152,7 +161,10 @@ impl AppController {
             }
         }
         if targets.is_empty() {
-            self.set_status("当前角落暂无可体检的定式分支");
+            self.set_status_bi(
+                "当前角落暂无可体检的定式分支",
+                "No joseki branches found at current corners",
+            );
             return;
         }
         let cur = self.game.current;
@@ -176,7 +188,10 @@ impl AppController {
         }
         self.joseki.health_checking = sent > 0;
         self.joseki.last_error = None;
-        self.set_status(format!("正在进行 {sent} 个定式分支 AI 体检…"));
+        self.set_status_bi(
+            format!("正在进行 {sent} 个定式分支 AI 体检…"),
+            format!("Running AI health check on {sent} joseki branch(es)…"),
+        );
     }
 
     pub(crate) fn on_joseki_health_result(
@@ -218,7 +233,7 @@ impl AppController {
             self.bump_board();
         }
         if !self.joseki.health_checking {
-            self.set_status("定式分支 AI 体检完成");
+            self.set_status_bi("定式分支 AI 体检完成", "Joseki AI health check completed");
         }
         true
     }
@@ -230,6 +245,7 @@ impl AppController {
         moves: Vec<(Coord, Color)>,
     ) {
         self.dojo.board_mode = false;
+        self.edit.active = false;
         self.joseki.drill = None;
         self.joseki.drill_feedback.clear();
         self.joseki.drill_hint_coord = None;
@@ -248,10 +264,7 @@ impl AppController {
         }
         self.queries_remaining = 0;
         self.force_overwrite_nodes.clear();
-        self.clear_pending_ai();
-        self.animating_pv = None;
-        self.teaching_loss_grid = None;
-        self.setup_position = None;
+        self.suspend_main_game_background();
         let size = self.game.tree.board_size;
         self.game.tree = kata_core::GameTree::new(size, 7.5, kata_core::Ruleset::Chinese);
         self.game.current = self.game.tree.root;
@@ -269,10 +282,16 @@ impl AppController {
         self.joseki.last_error = None;
         self.after_board_change();
         self.bump_board();
-        self.set_status(format!(
-            "正在研究定式：{}（已隔离至推演盘，退出后自动复原）",
-            self.joseki.explore_title
-        ));
+        self.set_status_bi(
+            format!(
+                "正在研究定式：{}（已隔离至推演盘，退出后自动复原）",
+                self.joseki.explore_title
+            ),
+            format!(
+                "Exploring joseki: {} (isolated draft board; restores on exit)",
+                self.joseki.explore_title
+            ),
+        );
     }
 
     pub(crate) fn stop_joseki_explore(&mut self) {
@@ -288,7 +307,10 @@ impl AppController {
             let _ = self.game.exit_draft();
             self.after_board_change();
             self.bump_board();
-            self.set_status("已退出定式研究，原对局已恢复");
+            self.set_status_bi(
+                "已退出定式研究，原对局已恢复",
+                "Exited joseki explore; original game restored",
+            );
         }
     }
 
@@ -301,6 +323,7 @@ impl AppController {
             return;
         };
         self.dojo.board_mode = false;
+        self.edit.active = false;
         self.joseki.explore_mode = false;
         self.joseki.explore_title.clear();
         self.joseki.drill_hint_coord = None;
@@ -316,10 +339,7 @@ impl AppController {
             self.joseki.explore_entered_draft = false;
             self.joseki.drill_entered_draft = true;
         }
-        self.clear_pending_ai();
-        self.animating_pv = None;
-        self.teaching_loss_grid = None;
-        self.setup_position = None;
+        self.suspend_main_game_background();
         self.game.tree = kata_core::GameTree::new(size, 7.5, kata_core::Ruleset::Chinese);
         self.game.current = self.game.tree.root;
         self.game.board = kata_core::BoardState::new(size);
@@ -364,7 +384,10 @@ impl AppController {
             let _ = self.game.exit_draft();
             self.after_board_change();
             self.bump_board();
-            self.set_status("已退出定式闯关，原对局已恢复");
+            self.set_status_bi(
+                "已退出定式闯关，原对局已恢复",
+                "Exited joseki drill; original game restored",
+            );
         }
     }
 

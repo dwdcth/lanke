@@ -264,7 +264,7 @@ impl AnalysisData {
         out
     }
 
-    fn policy_best_gtp(&self, board_size: BoardSize) -> Option<String> {
+    pub fn policy_best_gtp(&self, board_size: BoardSize) -> Option<String> {
         let pol = self.policy.as_ref()?;
         let grid = var_to_grid(pol, board_size);
         let mut best_val = pol.last().copied().unwrap_or(-1.0);

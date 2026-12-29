@@ -485,3 +485,119 @@ fn coach_chunk_drops_stale_job_epoch_on_same_node() {
     });
     assert_eq!(ctrl.coach.raw_stream, "新流正文");
 }
+
+#[test]
+fn coach_general_llm_auto_profile_grounds_data_and_flags_hallucination() {
+    use kata_core::{AnalysisData, CoachApiMode, CoachBackend, CoachPromptProfile, MoveInfo, RootInfo};
+
+    let mut ctrl = isolated_controller();
+    ctrl.config.coach.backend = CoachBackend::OpenAiCompat;
+    ctrl.config.coach.api_endpoint_mode = CoachApiMode::ChatCompletions;
+    ctrl.config.coach.api_model = "deepseek-chat".into();
+    ctrl.config.coach.prompt_profile = CoachPromptProfile::Auto;
+
+    let root = ctrl.game.current;
+    let m1 = ctrl
+        .game
+        .play(Move::play(Color::Black, 15, 15), true) // Q16
+        .expect("m1");
+    let m2 = ctrl
+        .game
+        .play(Move::play(Color::White, 3, 3), true) // D4
+        .expect("m2");
+    // Attach KataGo analysis to m1 (before D4) and m2 (after D4)
+    ctrl.game.tree.node_mut(m1).analysis = AnalysisData {
+        root: Some(RootInfo {
+            visits: 400,
+            winrate: 0.48,
+            score_lead: -0.5,
+            ..RootInfo::default()
+        }),
+        moves: [(
+            "D16".to_string(),
+            MoveInfo {
+                move_gtp: "D16".into(),
+                visits: 250,
+                winrate: 0.48,
+                score_lead: -0.5,
+                order: 0,
+                pv: vec!["D16".into(), "Q4".into(), "D4".into()],
+                ..MoveInfo::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..AnalysisData::default()
+    };
+    ctrl.game.tree.node_mut(m2).analysis = AnalysisData {
+        root: Some(RootInfo {
+            visits: 200,
+            winrate: 0.523,
+            score_lead: 1.2,
+            ..RootInfo::default()
+        }),
+        ..AnalysisData::default()
+    };
+    assert_ne!(root, m2);
+
+    ctrl.explain_current_move();
+    let job = ctrl.coach.pending_job.clone().expect("pending job");
+    assert_eq!(ctrl.coach.active_profile, CoachPromptProfile::GeneralLlm);
+    assert!(job.request.prefill.is_empty());
+    assert!(job.prefill.is_none());
+    assert!(job.request.user_prompt.contains("黑方视角 48.0%"));
+    assert!(job.request.user_prompt.contains("黑方视角 52.3%"));
+    assert!(job.request.user_prompt.contains("白D16 → 黑Q4 → 白D4"));
+    assert!(job.request.user_prompt.contains("第1手 黑棋Q16"));
+
+    // Streaming completion keeps genuine KataGo % and warns on ungrounded coord K12
+    ctrl.on_coach_chunk(crate::controller::CoachChunkUpdate {
+        game_gen: job.game_gen,
+        job_epoch: job.job_epoch,
+        node_id: job.node_id,
+        delta: "白棋落子 D4 后黑方胜率 52.3%，后续不要考虑 K12。".into(),
+        done: true,
+        error: None,
+        expected_coord: job.expected_coord.clone(),
+        prefill: job.prefill.clone(),
+    });
+    assert!(ctrl.coach.display_text.contains("52.3%"));
+    assert!(
+        ctrl.coach
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("K12")),
+        "expected ungrounded coord warning, got {:?}",
+        ctrl.coach.last_error
+    );
+}
+
+#[test]
+fn coach_local_llama_auto_profile_stays_logos_compact_with_prefill() {
+    use kata_core::{CoachBackend, CoachPromptProfile};
+
+    let mut ctrl = isolated_controller();
+    ctrl.config.coach.backend = CoachBackend::LocalLlama;
+    ctrl.config.coach.prompt_profile = CoachPromptProfile::Auto;
+    let _m1 = ctrl
+        .game
+        .play(Move::play(Color::Black, 3, 3), true)
+        .expect("m1");
+    ctrl.explain_current_move();
+    let job = ctrl.coach.pending_job.clone().expect("pending job");
+    assert_eq!(ctrl.coach.active_profile, CoachPromptProfile::LogosCompact);
+    assert!(!job.request.prefill.is_empty());
+    assert!(job.prefill.is_some());
+    // LogosCompact sanitizer strips percentages
+    ctrl.on_coach_chunk(crate::controller::CoachChunkUpdate {
+        game_gen: job.game_gen,
+        job_epoch: job.job_epoch,
+        node_id: job.node_id,
+        delta: "黑棋 D4 占角，胜率55.0%。".into(),
+        done: true,
+        error: None,
+        expected_coord: job.expected_coord.clone(),
+        prefill: job.prefill.clone(),
+    });
+    assert!(!ctrl.coach.display_text.contains('%'));
+}

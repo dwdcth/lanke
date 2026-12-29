@@ -5,6 +5,7 @@ pub mod bus;
 pub mod controller;
 pub mod cpui_compat;
 pub mod i18n;
+pub mod onboarding;
 pub mod shortcuts;
 pub mod sound;
 pub mod theme;

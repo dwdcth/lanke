@@ -58,15 +58,21 @@ pub enum BoardTheme {
     ClassicWood,
     DarkWalnut,
     MinimalSlate,
+    BookPrint,
 }
 
-pub const BOARD_THEMES: [(&str, BoardTheme); 3] = [
+pub const BOARD_THEMES: [(&str, BoardTheme); 4] = [
     ("theme:normal", BoardTheme::ClassicWood),
     ("theme:dark", BoardTheme::DarkWalnut),
     ("theme:slate", BoardTheme::MinimalSlate),
+    ("theme:book", BoardTheme::BookPrint),
 ];
 
 impl BoardTheme {
+    pub fn is_flat_print(self) -> bool {
+        matches!(self, BoardTheme::BookPrint)
+    }
+
     pub fn from_config(raw: &str) -> Self {
         BOARD_THEMES
             .iter()
@@ -80,6 +86,16 @@ impl BoardTheme {
             BoardTheme::ClassicWood => "theme:normal",
             BoardTheme::DarkWalnut => "theme:dark",
             BoardTheme::MinimalSlate => "theme:slate",
+            BoardTheme::BookPrint => "theme:book",
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            BoardTheme::ClassicWood => "board_theme:classic",
+            BoardTheme::DarkWalnut => "board_theme:walnut",
+            BoardTheme::MinimalSlate => "board_theme:slate",
+            BoardTheme::BookPrint => "board_theme:book",
         }
     }
 
@@ -88,6 +104,7 @@ impl BoardTheme {
             BoardTheme::ClassicWood => "经典木纹",
             BoardTheme::DarkWalnut => "深色胡桃",
             BoardTheme::MinimalSlate => "极简石板",
+            BoardTheme::BookPrint => "黑白棋书",
         }
     }
 
@@ -97,6 +114,7 @@ impl BoardTheme {
             BoardTheme::ClassicWood => Color::hex(0xE3B978),
             BoardTheme::DarkWalnut => Color::hex(0x8A6844),
             BoardTheme::MinimalSlate => Color::hex(0xD8DCE2),
+            BoardTheme::BookPrint => Color::hex(0xFFFFFF),
         }
     }
 
@@ -106,6 +124,7 @@ impl BoardTheme {
             BoardTheme::ClassicWood => Color::hex(0xD6A968),
             BoardTheme::DarkWalnut => Color::hex(0x74522F),
             BoardTheme::MinimalSlate => Color::hex(0xC6CCD5),
+            BoardTheme::BookPrint => Color::hex(0xFFFFFF),
         }
     }
 
@@ -115,6 +134,7 @@ impl BoardTheme {
             BoardTheme::ClassicWood => Color::hex(0x5E4326),
             BoardTheme::DarkWalnut => Color::hex(0x3D2B15),
             BoardTheme::MinimalSlate => Color::hex(0x55606E),
+            BoardTheme::BookPrint => Color::hex(0x111111),
         }
     }
 
@@ -124,6 +144,7 @@ impl BoardTheme {
             BoardTheme::ClassicWood => Color::hex(0x6B5330),
             BoardTheme::DarkWalnut => Color::hex(0xD9C6A8),
             BoardTheme::MinimalSlate => Color::hex(0x55606E),
+            BoardTheme::BookPrint => Color::hex(0x222222),
         }
     }
 

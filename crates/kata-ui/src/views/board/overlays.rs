@@ -53,8 +53,10 @@ fn hash_values(values: &[f32]) -> u64 {
 /// Paint the territory overlay in the configured style. When the teaching
 /// loss grid is active it replaces the ownership display (upstream
 /// badukpan.py:618-631) and is painted red with `HINTS_ALPHA`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ownership(
     vm: &BoardViewModel,
+    board_theme: BoardTheme,
     geometry: &BoardGeometry,
     rect: Rect,
     cell: f32,
@@ -66,6 +68,7 @@ pub(crate) fn ownership(
         return;
     }
     let cfg = user_paint_config();
+    let flat_print = board_theme.is_flat_print();
     let loss = !vm.teaching_loss.is_empty();
     let cells: &[_] = if loss {
         &vm.teaching_loss
@@ -76,10 +79,18 @@ pub(crate) fn ownership(
         return;
     }
     let loss_color = || cfg.eval_palette(vm.colourblind)[1];
+    let own_color = |v: f32| {
+        if flat_print && v < 0.0 {
+            Color::hex(0xB8C0CE).alpha(0.72)
+        } else {
+            cfg.ownership_color(v)
+        }
+    };
     match vm.ownership_style {
         OwnershipStyle::Blended => {
             blended_territory(
                 vm,
+                flat_print,
                 cells,
                 loss,
                 loss_color(),
@@ -108,7 +119,7 @@ pub(crate) fn ownership(
                 let color = if loss {
                     loss_color().alpha(cfg.hints_alpha * alpha)
                 } else {
-                    scale_alpha(cfg.ownership_color(cellv.value), alpha)
+                    scale_alpha(own_color(cellv.value), alpha)
                 };
                 let (x, y) = geometry.coord_to_pixel(cellv.coord);
                 // +0.5 logical px closes anti-aliasing seams between cells.
@@ -128,7 +139,7 @@ pub(crate) fn ownership(
                 let color = if loss {
                     loss_color()
                 } else {
-                    cfg.ownership_color(cellv.value)
+                    own_color(cellv.value)
                 };
                 let (x, y) = geometry.coord_to_pixel(cellv.coord);
                 let side = cfg.mark_size * strength * cell;
@@ -149,6 +160,7 @@ pub(crate) fn ownership(
 #[allow(clippy::too_many_arguments)]
 fn blended_territory(
     vm: &BoardViewModel,
+    flat_print: bool,
     cells: &[crate::view_model::OwnershipCell],
     loss: bool,
     loss_color: Color,
@@ -195,10 +207,13 @@ fn blended_territory(
         &values,
         loss,
         vm.colourblind,
+        flat_print,
         |v| -> [u8; 4] {
             let alpha = v.abs().min(1.0).powf(1.0 / cfg.ownership_gamma);
             let color = if loss {
                 loss_color.alpha(cfg.hints_alpha * alpha)
+            } else if flat_print && v < 0.0 {
+                scale_alpha(Color::hex(0xB8C0CE).alpha(0.72), alpha)
             } else {
                 scale_alpha(cfg.ownership_color(v), alpha)
             };
@@ -923,10 +938,11 @@ impl BoardRenderCache {
         values: &[f32],
         loss: bool,
         colourblind: bool,
+        flat_print: bool,
         mut colorize: impl FnMut(f32) -> [u8; 4],
         values_hash: u64,
     ) -> &Rgba {
-        let key = (dw, dh, gw, gh, loss, colourblind, values_hash);
+        let key = (dw, dh, gw, gh, loss, colourblind, flat_print, values_hash);
         if self.territory_key != Some(key) {
             let mut grid = Vec::with_capacity(gw * gh * 4);
             for &v in values {

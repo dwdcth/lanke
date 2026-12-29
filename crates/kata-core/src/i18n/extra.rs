@@ -2,7 +2,7 @@
 
 use super::Lang;
 
-/// Order matches `Lang::ALL`: `[En, De, Fr, Ua, Ru, ZhCn, ZhTw, Ko, Jp, Tr]`.
+/// All 10 supported locales (fields match `ExtraEntry::get`, independent of `Lang::ALL` display order).
 pub(super) struct ExtraEntry {
     pub key: &'static str,
     pub en: &'static str,

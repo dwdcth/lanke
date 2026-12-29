@@ -50,19 +50,30 @@ impl AppController {
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("读取棋谱库失败: {e}"));
+                self.set_status_bi(
+                    format!("读取棋谱库失败: {e}"),
+                    format!("Failed to list records: {e}"),
+                );
             }
         }
     }
 
     pub(crate) fn open_record(&mut self, name: &str) {
+        let rewind = self.config.general.load_sgf_rewind;
+        let _ = self.open_record_with_rewind(name, rewind);
+    }
+
+    pub(crate) fn open_record_with_rewind(&mut self, name: &str, rewind: bool) -> bool {
         let lib = self.records_library();
         let safe_name = match lib.safe_record_name(name) {
             Ok(n) => n,
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("打开棋谱失败: {e}"));
-                return;
+                self.set_status_bi(
+                    format!("打开棋谱失败: {e}"),
+                    format!("Failed to open record: {e}"),
+                );
+                return false;
             }
         };
         // Ensure canonical containment inside library root (rejects symlink escapes).
@@ -72,8 +83,11 @@ impl AppController {
             _ => {
                 let msg = format!("棋谱不存在或越界：{safe_name}");
                 self.records.last_error = Some(msg.clone());
-                self.set_status(format!("打开棋谱失败: {msg}"));
-                return;
+                self.set_status_bi(
+                    format!("打开棋谱失败: {msg}"),
+                    format!("Failed to open record: {msg}"),
+                );
+                return false;
             }
         }
         let tree = match kata_core::parse_game_file_with_default_ruleset(
@@ -83,8 +97,11 @@ impl AppController {
             Ok(t) => t,
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("解析棋谱失败: {e}"));
-                return;
+                self.set_status_bi(
+                    format!("解析棋谱失败: {e}"),
+                    format!("Failed to parse record: {e}"),
+                );
+                return false;
             }
         };
         match Game::from_tree(tree, Some(path.clone())) {
@@ -97,13 +114,22 @@ impl AppController {
                 self.records.loaded_sig = Some(sig);
                 self.records.last_error = None;
                 let fast = self.config.general.load_fast_analysis;
-                let rewind = self.config.general.load_sgf_rewind;
                 self.after_sgf_load_impl_pub(fast, rewind);
-                self.set_status(format!("已打开棋谱：{safe_name}"));
+                let cur_move = self.game.tree.node(self.game.current).depth;
+                let total_moves = self.game.tree.line_end_depth(self.game.current);
+                self.set_status_bi(
+                    format!("已打开棋谱：{safe_name}（第 {cur_move}/{total_moves} 手）"),
+                    format!("Opened record: {safe_name} (move {cur_move}/{total_moves})"),
+                );
+                true
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("载入棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("载入棋谱失败: {e}"),
+                    format!("Failed to load record: {e}"),
+                );
+                false
             }
         }
     }
@@ -114,12 +140,15 @@ impl AppController {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| self.records.active_name.clone())
             .unwrap_or_else(|| self.game.generate_filename());
-        let name = if raw_name.ends_with(".sgf")
-            || raw_name.ends_with(".ngf")
-            || raw_name.ends_with(".gib")
-            || raw_name.ends_with(".zgf")
-        {
+        // `self.sgf_string()` always emits SGF; never write SGF bytes under `.ngf`/`.gib`/`.zgf`.
+        let lower = raw_name.to_ascii_lowercase();
+        let name = if lower.ends_with(".sgf") {
             raw_name
+        } else if let Some(stem) = [".ngf", ".gib", ".zgf"]
+            .iter()
+            .find_map(|ext| lower.ends_with(ext).then(|| &raw_name[..raw_name.len() - ext.len()]))
+        {
+            format!("{stem}.sgf")
         } else {
             format!("{raw_name}.sgf")
         };
@@ -135,11 +164,17 @@ impl AppController {
                 self.game.sgf_filename = Some(lib.root.join(&name));
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已保存至棋谱库：{name}"));
+                self.set_status_bi(
+                    format!("已保存至棋谱库：{name}"),
+                    format!("Saved to records: {name}"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("保存棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("保存棋谱失败: {e}"),
+                    format!("Failed to save record: {e}"),
+                );
             }
         }
     }
@@ -153,11 +188,17 @@ impl AppController {
             Ok(imported) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已导入 {} 份棋谱", imported.len()));
+                self.set_status_bi(
+                    format!("已导入 {} 份棋谱", imported.len()),
+                    format!("Imported {} record(s)", imported.len()),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("导入棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("导入棋谱失败: {e}"),
+                    format!("Failed to import records: {e}"),
+                );
             }
         }
     }
@@ -172,11 +213,17 @@ impl AppController {
                 }
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已重命名为：{new_name}"));
+                self.set_status_bi(
+                    format!("已重命名为：{new_name}"),
+                    format!("Renamed to: {new_name}"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("重命名失败: {e}"));
+                self.set_status_bi(
+                    format!("重命名失败: {e}"),
+                    format!("Failed to rename record: {e}"),
+                );
             }
         }
     }
@@ -195,11 +242,17 @@ impl AppController {
                 }
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已移入回收站：{name}"));
+                self.set_status_bi(
+                    format!("已移入回收站：{name}"),
+                    format!("Moved to trash: {name}"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("删除棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("删除棋谱失败: {e}"),
+                    format!("Failed to delete record: {e}"),
+                );
             }
         }
     }
@@ -210,11 +263,17 @@ impl AppController {
             Ok(restored) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已从回收站恢复：{restored}"));
+                self.set_status_bi(
+                    format!("已从回收站恢复：{restored}"),
+                    format!("Restored from trash: {restored}"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("恢复棋谱失败: {e}"));
+                self.set_status_bi(
+                    format!("恢复棋谱失败: {e}"),
+                    format!("Failed to restore record: {e}"),
+                );
             }
         }
     }
@@ -225,11 +284,17 @@ impl AppController {
             Ok(()) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已彻底删除：{name}"));
+                self.set_status_bi(
+                    format!("已彻底删除：{name}"),
+                    format!("Permanently deleted: {name}"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("彻底删除失败: {e}"));
+                self.set_status_bi(
+                    format!("彻底删除失败: {e}"),
+                    format!("Failed to purge record: {e}"),
+                );
             }
         }
     }
@@ -240,11 +305,17 @@ impl AppController {
             Ok(removed) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已清空回收站（共删除 {removed} 份棋谱）"));
+                self.set_status_bi(
+                    format!("已清空回收站（共删除 {removed} 份棋谱）"),
+                    format!("Emptied trash ({removed} record(s) removed)"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("清空回收站失败: {e}"));
+                self.set_status_bi(
+                    format!("清空回收站失败: {e}"),
+                    format!("Failed to empty trash: {e}"),
+                );
             }
         }
     }
@@ -255,11 +326,14 @@ impl AppController {
             Ok(()) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status("已更新棋谱备注");
+                self.set_status_bi("已更新棋谱备注", "Record note updated");
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("更新备注失败: {e}"));
+                self.set_status_bi(
+                    format!("更新备注失败: {e}"),
+                    format!("Failed to update note: {e}"),
+                );
             }
         }
     }
@@ -270,11 +344,14 @@ impl AppController {
             Ok(()) => {
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status("已更新棋手信息");
+                self.set_status_bi("已更新棋手信息", "Record players updated");
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("更新棋手失败: {e}"));
+                self.set_status_bi(
+                    format!("更新棋手失败: {e}"),
+                    format!("Failed to update players: {e}"),
+                );
             }
         }
     }
@@ -297,11 +374,17 @@ impl AppController {
                 self.persist_config();
                 self.records.last_error = None;
                 self.refresh_records();
-                self.set_status(format!("已迁移 {moved} 份棋谱至新目录"));
+                self.set_status_bi(
+                    format!("已迁移 {moved} 份棋谱至新目录"),
+                    format!("Migrated {moved} record(s) to new directory"),
+                );
             }
             Err(e) => {
                 self.records.last_error = Some(e.to_string());
-                self.set_status(format!("迁移棋谱目录失败: {e}"));
+                self.set_status_bi(
+                    format!("迁移棋谱目录失败: {e}"),
+                    format!("Failed to migrate records directory: {e}"),
+                );
             }
         }
     }
@@ -313,9 +396,13 @@ impl AppController {
     pub(crate) fn save_comment_at_current(&mut self, comment: String) {
         let node = self.game.current;
         self.game.tree.node_mut(node).note = comment.clone();
+        self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
         if let Some(active) = self.records.active_name.clone() {
             if !active.to_ascii_lowercase().ends_with(".sgf") {
-                self.set_status("解说已更新（仅 SGF 棋谱支持写回文件）");
+                self.set_status_bi(
+                    "解说已更新（仅 SGF 棋谱支持写回文件）",
+                    "Comment updated in memory (write-back supported for SGF only)",
+                );
                 return;
             }
             let lib = self.records_library();
@@ -331,22 +418,52 @@ impl AppController {
             {
                 let encoded = write_sgf_preserving_encoding(&patched, rec.encoding);
                 if let Err(e) = write_file_atomic(&lib.root.join(&active), &encoded.bytes) {
-                    self.set_status(format!("原位写入解说失败: {e}"));
+                    self.set_status_bi(
+                        format!("原位写入解说失败: {e}"),
+                        format!("Failed to patch comment in place: {e}"),
+                    );
                 } else {
-                    self.set_status("已原位保存解说词");
+                    self.set_status_bi("已原位保存解说词", "Comment saved in place");
                 }
                 return;
             }
-            let encoding = lib
-                .read(&active)
+            let Some((loaded_mainline_sig, _loaded_nodes)) = self.records.loaded_sig.clone() else {
+                self.set_status_bi(
+                    "解说仅在内存更新（未绑定有效谱库指纹，已拒绝覆盖原文件）",
+                    "Comment updated in memory (missing record signature; refused overwrite)",
+                );
+                return;
+            };
+            let existing = lib.read(&active).ok();
+            let board_mismatch = existing
+                .as_ref()
+                .and_then(|r| kata_core::parse_sgf(&r.text).ok())
+                .is_some_and(|t| {
+                    t.board_size != self.game.tree.board_size
+                        || kata_core::mainline_sig(&t) != loaded_mainline_sig
+                });
+            if board_mismatch {
+                self.set_status_bi(
+                    "解说仅在内存更新（目标谱库文件与当前对局不匹配，已拒绝覆盖）",
+                    "Comment updated in memory (record mismatch; refused overwrite)",
+                );
+                return;
+            }
+            let encoding = existing
                 .map(|r| r.encoding)
                 .unwrap_or(encoding_rs::UTF_8);
             match lib.save(&active, &self.sgf_string(), encoding) {
                 Ok(()) => {
                     self.records.loaded_sig = Some(cur_sig);
-                    self.set_status("树结构已变更，已全量保存解说词");
+                    self.set_status_bi(
+                        "树结构已变更，已全量保存解说词",
+                        "Tree structure changed; full SGF saved with comment",
+                    );
                 }
-                Err(e) => self.set_status(format!("保存解说失败: {e}")),
+                Err(e) => self.set_status_bi(
+                    format!("保存解说失败: {e}"),
+                    format!("Failed to save comment: {e}"),
+                ),
             }
         }
     }

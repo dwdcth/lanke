@@ -207,12 +207,34 @@ impl DojoLibrary {
         Ok(count)
     }
 
-    /// Seed any missing extended CC0 Dojo problems without overwriting existing SRS progress.
+    fn quarantine_corrupt_dojo_file(path: &Path) {
+        let mut bak_name = path.as_os_str().to_os_string();
+        bak_name.push(".corrupt.bak");
+        let bak = PathBuf::from(bak_name);
+        if !bak.exists() {
+            let _ = std::fs::rename(path, &bak);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn needs_seed(&self, id: &str, path: &Path) -> bool {
+        if !path.exists() {
+            return true;
+        }
+        if self.load(id).is_err() {
+            Self::quarantine_corrupt_dojo_file(path);
+            return true;
+        }
+        false
+    }
+
+    /// Seed any missing or corrupted extended CC0 Dojo problems without overwriting existing SRS progress.
     pub fn ensure_extended_starters(&self) -> Result<usize, CoreError> {
         let mut added = 0usize;
         for prob in builtin_extended_dojo_problems() {
             let path = self.problem_path(&prob.id)?;
-            if !path.exists() {
+            if self.needs_seed(&prob.id, &path) {
                 self.save(&prob)?;
                 added += 1;
             }
@@ -220,12 +242,12 @@ impl DojoLibrary {
         Ok(added)
     }
 
-    /// Seed any missing CC0 Classroom lessons without overwriting existing SRS progress.
+    /// Seed any missing or corrupted CC0 Classroom lessons without overwriting existing SRS progress.
     pub fn ensure_classroom_lessons(&self) -> Result<usize, CoreError> {
         let mut added = 0usize;
         for lesson in builtin_classroom_lessons() {
             let path = self.problem_path(&lesson.id)?;
-            if !path.exists() {
+            if self.needs_seed(&lesson.id, &path) {
                 self.save(&lesson)?;
                 added += 1;
             }
@@ -247,10 +269,13 @@ impl DojoLibrary {
             if name.starts_with('.') || !name.ends_with(".dojo.json") {
                 continue;
             }
-            if let Ok(text) = std::fs::read_to_string(entry.path())
-                && let Ok(problem) = serde_json::from_str::<DojoProblem>(&text)
+            let path = entry.path();
+            match std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<DojoProblem>(&text).ok())
             {
-                out.push(problem);
+                Some(problem) => out.push(problem),
+                None => Self::quarantine_corrupt_dojo_file(&path),
             }
         }
         out.sort_by(|a, b| a.srs.next_due_ms.cmp(&b.srs.next_due_ms).then_with(|| a.id.cmp(&b.id)));

@@ -49,6 +49,49 @@ pub struct DojoPendingQuery {
     pub kind: DojoQueryKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DojoHintBranchKind {
+    Solved,
+    Continue,
+    Ko,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DojoHintBranch {
+    pub coord: Coord,
+    pub gtp: String,
+    pub kind: DojoHintBranchKind,
+    pub note: String,
+    pub is_played: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DojoHintMode {
+    TryMoves,
+    Solved,
+    KoTerminal,
+    FailedLeaf,
+    NoPresetTree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DojoHintView {
+    pub mode: DojoHintMode,
+    pub playable_moves: Vec<(Coord, String)>,
+    pub reference_branches: Vec<DojoHintBranch>,
+}
+
+fn clean_hint_note(raw: &str) -> String {
+    let mut s = raw.trim();
+    for tag in ["【正解】", "【失败】", "【劫】"] {
+        if let Some(rest) = s.strip_prefix(tag) {
+            s = rest.trim();
+        }
+    }
+    s.to_string()
+}
+
 #[derive(Debug)]
 pub struct DojoControllerState {
     pub dir_override: Option<PathBuf>,
@@ -56,6 +99,7 @@ pub struct DojoControllerState {
     pub due_count: usize,
     pub active_problem: Option<DojoProblem>,
     pub active_tree: Option<GameTree>,
+    pub solution_node_count: usize,
     pub active_node: NodeId,
     pub active_board: Option<BoardState>,
     pub board_mode: bool,
@@ -77,6 +121,7 @@ impl Default for DojoControllerState {
             due_count: 0,
             active_problem: None,
             active_tree: None,
+            solution_node_count: 0,
             active_node: NodeId(0),
             active_board: None,
             board_mode: false,
@@ -127,7 +172,10 @@ impl AppController {
             }
             Err(e) => {
                 self.dojo.last_error = Some(e.to_string());
-                self.set_status(format!("读取死活道场失败: {e}"));
+                self.set_status_bi(
+                    format!("读取死活道场失败: {e}"),
+                    format!("Failed to load dojo library: {e}"),
+                );
             }
         }
     }
@@ -164,13 +212,22 @@ impl AppController {
         if let Some(err) = last_err {
             self.dojo.last_error = Some(err.clone());
             if total > 0 {
-                self.set_status(format!("已导入 {total} 道题（部分失败：{err}）"));
+                self.set_status_bi(
+                    format!("已导入 {total} 道题（部分失败：{err}）"),
+                    format!("Imported {total} problem(s) (partial error: {err})"),
+                );
             } else {
-                self.set_status(format!("导入题集失败：{err}"));
+                self.set_status_bi(
+                    format!("导入题集失败：{err}"),
+                    format!("Failed to import problem pack: {err}"),
+                );
             }
         } else {
             self.dojo.last_error = None;
-            self.set_status(format!("已导入 {total} 道道场题目"));
+            self.set_status_bi(
+                format!("已导入 {total} 道道场题目"),
+                format!("Imported {total} dojo problem(s)"),
+            );
         }
     }
 
@@ -181,7 +238,10 @@ impl AppController {
         }
         self.persist_config();
         self.refresh_dojo();
-        self.set_status(format!("已切换道场题库目录：{}", dir.display()));
+        self.set_status_bi(
+            format!("已切换道场题库目录：{}", dir.display()),
+            format!("Switched dojo directory to: {}", dir.display()),
+        );
     }
 
     pub(crate) fn load_builtin_classic_pack(&mut self, pack_id: &str) {
@@ -202,17 +262,29 @@ impl AppController {
                     self.open_dojo_problem(&first_id);
                 }
                 if added > 0 {
-                    self.set_status(format!(
-                        "已离线加载古谱《{}》：新增 {added} 题（支持 KataGo 局部 ROI 动态判题）",
-                        pack.short_name
-                    ));
+                    self.set_status_bi(
+                        format!(
+                            "已离线加载古谱《{}》：新增 {added} 题（支持 KataGo 局部 ROI 动态判题）",
+                            pack.short_name
+                        ),
+                        format!(
+                            "Loaded classic pack {} (+{added} problems, KataGo ROI judging)",
+                            pack.short_name
+                        ),
+                    );
                 } else {
-                    self.set_status(format!("古谱《{}》已在题库中，无需重复加载", pack.short_name));
+                    self.set_status_bi(
+                        format!("古谱《{}》已在题库中，无需重复加载", pack.short_name),
+                        format!("Classic pack {} is already loaded", pack.short_name),
+                    );
                 }
             }
             Err(e) => {
                 self.dojo.last_error = Some(e.to_string());
-                self.set_status(format!("加载古谱失败：{e}"));
+                self.set_status_bi(
+                    format!("加载古谱失败：{e}"),
+                    format!("Failed to load classic pack: {e}"),
+                );
             }
         }
     }
@@ -263,8 +335,7 @@ impl AppController {
         };
         if let Some(id) = next_id {
             self.open_dojo_problem(&id);
-            self.dojo.board_mode = true;
-            self.bump_board();
+            self.set_dojo_board_mode(true);
         }
     }
 
@@ -279,7 +350,10 @@ impl AppController {
             })
             .collect();
         if candidates.is_empty() {
-            self.set_status("当前棋局暂无 ≥2.0 目的已分析恶手（请先全盘分析）");
+            self.set_status_bi(
+                "当前棋局暂无 ≥2.0 目的已分析恶手（请先全盘分析）",
+                "No analyzed mistakes >= 2.0 pts found (run full review first)",
+            );
             return;
         }
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -301,11 +375,16 @@ impl AppController {
         if let Some(id) = first_id {
             self.open_dojo_problem(&id);
         }
-        self.set_status(format!("已从本局收集 {saved} 道恶手实战题入道场"));
+        self.set_status_bi(
+            format!("已从本局收集 {saved} 道恶手实战题入道场"),
+            format!("Collected {saved} mistake problem(s) into Dojo"),
+        );
     }
 
     pub(crate) fn set_dojo_board_mode(&mut self, enabled: bool) {
         if enabled {
+            self.edit.active = false;
+            self.suspend_main_game_background();
             if self.game.is_in_draft() {
                 self.toggle_draft_mode();
             }
@@ -326,9 +405,13 @@ impl AppController {
         }
         self.dojo.board_mode = enabled && self.dojo.active_problem.is_some();
         if self.dojo.board_mode {
-            self.set_status("已进入主棋盘做题模式（点击棋盘直接落子判题）");
+            self.set_status_bi(
+                "已进入主棋盘做题模式（点击棋盘直接落子判题）",
+                "Entered main-board Dojo solving mode (click board to play)",
+            );
         } else {
-            self.set_status("已退出主棋盘做题模式");
+            self.set_status_bi("已退出主棋盘做题模式", "Exited Dojo solving mode");
+            self.maybe_trigger_ai_turn();
         }
         self.bump_board();
     }
@@ -339,7 +422,10 @@ impl AppController {
             Ok(p) => p,
             Err(e) => {
                 self.dojo.last_error = Some(e.to_string());
-                self.set_status(format!("打开题目失败: {e}"));
+                self.set_status_bi(
+                    format!("打开题目失败: {e}"),
+                    format!("Failed to open problem: {e}"),
+                );
                 return;
             }
         };
@@ -373,6 +459,7 @@ impl AppController {
         self.dojo.after_analyses.clear();
         self.dojo.judging = false;
         self.dojo.last_move_coord = None;
+        self.dojo.solution_node_count = tree.nodes.len();
         self.dojo.active_tree = Some(tree);
         self.dojo.active_node = root;
         self.dojo.active_board = Some(board);
@@ -394,18 +481,27 @@ impl AppController {
             Ok(problem) => {
                 if let Err(e) = lib.save(&problem) {
                     self.dojo.last_error = Some(e.to_string());
-                    self.set_status(format!("保存错题失败: {e}"));
+                    self.set_status_bi(
+                        format!("保存错题失败: {e}"),
+                        format!("Failed to save mistake problem: {e}"),
+                    );
                     return;
                 }
                 let title = problem.title.clone();
                 let id = problem.id.clone();
                 self.refresh_dojo();
                 self.open_dojo_problem(&id);
-                self.set_status(format!("已转为道场错题：{title}"));
+                self.set_status_bi(
+                    format!("已转为道场错题：{title}"),
+                    format!("Added mistake to Dojo: {title}"),
+                );
             }
             Err(e) => {
                 self.dojo.last_error = Some(e.to_string());
-                self.set_status(format!("抽取错题失败: {e}"));
+                self.set_status_bi(
+                    format!("抽取错题失败: {e}"),
+                    format!("Failed to extract mistake: {e}"),
+                );
             }
         }
     }
@@ -537,7 +633,10 @@ impl AppController {
             if dispatched {
                 self.dojo.judging = true;
                 self.dojo.last_verdict = None;
-                self.set_status("正在调用 KataGo 局部 ROI 动态判题…");
+                self.set_status_bi(
+                    "正在调用 KataGo 局部 ROI 动态判题…",
+                    "Querying KataGo ROI for dynamic judging…",
+                );
                 self.bump_board();
                 return;
             }
@@ -650,9 +749,142 @@ impl AppController {
         }
         self.dojo.judging = false;
         self.dojo.last_verdict = Some(verdict);
-        self.set_status("KataGo 局部动态判题完成");
+        self.set_status_bi(
+            "KataGo 局部动态判题完成",
+            "KataGo ROI dynamic judging complete",
+        );
         self.bump_board();
         true
+    }
+
+    pub fn dojo_preset_children(&self, parent: NodeId) -> Vec<(NodeId, Coord, String)> {
+        let Some(tree) = &self.dojo.active_tree else {
+            return Vec::new();
+        };
+        if parent.0 >= tree.nodes.len() {
+            return Vec::new();
+        }
+        let preset_limit = if self.dojo.solution_node_count == 0 {
+            tree.nodes.len()
+        } else {
+            self.dojo.solution_node_count.min(tree.nodes.len())
+        };
+        tree.node(parent)
+            .children
+            .iter()
+            .copied()
+            .filter(|cid| cid.0 < preset_limit)
+            .filter_map(|cid| {
+                let mv = tree.node(cid).primary_move()?;
+                Some((cid, mv.coords?, mv.to_gtp()))
+            })
+            .collect()
+    }
+
+    pub fn dojo_hint_view(&self) -> Option<DojoHintView> {
+        let tree = self.dojo.active_tree.as_ref()?;
+        let cur = self.dojo.active_node;
+        let root = tree.root;
+        let preset_limit = if self.dojo.solution_node_count == 0 {
+            tree.nodes.len()
+        } else {
+            self.dojo.solution_node_count.min(tree.nodes.len())
+        };
+        let cur_preset = self.dojo_preset_children(cur);
+        let played_path = tree.nodes_from_root(cur);
+        let collect_refs = |parent: NodeId| -> Vec<DojoHintBranch> {
+            self.dojo_preset_children(parent)
+                .into_iter()
+                .map(|(cid, coord, gtp)| {
+                    let (kind, note) = match judge_from_solution_tree(tree, parent, coord) {
+                        Some((_, DojoVerdict::Solved { note_zh })) => {
+                            (DojoHintBranchKind::Solved, clean_hint_note(&note_zh))
+                        }
+                        Some((_, DojoVerdict::Continue { note_zh, .. })) => {
+                            (DojoHintBranchKind::Continue, clean_hint_note(&note_zh))
+                        }
+                        Some((_, DojoVerdict::Ko { note_zh, .. })) => {
+                            (DojoHintBranchKind::Ko, clean_hint_note(&note_zh))
+                        }
+                        Some((_, DojoVerdict::Failed { note_zh, .. })) => {
+                            (DojoHintBranchKind::Failed, clean_hint_note(&note_zh))
+                        }
+                        None => (DojoHintBranchKind::Continue, String::new()),
+                    };
+                    let is_played = cid == cur || played_path.contains(&cid);
+                    DojoHintBranch {
+                        coord,
+                        gtp,
+                        kind,
+                        note,
+                        is_played,
+                    }
+                })
+                .collect()
+        };
+
+        let cur_is_failed_node = cur != root
+            && cur.0 < preset_limit
+            && tree.node(cur).parent.is_some_and(|parent| {
+                tree.node(cur)
+                    .primary_move()
+                    .and_then(|m| m.coords)
+                    .is_some_and(|coord| {
+                        matches!(
+                            judge_from_solution_tree(tree, parent, coord),
+                            Some((_, DojoVerdict::Failed { .. }))
+                        )
+                    })
+            });
+
+        if matches!(self.dojo.last_verdict, Some(DojoVerdict::Solved { .. })) {
+            let ref_parent = if cur != root {
+                tree.node(cur).parent.unwrap_or(root)
+            } else {
+                root
+            };
+            let mut reference_branches = collect_refs(ref_parent);
+            if reference_branches.is_empty() && ref_parent != root {
+                reference_branches = collect_refs(root);
+            }
+            Some(DojoHintView {
+                mode: DojoHintMode::Solved,
+                playable_moves: Vec::new(),
+                reference_branches,
+            })
+        } else if cur_is_failed_node {
+            let ref_parent = tree.node(cur).parent.unwrap_or(root);
+            Some(DojoHintView {
+                mode: DojoHintMode::FailedLeaf,
+                playable_moves: Vec::new(),
+                reference_branches: collect_refs(ref_parent),
+            })
+        } else if matches!(self.dojo.last_verdict, Some(DojoVerdict::Ko { .. }))
+            && cur_preset.is_empty()
+        {
+            let ref_parent = if cur != root {
+                tree.node(cur).parent.unwrap_or(root)
+            } else {
+                root
+            };
+            Some(DojoHintView {
+                mode: DojoHintMode::KoTerminal,
+                playable_moves: Vec::new(),
+                reference_branches: collect_refs(ref_parent),
+            })
+        } else if !cur_preset.is_empty() {
+            Some(DojoHintView {
+                mode: DojoHintMode::TryMoves,
+                playable_moves: cur_preset.into_iter().map(|(_, c, g)| (c, g)).collect(),
+                reference_branches: Vec::new(),
+            })
+        } else {
+            Some(DojoHintView {
+                mode: DojoHintMode::NoPresetTree,
+                playable_moves: Vec::new(),
+                reference_branches: Vec::new(),
+            })
+        }
     }
 
     pub(crate) fn rate_dojo_problem(&mut self, rating: ReviewRating) {
@@ -667,6 +899,9 @@ impl AppController {
         }
         self.dojo.active_problem = Some(prob);
         self.refresh_dojo();
-        self.set_status(format!("已记录复习评分：{}", rating.label_zh()));
+        self.set_status_bi(
+            format!("已记录复习评分：{}", rating.label_zh()),
+            format!("Recorded SRS rating: {:?}", rating),
+        );
     }
 }

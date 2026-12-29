@@ -190,11 +190,20 @@ fn top_move_text(
     cand: &CandidateMove,
     next: Color,
     extra_precision: bool,
+    perspective_current: bool,
 ) -> String {
-    let wr = cand.info.winrate;
-    let wr = if next == Color::White { 1.0 - wr } else { wr };
+    let wr = if perspective_current && next == Color::White {
+        1.0 - cand.info.winrate
+    } else {
+        cand.info.winrate
+    };
+    let score_sign = if perspective_current {
+        next.sign()
+    } else {
+        1.0
+    };
     match display {
-        TopMoveDisplay::Score => format!("{:.1}", next.sign() * cand.info.score_lead),
+        TopMoveDisplay::Score => format!("{:.1}", score_sign * cand.info.score_lead),
         TopMoveDisplay::DeltaScore => format_loss(-cand.points_lost, extra_precision),
         TopMoveDisplay::Winrate => format!("{:.1}%", wr * 100.0),
         TopMoveDisplay::DeltaWinrate => format!("{:+.1}%", -cand.winrate_lost * 100.0),
@@ -256,12 +265,14 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                     &c,
                     next,
                     ctrl.config.trainer.extra_precision,
+                    ctrl.config.ui_state.winrate_perspective_current,
                 ),
                 secondary: top_move_text(
                     ctrl.config.trainer.top_moves_show_secondary,
                     &c,
                     next,
                     ctrl.config.trainer.extra_precision,
+                    ctrl.config.ui_state.winrate_perspective_current,
                 ),
                 pv: parse_pv(&c.info.pv, next),
                 winrate: c.info.winrate,
@@ -382,14 +393,7 @@ impl BoardViewModel {
             });
         }
         if ctrl.show_move_numbers {
-            let path = game.tree.nodes_from_root(node_id);
-            for (i, &nid) in path.iter().enumerate() {
-                if let Some(coord) = game.tree.node(nid).primary_move().and_then(|m| m.coords)
-                    && let Some(stone) = stones.iter_mut().find(|s| s.coord == coord)
-                {
-                    stone.number = Some(i as u32);
-                }
-            }
+            apply_move_numbers(game, node_id, ctrl.move_number_mode, &mut stones);
         }
         // Eval dots on the last N real moves (per trainer config). The dot
         // radius uses the REALIZED loss: the penalty observed at the next move
@@ -608,10 +612,29 @@ impl BoardViewModel {
         };
 
         // Hover ghost stone: pointer over an EMPTY intersection.
-        let hover_ghost = ctrl
-            .hover_coord
-            .filter(|coord| size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord));
-        let hover_ghost = hover_ghost.map(|coord| (coord, next));
+        let hover_ghost = if ctrl.edit.active {
+            match ctrl.edit.tool {
+                crate::actions::EditTool::AutoMove => ctrl
+                    .hover_coord
+                    .filter(|coord| {
+                        size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord)
+                    })
+                    .map(|coord| (coord, next)),
+                crate::actions::EditTool::BlackStone => ctrl
+                    .hover_coord
+                    .filter(|coord| size.contains(*coord))
+                    .map(|coord| (coord, Color::Black)),
+                crate::actions::EditTool::WhiteStone => ctrl
+                    .hover_coord
+                    .filter(|coord| size.contains(*coord))
+                    .map(|coord| (coord, Color::White)),
+                _ => None,
+            }
+        } else {
+            ctrl.hover_coord
+                .filter(|coord| size.contains(*coord) && !stones.iter().any(|s| s.coord == *coord))
+                .map(|coord| (coord, next))
+        };
 
         // Pass / game-end center badge (keep raw SGF `W+R` in `Game::end_result()`).
         let lang = ctrl.config.general.parsed_lang();
@@ -824,6 +847,8 @@ pub struct GraphViewModel {
     /// shows the full game while rewound (upstream graphs the whole line).
     pub points: Vec<GraphPoint>,
     pub current: NodeId,
+    pub winrate_perspective_current: bool,
+    pub next_player: Color,
 }
 
 impl GraphViewModel {
@@ -852,6 +877,8 @@ impl GraphViewModel {
         Self {
             points,
             current: game.current,
+            winrate_perspective_current: ctrl.config.ui_state.winrate_perspective_current,
+            next_player: game.next_player(),
         }
     }
 }
@@ -878,7 +905,11 @@ pub struct TreeNodeView {
     pub collapsed_shortcut: bool,
     pub shortcut_target: bool,
     pub child_count: usize,
-    /// Optional move annotation (`!!` / `!` / `?!` / `?` / `??`) derived by `kata_ai::annotate_game`.
+    pub has_note: bool,
+    /// True when the node carries an SGF `IT` ("interesting") mark without `TE`/`DO`/`BM`.
+    pub manual_interesting: bool,
+    /// Optional move annotation (`!!` / `!` / `?!` / `?` / `??`), preferring
+    /// manual SGF properties (`TE`/`DO`/`BM`) over AI-derived annotations.
     pub annotation: Option<kata_ai::MoveAnnotation>,
 }
 
@@ -890,13 +921,88 @@ pub struct MoveTreeViewModel {
     pub current: NodeId,
 }
 
+pub(crate) fn apply_move_numbers(
+    game: &kata_core::Game,
+    node_id: NodeId,
+    mode: crate::actions::MoveNumberMode,
+    stones: &mut [StoneView],
+) {
+    let path = game.tree.nodes_from_root(node_id);
+    let mut reset_idx = 0usize;
+    let mut reset_val = 1u32;
+    for (i, &nid) in path.iter().enumerate() {
+        if let Some(mn) = game
+            .tree
+            .node(nid)
+            .get_property("MN")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v >= 1)
+        {
+            reset_idx = i;
+            reset_val = mn;
+        }
+    }
+    let mut numbered: Vec<(Coord, u32)> = Vec::new();
+    let mut running = reset_val;
+    for &nid in path.iter().skip(reset_idx) {
+        if let Some(coord) = game.tree.node(nid).primary_move().and_then(|m| m.coords) {
+            numbered.push((coord, running));
+            running += 1;
+        }
+    }
+    let start = match mode {
+        crate::actions::MoveNumberMode::All => 0,
+        crate::actions::MoveNumberMode::Last(n) => numbered.len().saturating_sub(n as usize),
+    };
+    for (coord, num) in numbered.into_iter().skip(start) {
+        if let Some(stone) = stones.iter_mut().find(|s| s.coord == coord) {
+            stone.number = Some(num);
+        }
+    }
+}
+
+fn manual_move_annotation(node: &kata_core::GameNode) -> Option<kata_ai::MoveAnnotation> {
+    if let Some(v) = node.get_property("TE") {
+        if v.trim() == "2" {
+            return Some(kata_ai::MoveAnnotation::Brilliant);
+        }
+        return Some(kata_ai::MoveAnnotation::Good);
+    }
+    if node.get_property("DO").is_some() {
+        return Some(kata_ai::MoveAnnotation::Inaccuracy);
+    }
+    if let Some(v) = node.get_property("BM") {
+        if v.trim() == "2" {
+            return Some(kata_ai::MoveAnnotation::Blunder);
+        }
+        return Some(kata_ai::MoveAnnotation::Mistake);
+    }
+    None
+}
+
 impl MoveTreeViewModel {
     pub fn build(ctrl: &AppController) -> Self {
+        let anns = kata_ai::annotate_game(
+            &ctrl.game.tree,
+            &kata_ai::AnnotationThresholds::default(),
+        );
+        Self::build_with_annotations(ctrl, &anns)
+    }
+
+    pub fn build_with_annotations(
+        ctrl: &AppController,
+        annotations: &[kata_ai::AnnotatedMove],
+    ) -> Self {
         let tree = &ctrl.game.tree;
-        let current_path: Vec<NodeId> = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+        let current_path: std::collections::HashSet<NodeId> = ctrl
+            .game
+            .tree
+            .nodes_from_root(ctrl.game.current)
+            .into_iter()
+            .collect();
         let annotation_map: std::collections::HashMap<NodeId, kata_ai::MoveAnnotation> =
-            kata_ai::annotate_game(tree, &kata_ai::AnnotationThresholds::default())
-                .into_iter()
+            annotations
+                .iter()
                 .filter(|a| a.annotation != kata_ai::MoveAnnotation::Normal)
                 .map(|a| (a.node_id, a.annotation))
                 .collect();
@@ -935,7 +1041,14 @@ impl MoveTreeViewModel {
                 collapsed_shortcut: node.shortcut_from.is_some(),
                 shortcut_target: !node.shortcuts_to.is_empty(),
                 child_count: node.children.len(),
-                annotation: annotation_map.get(&nid).copied(),
+                has_note: !node.note.trim().is_empty()
+                    || node
+                        .get_property("N")
+                        .is_some_and(|s| !s.trim().is_empty()),
+                manual_interesting: manual_move_annotation(node).is_none()
+                    && node.get_property("IT").is_some(),
+                annotation: manual_move_annotation(node)
+                    .or_else(|| annotation_map.get(&nid).copied()),
             });
             let children = tree.ordered_children(nid);
             // Push in reverse so the main (first) child is processed first.
@@ -961,6 +1074,7 @@ impl MoveTreeViewModel {
 pub struct DraftComparisonView {
     pub origin_depth: usize,
     pub current_depth: usize,
+    pub actual_move_gtp: Option<String>,
     pub actual_score_lead: Option<f64>,
     pub draft_score_lead: Option<f64>,
     pub delta_vs_actual: Option<f64>,
@@ -992,6 +1106,7 @@ impl DraftComparisonView {
         Some(Self {
             origin_depth: origin.origin_depth,
             current_depth: cur_node.depth,
+            actual_move_gtp: origin.actual_move_gtp,
             actual_score_lead: origin.actual_score_lead,
             draft_score_lead: draft_score,
             delta_vs_actual,
@@ -1038,14 +1153,28 @@ pub struct InfoViewModel {
     pub can_undo_delete_branch: bool,
     pub eval_settled: bool,
     pub current_annotation: Option<kata_ai::MoveAnnotation>,
+    pub winrate_perspective_current: bool,
 }
 
 impl InfoViewModel {
     pub fn build(ctrl: &AppController) -> Self {
+        let anns = kata_ai::annotate_game(
+            &ctrl.game.tree,
+            &kata_ai::AnnotationThresholds::default(),
+        );
+        Self::build_with_annotations(ctrl, &anns, true)
+    }
+
+    pub fn build_with_annotations(
+        ctrl: &AppController,
+        annotations: &[kata_ai::AnnotatedMove],
+        include_details: bool,
+    ) -> Self {
         let game = &ctrl.game;
         let node = game.tree.node(game.current);
         let analysis = &node.analysis;
         let next = game.next_player();
+        let cur_persp = ctrl.config.ui_state.winrate_perspective_current;
         let candidates = candidate_views(ctrl, 5)
             .into_iter()
             .map(|c| {
@@ -1055,8 +1184,8 @@ impl InfoViewModel {
                         .filter_map(|m| m.coords.map(crate::board_geometry::gtp_label))
                         .collect::<Vec<_>>()
                         .join(",");
-                // Winrate displayed from the MOVER's perspective (P0-2).
-                let wr = if next == Color::White {
+                // Perspective toggle: Black (default) vs current player to move.
+                let wr = if cur_persp && next == Color::White {
                     1.0 - c.winrate
                 } else {
                     c.winrate
@@ -1085,17 +1214,16 @@ impl InfoViewModel {
             GameCommentOptions {
                 sgf: true,
                 teach: true,
-                details: true,
+                details: include_details,
             },
             ctrl.config.general.parsed_lang(),
         );
         let visits = analysis.root_visits();
-        let current_annotation =
-            kata_ai::annotate_game(&game.tree, &kata_ai::AnnotationThresholds::default())
-                .into_iter()
-                .find(|a| a.node_id == game.current)
-                .map(|a| a.annotation)
-                .filter(|&a| a != kata_ai::MoveAnnotation::Normal);
+        let current_annotation = annotations
+            .iter()
+            .find(|a| a.node_id == game.current)
+            .map(|a| a.annotation)
+            .filter(|&a| a != kata_ai::MoveAnnotation::Normal);
         Self {
             move_number: node.depth,
             next_player: next,
@@ -1113,6 +1241,7 @@ impl InfoViewModel {
             can_undo_delete_branch: ctrl.last_deleted_branch.is_some(),
             eval_settled: ctrl.is_eval_settled(visits),
             current_annotation,
+            winrate_perspective_current: cur_persp,
         }
     }
 }

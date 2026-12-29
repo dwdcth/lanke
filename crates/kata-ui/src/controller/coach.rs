@@ -2,13 +2,20 @@
 //! streaming LLM job dispatch (ZERO `cpui`).
 
 use kata_ai::{
-    BatchAskAction, BatchAskContext, COACH_PROMPT_VERSION, CoachEntry, CoachMoveFacts,
-    CoachRecordFile, ExplainPromptContext, PickPromptContext, RestartReason, VerdictGrade,
-    batch_ask_plan, best_point_note, build_explain_prompt, build_pick_prompt, clean_coach_text,
-    clean_coach_text_live, coach_system_prompt, compute_move_facts, coord_ok, hand_verdict,
-    pick_prefill, verdict_lead,
+    BatchAskAction, BatchAskContext, COACH_PROMPT_VERSION, CoachCandidateLine, CoachEntry,
+    CoachMoveFacts, CoachRecordFile, DojoCoachContext, DraftCoachContext, ExplainPromptContext,
+    GameSummaryCoachContext, JosekiBranchBrief, JosekiCoachContext, PickPromptContext,
+    RecentMoveItem, RestartReason, VerdictGrade, batch_ask_plan, best_point_note, board_region,
+    build_dojo_prompt_for, build_draft_prompt_for, build_explain_prompt_for,
+    build_game_summary_prompt_for, build_joseki_prompt_for, build_pick_prompt_for,
+    clean_coach_text, clean_coach_text_live, clean_general_coach_text, coach_system_prompt_for,
+    collect_grounded_coords_dojo, collect_grounded_coords_draft, collect_grounded_coords_explain,
+    collect_grounded_coords_joseki, collect_grounded_coords_pick, compute_move_facts, coord_ok,
+    find_ungrounded_coords, hand_verdict, pick_prefill, resolve_prompt_profile, verdict_lead,
 };
-use kata_core::{CoachApiMode, CoachBackend, CoachConfig, Color, Move, NodeId, mainline_sig};
+use kata_core::{
+    CoachApiMode, CoachBackend, CoachConfig, CoachPromptProfile, Color, Move, NodeId, mainline_sig,
+};
 use kata_engine::{CoachRequest, redact_secrets};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,6 +82,18 @@ pub struct PendingCoachJob {
     pub prefill: Option<String>,
 }
 
+/// What surface initiated the current Coach commentary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoachContextKind {
+    #[default]
+    Move,
+    Picks,
+    Dojo,
+    Joseki,
+    GameSummary,
+    Draft,
+}
+
 #[derive(Debug, Default)]
 pub struct CoachControllerState {
     pub running: bool,
@@ -83,6 +102,12 @@ pub struct CoachControllerState {
     pub next_job_epoch: u64,
     pub active_job_epoch: u64,
     pub active_node: Option<NodeId>,
+    pub active_profile: CoachPromptProfile,
+    pub active_grounded_coords: Vec<String>,
+    pub context_kind: CoachContextKind,
+    /// When true, finalized LLM output is cached under `saved_entries[node_id]`.
+    /// Non-move contexts (Dojo / Joseki / GameSummary / Draft) set this false.
+    pub save_to_node: bool,
     pub title: String,
     pub facts: Option<CoachMoveFacts>,
     pub verdict: Option<VerdictGrade>,
@@ -103,6 +128,7 @@ pub struct CoachControllerState {
     /// One-shot probe/start request for OpenAI `/models` or local `llama-server`.
     pub probe_requested: Option<CoachConfig>,
     pub probe_running: bool,
+    pub probe_is_error: bool,
     pub probe_status: Option<String>,
     pub discovered_models: Vec<String>,
     /// One-shot trigger for hardware/engine compatibility diagnostics.
@@ -150,10 +176,16 @@ impl AppController {
                 self.write_coach_sidecar(&batch.record_file);
                 batch.since_last_flush = 0;
             }
-            self.set_status(format!(
-                "已停止全盘讲解（已完成 {}/{} 手，断点已保存）",
-                batch.completed, batch.total
-            ));
+            self.set_status_bi(
+                format!(
+                    "已停止全盘讲解（已完成 {}/{} 手，断点已保存）",
+                    batch.completed, batch.total
+                ),
+                format!(
+                    "Batch coach stopped ({}/{} moves completed, checkpoint saved)",
+                    batch.completed, batch.total
+                ),
+            );
         }
     }
 
@@ -196,12 +228,15 @@ impl AppController {
             self.coach.ask_prompt = None;
             self.coach.open_ask_modal = None;
             self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let mainline = self.collect_mainline_move_nodes();
         if mainline.is_empty() {
-            self.set_status("当前棋谱尚无着法，无法全盘讲解");
+            self.set_status_bi(
+                "当前棋谱尚无着法，无法全盘讲解",
+                "No moves in current record for batch coaching",
+            );
             return;
         }
         let missing_nodes = mainline
@@ -254,7 +289,7 @@ impl AppController {
             self.coach.ask_prompt = None;
             self.coach.open_ask_modal = None;
             self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         self.coach.ask_prompt = None;
@@ -265,9 +300,15 @@ impl AppController {
             self.reanalyze_game(visits, false, None);
             if self.queries_remaining == 0 {
                 self.coach.waiting_for_review_before_batch = false;
-                self.set_status("引擎未就绪，无法先执行整盘复盘");
+                self.set_status_bi(
+                    "引擎未就绪，无法先执行整盘复盘",
+                    "Engine not ready for full review before batch coach",
+                );
             } else {
-                self.set_status("正在先执行整盘复盘，完成后自动启动全盘讲解…");
+                self.set_status_bi(
+                    "正在先执行整盘复盘，完成后自动启动全盘讲解…",
+                    "Running full review first; batch coaching will start automatically…",
+                );
             }
         } else {
             self.start_batch_coach(true);
@@ -280,7 +321,7 @@ impl AppController {
             self.coach.ask_prompt = None;
             self.coach.open_ask_modal = None;
             self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         self.cancel_single_coach_stream();
@@ -290,7 +331,10 @@ impl AppController {
         let mainline_nodes = self.collect_mainline_move_nodes();
         let total = mainline_nodes.len();
         if total == 0 {
-            self.set_status("当前棋谱尚无着法，无法全盘讲解");
+            self.set_status_bi(
+                "当前棋谱尚无着法，无法全盘讲解",
+                "No moves in current record for batch coaching",
+            );
             return;
         }
         if self.coach.saved_game_gen != self.game.game_gen {
@@ -330,7 +374,10 @@ impl AppController {
                 since_last_flush: 0,
                 current_grade: VerdictGrade::Ok,
             });
-            self.set_status(format!("全盘讲解已全部完成（{total}/{total} 手）"));
+            self.set_status_bi(
+                format!("全盘讲解已全部完成（{total}/{total} 手）"),
+                format!("Batch coaching complete ({total}/{total} moves)"),
+            );
             return;
         }
         self.coach.batch = Some(BatchCoachState {
@@ -514,7 +561,10 @@ impl AppController {
                 if let Some(f) = flush_file {
                     self.write_coach_sidecar(&f);
                 }
-                self.set_status("棋局已变更，全盘讲解已停止");
+                self.set_status_bi(
+                    "棋局已变更，全盘讲解已停止",
+                    "Game changed; batch coaching stopped",
+                );
                 return;
             }
             if self.game.tree.node(nid).primary_move().and_then(|m| m.coords).is_none() {
@@ -549,11 +599,18 @@ impl AppController {
                     b.current_grade = grade;
                 }
                 if let Some(b) = self.coach.batch.as_ref() {
-                    self.set_status(format!(
-                        "正在全盘讲解（{}/{} 手）…",
-                        b.completed + 1,
-                        b.total
-                    ));
+                    self.set_status_bi(
+                        format!(
+                            "正在全盘讲解（{}/{} 手）…",
+                            b.completed + 1,
+                            b.total
+                        ),
+                        format!(
+                            "Batch coaching ({}/{} moves)…",
+                            b.completed + 1,
+                            b.total
+                        ),
+                    );
                 }
                 return;
             }
@@ -577,7 +634,7 @@ impl AppController {
         self.cancel_coach();
         if self.is_ogs_analysis_blocked() {
             self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let node_id = self.game.current;
@@ -657,6 +714,20 @@ impl AppController {
             "当前手尚无引擎评估，以下为离线几何事实包（请先运行分析）。".into()
         };
 
+        let parent_node = node.parent;
+        let winrate_before_black = parent_node.and_then(|p| self.game.tree.node(p).analysis.winrate());
+        let winrate_after_black = self.game.tree.node(node_id).analysis.winrate();
+        let score_lead_before_black = parent_node.and_then(|p| self.game.tree.node(p).analysis.score());
+        let score_lead_after_black = self.game.tree.node(node_id).analysis.score();
+        let recent_moves = parent_node
+            .map(|p| self.collect_recent_moves(p, 6))
+            .unwrap_or_default();
+        let top_candidates = parent_node
+            .map(|p| self.collect_top_candidates(p, 3, 6))
+            .unwrap_or_default();
+        let actual_variation = self.collect_actual_variation(node_id, 6);
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
         let ctx = ExplainPromptContext {
             move_number: node.depth,
             player_color: Some(mv.player),
@@ -664,9 +735,28 @@ impl AppController {
             winrate_drop,
             best_move: best_move.clone(),
             external_note: (!node.note.trim().is_empty()).then(|| node.note.clone()),
+            board_size: Some(board_size),
+            komi: Some(self.game.tree.komi),
+            rules: Some(self.game.tree.ruleset.as_canonical_str()),
+            winrate_before_black,
+            winrate_after_black,
+            score_lead_before_black,
+            score_lead_after_black,
+            recent_moves,
+            top_candidates,
+            actual_variation,
+            audience,
         };
-        let user_prompt = build_explain_prompt(&facts, grade, &ctx);
-        let system_prompt = coach_system_prompt(&self.config.coach.prompt_lang);
+        let user_prompt = build_explain_prompt_for(
+            &facts,
+            grade,
+            &ctx,
+            profile,
+            &self.config.coach.prompt_lang,
+        );
+        let system_prompt =
+            coach_system_prompt_for(&self.config.coach.prompt_lang, profile, audience);
+        let grounded_coords = collect_grounded_coords_explain(&facts, &ctx);
 
         let gtp = crate::board_geometry::gtp_label(coord);
         self.coach.title = format!(
@@ -679,6 +769,10 @@ impl AppController {
         self.coach.verdict_text = verdict_text;
         self.coach.last_error = None;
         self.coach.raw_stream.clear();
+        self.coach.active_profile = profile;
+        self.coach.active_grounded_coords = grounded_coords;
+        self.coach.context_kind = CoachContextKind::Move;
+        self.coach.save_to_node = true;
 
         if let Some(cached) = self.coach.saved_entries.get(&node_id).cloned() {
             self.coach.display_text = cached;
@@ -687,10 +781,16 @@ impl AppController {
         }
 
         if self.config.coach.backend == CoachBackend::Disabled {
-            self.set_status(format!(
-                "已生成第 {} 手离线几何事实包（v{COACH_PROMPT_VERSION}，未启用 LLM 后端）",
-                node.depth
-            ));
+            self.set_status_bi(
+                format!(
+                    "已生成第 {} 手离线几何事实包（v{COACH_PROMPT_VERSION}，未启用 LLM 后端）",
+                    node.depth
+                ),
+                format!(
+                    "Generated offline fact pack for move {} (v{COACH_PROMPT_VERSION})",
+                    node.depth
+                ),
+            );
             return Some(grade);
         }
 
@@ -729,7 +829,7 @@ impl AppController {
             expected_coord: Some(gtp),
             prefill: uses_prefill.then(|| lead.to_string()),
         });
-        self.set_status("正在生成讲棋解说…");
+        self.set_status_bi("正在生成讲棋解说…", "Generating coach commentary…");
         Some(grade)
     }
 
@@ -738,7 +838,7 @@ impl AppController {
         self.cancel_coach();
         if self.is_ogs_analysis_blocked() {
             self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
-            self.set_status(crate::controller::OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return;
         }
         let node_id = self.game.current;
@@ -789,16 +889,33 @@ impl AppController {
         self.coach.raw_stream.clear();
         self.coach.display_text.clear();
         self.coach.last_error = None;
+        self.coach.context_kind = CoachContextKind::Picks;
+        self.coach.save_to_node = false;
 
         if self.config.coach.backend == CoachBackend::Disabled {
-            self.set_status("已生成推荐落点离线几何事实包（未启用 LLM 后端）");
+            self.set_status_bi(
+                "已生成推荐落点离线几何事实包（未启用 LLM 后端）",
+                "Generated offline top-picks fact pack (LLM backend disabled)",
+            );
             return;
         }
 
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
         let ctx = PickPromptContext {
             move_number: depth + 1,
             player_color: Some(next),
+            board_size: Some(board_size),
+            komi: Some(self.game.tree.komi),
+            rules: Some(self.game.tree.ruleset.as_canonical_str()),
+            winrate_black: self.game.tree.node(node_id).analysis.winrate(),
+            score_lead_black: self.game.tree.node(node_id).analysis.score(),
+            recent_moves: self.collect_recent_moves(node_id, 6),
+            top_candidates: self.collect_top_candidates(node_id, 4, 6),
+            audience,
         };
+        self.coach.active_profile = profile;
+        self.coach.active_grounded_coords = collect_grounded_coords_pick(&facts, &ctx);
         let uses_prefill = match self.config.coach.backend {
             CoachBackend::LocalLlama => true,
             CoachBackend::OpenAiCompat => {
@@ -808,8 +925,8 @@ impl AppController {
             CoachBackend::Disabled => false,
         };
         let mut req = CoachRequest::new(
-            coach_system_prompt(&self.config.coach.prompt_lang),
-            build_pick_prompt(&facts, &ctx),
+            coach_system_prompt_for(&self.config.coach.prompt_lang, profile, audience),
+            build_pick_prompt_for(&facts, &ctx, profile, &self.config.coach.prompt_lang),
         );
         req.prefill = if uses_prefill {
             prefill.clone()
@@ -837,7 +954,7 @@ impl AppController {
             expected_coord: Some(top_gtp),
             prefill: uses_prefill.then_some(prefill),
         });
-        self.set_status("正在讲解推荐落点…");
+        self.set_status_bi("正在讲解推荐落点…", "Explaining top candidate moves…");
     }
 
     /// Consume one streaming chunk emitted from the background coach worker.
@@ -879,7 +996,10 @@ impl AppController {
             if let Some(f) = flush_file {
                 self.write_coach_sidecar(&f);
             }
-            self.set_status(format!("讲棋失败: {safe}"));
+            self.set_status_bi(
+                format!("讲棋失败: {safe}"),
+                format!("Coach failed: {safe}"),
+            );
             return;
         }
         if !delta.is_empty() {
@@ -896,27 +1016,56 @@ impl AppController {
             self.coach.running = false;
             self.coach.cancel = None;
             let raw_final = self.coach.raw_stream.clone();
-            let coord_valid = expected_coord
-                .as_deref()
-                .map(|c| coord_ok(&raw_final, c))
-                .unwrap_or(true);
-            let cleaned = clean_coach_text(&raw_final);
-            let assembled = if let Some(prefix) = prefill {
-                if cleaned.is_empty() {
-                    prefix
-                } else if cleaned.starts_with(&prefix) {
-                    cleaned
+            let assembled = if self.coach.active_profile == CoachPromptProfile::GeneralLlm {
+                let ungrounded =
+                    find_ungrounded_coords(&raw_final, &self.coach.active_grounded_coords);
+                if !ungrounded.is_empty() {
+                    let shown = ungrounded
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    self.coach.last_error = Some(format!(
+                        "提示：生成文本包含数据中未出现的坐标（{shown}），请结合几何事实与棋盘核对。"
+                    ));
+                }
+                let cleaned = clean_general_coach_text(&raw_final);
+                if let Some(prefix) = prefill {
+                    if cleaned.is_empty() {
+                        prefix
+                    } else if cleaned.starts_with(&prefix) {
+                        cleaned
+                    } else {
+                        format!("{prefix}{cleaned}")
+                    }
                 } else {
-                    format!("{prefix}{cleaned}")
+                    cleaned
                 }
             } else {
-                cleaned
+                let coord_valid = expected_coord
+                    .as_deref()
+                    .map(|c| coord_ok(&raw_final, c))
+                    .unwrap_or(true);
+                let cleaned = clean_coach_text(&raw_final);
+                if !coord_valid {
+                    self.coach.last_error =
+                        Some("提示：生成文本与目标坐标不完全一致，请结合几何事实核对。".into());
+                }
+                if let Some(prefix) = prefill {
+                    if cleaned.is_empty() {
+                        prefix
+                    } else if cleaned.starts_with(&prefix) {
+                        cleaned
+                    } else {
+                        format!("{prefix}{cleaned}")
+                    }
+                } else {
+                    cleaned
+                }
             };
             self.coach.display_text = assembled.clone();
-            if !coord_valid {
-                self.coach.last_error = Some("提示：生成文本与目标坐标不完全一致，请结合几何事实核对。".into());
-            }
-            if !assembled.trim().is_empty() {
+            if self.coach.save_to_node && !assembled.trim().is_empty() {
                 self.coach.saved_entries.insert(node_id, assembled.clone());
             }
             // Advance full-game batch queue sequentially if active.
@@ -974,7 +1123,7 @@ impl AppController {
             } else if let Some(msg) = finished_msg {
                 self.set_status(msg);
             } else {
-                self.set_status("讲棋解说完成");
+                self.set_status_bi("讲棋解说完成", "Coach commentary finished");
             }
         }
     }
@@ -997,5 +1146,592 @@ impl AppController {
             .candidate_moves(parent)
             .first()
             .map(|c| c.info.move_gtp.clone())
+    }
+
+    fn collect_recent_moves(&self, node_id: NodeId, limit: usize) -> Vec<RecentMoveItem> {
+        let board_size = self.game.tree.board_size;
+        let mut out = Vec::new();
+        let mut cur = node_id;
+        while out.len() < limit {
+            let node = self.game.tree.node(cur);
+            if let Some(mv) = node.primary_move() {
+                let (move_gtp, region_zh, region_en) = if let Some(coord) = mv.coords {
+                    let reg = board_region(board_size, coord);
+                    (
+                        crate::board_geometry::gtp_label(coord),
+                        reg.label_zh().to_string(),
+                        reg.label_en().to_string(),
+                    )
+                } else {
+                    ("pass".to_string(), "停一手".to_string(), "pass".to_string())
+                };
+                out.push(RecentMoveItem {
+                    move_number: node.depth,
+                    color: mv.player,
+                    move_gtp,
+                    region_zh,
+                    region_en,
+                });
+            }
+            let Some(parent) = node.parent else {
+                break;
+            };
+            cur = parent;
+        }
+        out.reverse();
+        out
+    }
+
+    fn collect_top_candidates(
+        &self,
+        node_id: NodeId,
+        max_n: usize,
+        max_pv: usize,
+    ) -> Vec<CoachCandidateLine> {
+        self.game
+            .tree
+            .candidate_moves(node_id)
+            .into_iter()
+            .take(max_n)
+            .map(|c| CoachCandidateLine {
+                move_gtp: c.info.move_gtp.clone(),
+                winrate_black: Some(c.info.winrate),
+                score_lead_black: Some(c.info.score_lead),
+                points_lost: c.points_lost.max(0.0),
+                visits: c.info.visits,
+                variation: c.info.pv.into_iter().take(max_pv).collect(),
+            })
+            .collect()
+    }
+
+    fn collect_actual_variation(&self, node_id: NodeId, max_pv: usize) -> Vec<String> {
+        self.game
+            .tree
+            .candidate_moves(node_id)
+            .into_iter()
+            .next()
+            .map(|c| c.info.pv.into_iter().take(max_pv).collect())
+            .unwrap_or_default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_contextual_coach_job(
+        &mut self,
+        kind: CoachContextKind,
+        title: String,
+        verdict_text: String,
+        facts: Option<CoachMoveFacts>,
+        system_prompt: String,
+        user_prompt: String,
+        grounded_coords: Vec<String>,
+        offline_status: &str,
+        streaming_status: &str,
+    ) {
+        self.cancel_coach();
+        if self.is_ogs_analysis_blocked() {
+            self.coach.last_error = Some(crate::controller::OGS_LOCK_MESSAGE.into());
+            self.set_status(self.ogs_lock_message());
+            return;
+        }
+        let node_id = self.game.current;
+        let profile = resolve_prompt_profile(&self.config.coach);
+        self.coach.title = title;
+        self.coach.facts = facts;
+        self.coach.verdict = None;
+        self.coach.verdict_text = verdict_text;
+        self.coach.raw_stream.clear();
+        self.coach.display_text.clear();
+        self.coach.last_error = None;
+        self.coach.active_profile = profile;
+        self.coach.active_grounded_coords = grounded_coords;
+        self.coach.context_kind = kind;
+        self.coach.save_to_node = false;
+
+        if self.config.coach.backend == CoachBackend::Disabled {
+            self.set_status(offline_status);
+            return;
+        }
+
+        let mut req = CoachRequest::new(system_prompt, user_prompt);
+        req.prefill = String::new();
+        req.temperature = self.config.coach.temperature;
+        req.max_tokens = self.config.coach.max_tokens;
+        req.cache_prompt = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.coach.next_job_epoch = self.coach.next_job_epoch.wrapping_add(1);
+        let job_epoch = self.coach.next_job_epoch;
+        self.coach.running = true;
+        self.coach.cancel = Some(Arc::clone(&cancel));
+        self.coach.active_game_gen = self.game.game_gen;
+        self.coach.active_job_epoch = job_epoch;
+        self.coach.active_node = Some(node_id);
+        self.coach.pending_job = Some(PendingCoachJob {
+            config: self.config.coach.clone(),
+            request: req,
+            game_gen: self.game.game_gen,
+            job_epoch,
+            node_id,
+            cancel,
+            expected_coord: None,
+            prefill: None,
+        });
+        self.set_status(streaming_status);
+    }
+
+    /// Explain the active Dojo / Tsumego / Classroom problem.
+    pub(crate) fn explain_dojo_problem(&mut self) {
+        let Some(prob) = self.dojo.active_problem.clone() else {
+            self.coach.title = "死活道场讲解".into();
+            self.coach.facts = None;
+            self.coach.verdict = None;
+            self.coach.verdict_text = "当前未打开死活题或课堂练习。".into();
+            self.coach.display_text.clear();
+            self.coach.context_kind = CoachContextKind::Dojo;
+            self.coach.save_to_node = false;
+            return;
+        };
+        let mut black_stones = Vec::new();
+        let mut white_stones = Vec::new();
+        if let Some(board) = &self.dojo.active_board {
+            for y in 0..prob.board_size.y {
+                for x in 0..prob.board_size.x {
+                    let c = kata_core::Coord::new(x, y);
+                    match board.at(c) {
+                        Some(Color::Black) => black_stones.push(crate::board_geometry::gtp_label(c)),
+                        Some(Color::White) => white_stones.push(crate::board_geometry::gtp_label(c)),
+                        None => {}
+                    }
+                }
+            }
+        }
+        let mut played_moves = Vec::new();
+        let mut correct_first_move = None;
+        if let Some(tree) = &self.dojo.active_tree {
+            for nid in tree.nodes_from_root(self.dojo.active_node) {
+                if let Some(mv) = tree.node(nid).primary_move() {
+                    played_moves.push(mv.to_gtp());
+                }
+            }
+            if matches!(
+                self.dojo.last_verdict,
+                Some(kata_ai::DojoVerdict::Solved { .. } | kata_ai::DojoVerdict::Failed { .. })
+            ) {
+                let preset_limit = if self.dojo.solution_node_count == 0 {
+                    tree.nodes.len()
+                } else {
+                    self.dojo.solution_node_count.min(tree.nodes.len())
+                };
+                let preset_children: Vec<(kata_core::NodeId, kata_core::Coord, String)> = tree
+                    .node(tree.root)
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|cid| cid.0 < preset_limit)
+                    .filter_map(|cid| {
+                        let mv = tree.node(cid).primary_move()?;
+                        Some((cid, mv.coords?, mv.to_gtp()))
+                    })
+                    .collect();
+                correct_first_move = preset_children
+                    .iter()
+                    .find_map(|(_, coord, gtp)| {
+                        matches!(
+                            kata_ai::judge_from_solution_tree(tree, tree.root, *coord),
+                            Some((_, kata_ai::DojoVerdict::Solved { .. }))
+                        )
+                        .then(|| gtp.clone())
+                    })
+                    .or_else(|| {
+                        preset_children.iter().find_map(|(_, coord, gtp)| {
+                            matches!(
+                                kata_ai::judge_from_solution_tree(tree, tree.root, *coord),
+                                Some((_, kata_ai::DojoVerdict::Ko { .. }))
+                            )
+                            .then(|| gtp.clone())
+                        })
+                    });
+            }
+        }
+        let last_verdict = self.dojo.last_verdict.as_ref().map(|v| match v {
+            kata_ai::DojoVerdict::Solved { note_zh } => format!("已解出：{note_zh}"),
+            kata_ai::DojoVerdict::Continue { note_zh, .. } => format!("继续：{note_zh}"),
+            kata_ai::DojoVerdict::Ko { note_zh, .. } => format!("劫争：{note_zh}"),
+            kata_ai::DojoVerdict::Failed { note_zh, .. } => format!("未解出：{note_zh}"),
+        });
+        // P1-7: compute `last_move_facts` on the BEFORE-move board (matching single-move coach).
+        let last_move_facts = match (self.dojo.active_tree.as_ref(), self.dojo.last_move_coord) {
+            (Some(tree), Some(coord)) => {
+                let mut before_board = kata_core::BoardState::new(prob.board_size);
+                for mv in &prob.setup_stones {
+                    if mv.coords.is_some() {
+                        let _ = before_board.play_move(*mv, &kata_core::Ruleset::Chinese, true);
+                    }
+                }
+                let active_node = self.dojo.active_node;
+                if active_node != tree.root
+                    && let Some(parent) = tree.node(active_node).parent
+                {
+                    for nid in tree.nodes_from_root(parent) {
+                        if let Some(mv) = tree.node(nid).primary_move()
+                            && mv.coords.is_some()
+                        {
+                            let _ = before_board.play_move(mv, &kata_core::Ruleset::Chinese, true);
+                        }
+                    }
+                }
+                let color = tree
+                    .node(active_node)
+                    .primary_move()
+                    .filter(|m| m.coords == Some(coord))
+                    .map(|m| m.player)
+                    .unwrap_or(prob.first_player);
+                Some(compute_move_facts(&before_board, prob.board_size, coord, color))
+            }
+            _ => None,
+        };
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
+        let ctx = DojoCoachContext {
+            problem_title: prob.title.clone(),
+            topic_zh: prob.topic.label_zh().to_string(),
+            rank_label: prob.rank_label.clone(),
+            board_size: Some(prob.board_size),
+            first_player: Some(prob.first_player),
+            lesson_brief: prob.lesson_brief.clone(),
+            black_stones,
+            white_stones,
+            played_moves,
+            last_verdict: last_verdict.clone(),
+            correct_first_move,
+            last_move_facts: last_move_facts.clone(),
+            audience,
+        };
+        let title = format!("道场 · {}", prob.title);
+        let verdict_text = last_verdict.unwrap_or_else(|| {
+            format!(
+                "{} · {} · {}×{} · {}先",
+                prob.topic.label_zh(),
+                prob.rank_label,
+                prob.board_size.x,
+                prob.board_size.y,
+                if prob.first_player == Color::Black { "黑" } else { "白" }
+            )
+        });
+        let grounded = collect_grounded_coords_dojo(&ctx);
+        let sys = coach_system_prompt_for(
+            &self.config.coach.prompt_lang,
+            CoachPromptProfile::GeneralLlm,
+            audience,
+        );
+        let usr = build_dojo_prompt_for(&ctx, profile, &self.config.coach.prompt_lang);
+        self.dispatch_contextual_coach_job(
+            CoachContextKind::Dojo,
+            title,
+            verdict_text,
+            last_move_facts,
+            sys,
+            usr,
+            grounded,
+            "已生成死活题要点摘要（未启用 LLM 后端）",
+            "正在生成死活题讲解…",
+        );
+    }
+
+    /// Explain the active Joseki drill, exploration pattern, or top corner match.
+    pub(crate) fn explain_joseki_context(&mut self) {
+        let size = self.game.tree.board_size;
+        let mut family = String::new();
+        let mut title = String::new();
+        let mut quadrant_zh = "角部".to_string();
+        let mut branches = Vec::new();
+        if let Some(drill) = &self.joseki.drill {
+            family = drill.family.clone();
+            title = format!("{} 演练", drill.family);
+        } else if self.joseki.explore_mode {
+            title = self.joseki.explore_title.clone();
+        }
+        if let Some(first_match) = self.joseki.matches.first() {
+            if family.is_empty() {
+                family = first_match.family.clone();
+            }
+            if title.is_empty() {
+                title = first_match.family.clone();
+            }
+            quadrant_zh = first_match.quadrant.label_zh().to_string();
+            for b in first_match.branches.iter().take(6) {
+                let gtp = b
+                    .board_coord
+                    .map(crate::board_geometry::gtp_label)
+                    .unwrap_or_default();
+                if gtp.is_empty() {
+                    continue;
+                }
+                let ai_delta = b
+                    .board_coord
+                    .and_then(|c| self.joseki.live_deltas.get(&c).copied());
+                branches.push(JosekiBranchBrief {
+                    gtp,
+                    category_zh: b.category.label_zh().to_string(),
+                    label: b.label.clone(),
+                    ai_delta,
+                });
+            }
+        }
+        if title.is_empty() {
+            self.coach.title = "定式讲解".into();
+            self.coach.facts = None;
+            self.coach.verdict = None;
+            self.coach.verdict_text = "当前角部未匹配到定式，请先落子或从定式大全打开棋形。".into();
+            self.coach.display_text.clear();
+            self.coach.context_kind = CoachContextKind::Joseki;
+            self.coach.save_to_node = false;
+            return;
+        }
+        let recent_moves: Vec<String> = self
+            .collect_recent_moves(self.game.current, 6)
+            .into_iter()
+            .map(|m| m.move_gtp)
+            .collect();
+        let drill_feedback = (!self.joseki.drill_feedback.trim().is_empty())
+            .then(|| self.joseki.drill_feedback.clone());
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
+        let ctx = JosekiCoachContext {
+            family: family.clone(),
+            title: title.clone(),
+            quadrant_zh: quadrant_zh.clone(),
+            board_size: Some(size),
+            recent_moves,
+            branches: branches.clone(),
+            drill_feedback,
+            audience,
+        };
+        let summary = if branches.is_empty() {
+            format!("{quadrant_zh} · {title}")
+        } else {
+            let list = branches
+                .iter()
+                .take(4)
+                .map(|b| format!("{}（{}）", b.gtp, b.category_zh))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            format!("{quadrant_zh} · 可选分支：{list}")
+        };
+        let grounded = collect_grounded_coords_joseki(&ctx);
+        let sys = coach_system_prompt_for(
+            &self.config.coach.prompt_lang,
+            CoachPromptProfile::GeneralLlm,
+            audience,
+        );
+        let usr = build_joseki_prompt_for(&ctx, profile, &self.config.coach.prompt_lang);
+        self.dispatch_contextual_coach_job(
+            CoachContextKind::Joseki,
+            format!("定式 · {title}"),
+            summary,
+            None,
+            sys,
+            usr,
+            grounded,
+            "已生成定式分支摘要（未启用 LLM 后端）",
+            "正在生成定式讲解…",
+        );
+    }
+
+    /// Explain an overall full-game summary from report, radar, and turning points.
+    pub(crate) fn explain_game_summary(&mut self) {
+        let lang = self.config.general.parsed_lang();
+        let report =
+            kata_ai::generate_game_report(&self.game, &self.config.trainer.eval_thresholds, None);
+        let anns = kata_ai::annotate_game(
+            &self.game.tree,
+            &kata_ai::AnnotationThresholds::default(),
+        );
+        let radar_b = kata_ai::compute_skill_radar(&report, Color::Black, &anns);
+        let radar_w = kata_ai::compute_skill_radar(&report, Color::White, &anns);
+        let mut worst: Vec<&kata_ai::AnnotatedMove> = anns
+            .iter()
+            .filter(|a| a.points_lost.is_some_and(|p| p >= 2.0))
+            .collect();
+        worst.sort_by(|a, b| {
+            b.points_lost
+                .unwrap_or(0.0)
+                .total_cmp(&a.points_lost.unwrap_or(0.0))
+        });
+        let top_mistakes: Vec<String> = worst
+            .into_iter()
+            .take(5)
+            .map(|a| {
+                let mv_gtp = self
+                    .game
+                    .tree
+                    .node(a.node_id)
+                    .primary_move()
+                    .map(|m| m.to_gtp())
+                    .unwrap_or_else(|| "?".into());
+                format!(
+                    "第 {} 手 {} {}（{}，亏 {:.1} 目）",
+                    a.depth,
+                    if a.player == Color::Black { "黑" } else { "白" },
+                    mv_gtp,
+                    a.annotation.label_zh(),
+                    a.points_lost.unwrap_or(0.0)
+                )
+            })
+            .collect();
+        let black_info = self.game.player_info(Color::Black);
+        let white_info = self.game.player_info(Color::White);
+        let black_name = if black_info.name.is_empty() {
+            "黑方".into()
+        } else {
+            black_info.name.clone()
+        };
+        let white_name = if white_info.name.is_empty() {
+            "白方".into()
+        } else {
+            white_info.name.clone()
+        };
+        let glicko_rank_zh = kata_core::format_go_rank_zh(self.rating.profile.glicko.rating);
+        let result_label = self
+            .game
+            .end_result()
+            .map(|r| crate::i18n::format_end_result(lang, &r))
+            .unwrap_or_else(|| "进行中".into());
+        let move_count = self.collect_mainline_move_nodes().len();
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
+        let ctx = GameSummaryCoachContext {
+            black_name,
+            white_name,
+            ruleset_label: self.game.tree.ruleset.as_canonical_str().to_string(),
+            move_count,
+            result_label: result_label.clone(),
+            black_accuracy: report.black.accuracy,
+            white_accuracy: report.white.accuracy,
+            black_est_rank: report
+                .black
+                .estimated_rank
+                .map(|r| kata_ai::format_rank_label(r, lang)),
+            white_est_rank: report
+                .white
+                .estimated_rank
+                .map(|r| kata_ai::format_rank_label(r, lang)),
+            black_radar: [
+                radar_b.opening,
+                radar_b.fighting,
+                radar_b.whole_board,
+                radar_b.endgame,
+                radar_b.stability,
+            ],
+            white_radar: [
+                radar_w.opening,
+                radar_w.fighting,
+                radar_w.whole_board,
+                radar_w.endgame,
+                radar_w.stability,
+            ],
+            glicko_rank_zh,
+            top_mistakes: top_mistakes.clone(),
+            audience,
+        };
+        let summary = format!(
+            "共 {move_count} 手 · 结果：{result_label} · 关键失误 {} 处",
+            top_mistakes.len()
+        );
+        let sys = coach_system_prompt_for(
+            &self.config.coach.prompt_lang,
+            CoachPromptProfile::GeneralLlm,
+            audience,
+        );
+        let usr = build_game_summary_prompt_for(&ctx, profile, &self.config.coach.prompt_lang);
+        self.dispatch_contextual_coach_job(
+            CoachContextKind::GameSummary,
+            "整局 AI 复盘总结".into(),
+            summary,
+            None,
+            sys,
+            usr,
+            Vec::new(),
+            "已生成整局统计摘要（未启用 LLM 后端）",
+            "正在生成整局复盘总结…",
+        );
+    }
+
+    /// Explain the active Draft variation compared against the actual move and AI best.
+    pub(crate) fn explain_draft_comparison(&mut self) {
+        let Some(cmp) = crate::view_model::DraftComparisonView::build(self) else {
+            self.coach.title = "试下对比讲解".into();
+            self.coach.facts = None;
+            self.coach.verdict = None;
+            self.coach.verdict_text = "当前未处于试下推演模式。".into();
+            self.coach.display_text.clear();
+            self.coach.context_kind = CoachContextKind::Draft;
+            self.coach.save_to_node = false;
+            return;
+        };
+        let mut draft_moves = Vec::new();
+        for nid in self.game.tree.nodes_from_root(self.game.current) {
+            let node = self.game.tree.node(nid);
+            if node.depth > cmp.origin_depth
+                && let Some(mv) = node.primary_move()
+            {
+                draft_moves.push(mv.to_gtp());
+            }
+        }
+        let profile = resolve_prompt_profile(&self.config.coach);
+        let audience = self.config.coach.audience_level;
+        let ctx = DraftCoachContext {
+            origin_depth: cmp.origin_depth,
+            current_depth: cmp.current_depth,
+            actual_move_gtp: cmp.actual_move_gtp.clone(),
+            draft_moves,
+            actual_score_lead: cmp.actual_score_lead,
+            draft_score_lead: cmp.draft_score_lead,
+            delta_vs_actual: cmp.delta_vs_actual,
+            ai_best_gtp: cmp.ai_best_gtp.clone(),
+            delta_vs_ai: cmp.delta_vs_ai,
+            audience,
+        };
+        let fmt_opt = |v: Option<f64>| v.map(|x| format!("{x:+.1}")).unwrap_or_else(|| "-".into());
+        let summary = format!(
+            "第 {} 手 → #{} · 实战 {} · 试下 {}（差值 {}）",
+            cmp.origin_depth,
+            cmp.current_depth,
+            fmt_opt(cmp.actual_score_lead),
+            fmt_opt(cmp.draft_score_lead),
+            fmt_opt(cmp.delta_vs_actual)
+        );
+        let grounded = collect_grounded_coords_draft(&ctx);
+        let sys = coach_system_prompt_for(
+            &self.config.coach.prompt_lang,
+            CoachPromptProfile::GeneralLlm,
+            audience,
+        );
+        let usr = build_draft_prompt_for(&ctx, profile, &self.config.coach.prompt_lang);
+        self.dispatch_contextual_coach_job(
+            CoachContextKind::Draft,
+            "试下推演对比讲解".into(),
+            summary,
+            None,
+            sys,
+            usr,
+            grounded,
+            "已生成试下对比摘要（未启用 LLM 后端）",
+            "正在生成试下对比讲解…",
+        );
+    }
+
+    /// Context-aware smart explain shortcut: picks the right coach flow for the active mode.
+    pub(crate) fn explain_context_smart(&mut self) {
+        if self.dojo.board_mode && self.dojo.active_problem.is_some() {
+            self.explain_dojo_problem();
+        } else if self.joseki.explore_mode || self.joseki.drill.is_some() {
+            self.explain_joseki_context();
+        } else if self.game.is_in_draft() {
+            self.explain_draft_comparison();
+        } else if self.game.current != self.game.tree.root {
+            self.explain_current_move();
+        } else {
+            self.explain_top_picks();
+        }
     }
 }

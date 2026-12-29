@@ -226,7 +226,32 @@ fn sgf_load_restores_players_and_rewinds() {
     );
     assert_eq!(
         ctrl.game.current,
+        NodeId(3),
+        "load_sgf_rewind defaults to landing at the final move"
+    );
+
+    ctrl.config.general.load_sgf_rewind = true;
+    ctrl.load_sgf_content(sgf).expect("parse sgf with rewind");
+    assert_eq!(
+        ctrl.game.current,
         NodeId(0),
-        "load_sgf_rewind defaults to jumping back to the start"
+        "explicit load_sgf_rewind=true stays at root"
+    );
+
+    ctrl.config.general.load_sgf_rewind = false;
+    let puzzle = "(;GM[1]FF[4]SZ[9]AB[dd][ed]AW[cc][dc];B[ee];W[ff])";
+    ctrl.load_sgf_content(puzzle).expect("parse setup puzzle");
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(0),
+        "setup problem SGF stays at root to avoid spoiling the answer"
+    );
+
+    let handicap = "(;GM[1]FF[4]SZ[9]HA[2]AB[cg][gc];W[ee];B[cc])";
+    ctrl.load_sgf_content(handicap).expect("parse handicap game");
+    assert_eq!(
+        ctrl.game.current,
+        NodeId(2),
+        "handicap game SGF jumps to the final move"
     );
 }

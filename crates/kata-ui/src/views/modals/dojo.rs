@@ -10,7 +10,7 @@ use kata_core::{DojoTopic, Move, ReviewRating};
 use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
-use crate::cpui_compat::badge_pill;
+use crate::cpui_compat::{badge_pill, table_badge_pill};
 use crate::i18n::tr_ui;
 
 use super::DLG_DOJO;
@@ -23,6 +23,7 @@ pub const FD_DOJO_DIR: &str = "dojo-dir";
 pub struct DojoDraft {
     pub topic_filter: usize,
     pub coord_input: String,
+    pub selected_row: Option<usize>,
 }
 
 pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -174,7 +175,7 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             .rounded(t.radius_sm),
                     )
                     .children(|ui| {
-                        ui.text(tr_ui(lang, "dojo:classic_packs_title"))
+                        ui.text(tr_ui(lang, "dojo:classic_packs_title")).selectable()
                             .text_size(11.0)
                             .font_semibold()
                             .muted();
@@ -216,6 +217,7 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     });
                     if changed {
                         state.modals.dojo.topic_filter = filter;
+                        state.modals.dojo.selected_row = None;
                     }
 
                     if ctrl.dojo.board_mode {
@@ -235,7 +237,7 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         );
                     }
                     if let Some(err) = ctrl.dojo.last_error.clone() {
-                        ui.text(err).text_sm().text_color(t.danger);
+                        ui.text(err).selectable().text_sm().text_color(t.danger);
                     }
 
                     let mut filtered: Vec<kata_core::DojoProblem> = ctrl
@@ -277,9 +279,16 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     let open_label = tr_ui(lang, "records:open");
                     let active_id = ctrl.dojo.active_problem.as_ref().map(|p| p.id.clone());
 
-                    ui.table(&columns, filtered.len())
+                    let mut selected = state
+                        .modals
+                        .dojo
+                        .selected_row
+                        .filter(|&i| i < filtered.len());
+                    let table_resp = ui
+                        .table(&columns, filtered.len())
                         .h(table_h)
                         .row_height(row_h)
+                        .selected(&mut selected)
                         .show(|row, idx| {
                             let p = &filtered[idx];
                             let is_active = active_id.as_deref() == Some(p.id.as_str());
@@ -292,14 +301,14 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 });
                             });
                             row.cell(|ui| {
-                                badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
+                                table_badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
                             });
                             row.text(p.rank_label.clone()).text_sm().mono();
                             row.cell(|ui| {
                                 if p.srs.reps > 0 {
-                                    badge_pill(ui, &mastered_label, t.success, t.foreground);
+                                    table_badge_pill(ui, &mastered_label, t.success, t.foreground);
                                 } else {
-                                    badge_pill(ui, &pending_label, t.warning, t.foreground);
+                                    table_badge_pill(ui, &pending_label, t.warning, t.foreground);
                                 }
                             });
                             row.cell(|ui| {
@@ -310,6 +319,13 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 });
                             });
                         });
+                    state.modals.dojo.selected_row = selected;
+                    if pending_open.is_none()
+                        && let Some(idx) = table_resp.activated()
+                        && let Some(p) = filtered.get(idx)
+                    {
+                        pending_open = Some(p.id.clone());
+                    }
 
                     if let Some(id) = pending_open {
                         ctrl.dispatch(UserAction::OpenDojoProblem(id));
@@ -330,7 +346,7 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         )
                         .children(|ui| {
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text(prob.title.clone()).text_sm().font_semibold();
+                                ui.text(prob.title.clone()).selectable().text_sm().font_semibold();
                                 badge_pill(ui, prob.topic.label_zh(), t.accent, t.foreground);
                                 ui.spacer();
                                 ui.text(format!(
@@ -344,14 +360,14 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                         tr_ui(lang, "dojo:color_white")
                                     },
                                     prob.srs.ease_factor
-                                ))
+                                )).selectable()
                                 .text_size(11.0)
                                 .mono()
                                 .muted();
                             });
 
                             if !prob.source_note.is_empty() {
-                                ui.text(prob.source_note.clone()).text_size(11.0).muted();
+                                ui.text(prob.source_note.clone()).selectable().text_size(11.0).muted();
                             }
                             if let Some(brief) = prob.lesson_brief.clone() {
                                 ui.container(
@@ -364,40 +380,124 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                         .rounded(t.radius_sm),
                                 )
                                 .children(|ui| {
-                                    ui.text(tr_ui(lang, "dojo:lesson_brief_title"))
+                                    ui.text(tr_ui(lang, "dojo:lesson_brief_title")).selectable()
                                         .text_size(11.0)
                                         .font_semibold()
                                         .text_color(t.accent);
-                                    ui.text(brief).text_sm();
+                                    ui.text(brief).selectable().text_sm();
                                 });
                             }
 
-                            // Candidate move buttons from the solution tree root/current node.
-                            if let Some(tree) = &ctrl.dojo.active_tree {
-                                let cur = ctrl.dojo.active_node;
-                                let next_moves: Vec<(kata_core::Coord, String)> = tree
-                                    .node(cur)
-                                    .children
-                                    .iter()
-                                    .filter_map(|&cid| {
-                                        let mv = tree.node(cid).primary_move()?;
-                                        Some((mv.coords?, mv.to_gtp()))
-                                    })
-                                    .collect();
-                                if !next_moves.is_empty() {
-                                    ui.flow().gap(6).children(|ui| {
-                                        ui.text(tr_ui(lang, "dojo:try_moves"))
-                                            .text_sm()
-                                            .muted();
-                                        for (coord, gtp) in next_moves {
-                                            ui.key(format!("dojo-mv-{gtp}"), |ui| {
-                                                if ui.button(gtp).small().clicked() {
-                                                    ctrl.dispatch(UserAction::PlayDojoMove(coord));
+                            // Five-state hint toggle matching the main-board solver (prevents half-spoiling).
+                            let hint_open =
+                                state.dojo_hint_problem.as_deref() == Some(prob.id.as_str());
+                            if hint_open && let Some(hint) = ctrl.dojo_hint_view() {
+                                ui.container(
+                                    Style::column()
+                                        .w_fill()
+                                        .p(8)
+                                        .gap(4)
+                                        .bg(t.surface)
+                                        .border(1, t.border)
+                                        .rounded(t.radius_sm),
+                                )
+                                .children(|ui| {
+                                    ui.text(tr_ui(lang, "dojo:hint_title"))
+                                        .selectable()
+                                        .text_size(11.0)
+                                        .font_semibold()
+                                        .text_color(t.accent);
+                                    match hint.mode {
+                                        crate::controller::DojoHintMode::TryMoves => {
+                                            ui.flow().gap(6).children(|ui| {
+                                                ui.text(tr_ui(lang, "dojo:try_moves"))
+                                                    .selectable()
+                                                    .text_sm()
+                                                    .muted();
+                                                for (coord, gtp) in hint.playable_moves {
+                                                    ui.key(format!("dojo-mv-{gtp}"), |ui| {
+                                                        if ui.button(gtp).small().clicked() {
+                                                            ctrl.dispatch(
+                                                                UserAction::PlayDojoMove(coord),
+                                                            );
+                                                        }
+                                                    });
                                                 }
                                             });
                                         }
-                                    });
-                                }
+                                        crate::controller::DojoHintMode::Solved
+                                        | crate::controller::DojoHintMode::KoTerminal
+                                        | crate::controller::DojoHintMode::FailedLeaf => {
+                                            let summary_key = match hint.mode {
+                                                crate::controller::DojoHintMode::Solved => {
+                                                    if hint.reference_branches.is_empty() {
+                                                        "dojo:hint_solved_no_tree"
+                                                    } else {
+                                                        "dojo:hint_solved_summary"
+                                                    }
+                                                }
+                                                crate::controller::DojoHintMode::KoTerminal => {
+                                                    if hint.reference_branches.is_empty() {
+                                                        "dojo:hint_solved_no_tree"
+                                                    } else {
+                                                        "dojo:hint_ko_terminal"
+                                                    }
+                                                }
+                                                _ => "dojo:hint_failed_leaf",
+                                            };
+                                            ui.text(tr_ui(lang, summary_key))
+                                                .selectable()
+                                                .text_sm()
+                                                .muted();
+                                            for br in hint.reference_branches {
+                                                let (bk, bc) = match br.kind {
+                                                    crate::controller::DojoHintBranchKind::Solved => {
+                                                        ("dojo:verdict_solved", t.success)
+                                                    }
+                                                    crate::controller::DojoHintBranchKind::Continue => {
+                                                        ("dojo:verdict_continue", t.accent)
+                                                    }
+                                                    crate::controller::DojoHintBranchKind::Ko => {
+                                                        ("dojo:verdict_ko", t.warning)
+                                                    }
+                                                    crate::controller::DojoHintBranchKind::Failed => {
+                                                        ("dojo:verdict_failed", t.danger)
+                                                    }
+                                                };
+                                                ui.key(format!("dojo-ref-{}", br.gtp), |ui| {
+                                                    ui.column().w_fill().gap(2).children(|ui| {
+                                                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                                            badge_pill(ui, &tr_ui(lang, bk), bc, t.foreground);
+                                                            ui.text(br.gtp.clone())
+                                                                .selectable()
+                                                                .text_sm()
+                                                                .mono()
+                                                                .font_semibold();
+                                                            if br.is_played {
+                                                                ui.text(tr_ui(lang, "dojo:hint_played_tag"))
+                                                                    .selectable()
+                                                                    .text_size(11.0)
+                                                                    .muted();
+                                                            }
+                                                        });
+                                                        if !br.note.is_empty() {
+                                                            ui.text(br.note)
+                                                                .selectable()
+                                                                .text_sm()
+                                                                .muted();
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        }
+                                        crate::controller::DojoHintMode::NoPresetTree => {
+                                            ui.text(tr_ui(lang, "dojo:hint_no_preset"))
+                                                .selectable()
+                                                .text_sm()
+                                                .muted();
+                                        }
+                                    }
+                                });
                             }
 
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -414,6 +514,25 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                     }
                                 }
                                 if ui
+                                    .button(tr_ui(
+                                        lang,
+                                        if hint_open {
+                                            "dojo:hide_hint"
+                                        } else {
+                                            "dojo:show_hint"
+                                        },
+                                    ))
+                                    .icon(IconName::Sparkle)
+                                    .small()
+                                    .clicked()
+                                {
+                                    state.dojo_hint_problem = if hint_open {
+                                        None
+                                    } else {
+                                        Some(prob.id.clone())
+                                    };
+                                }
+                                if ui
                                     .button(tr_ui(lang, "dojo:reset"))
                                     .icon(IconName::RotateCcw)
                                     .small()
@@ -421,6 +540,16 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                     .clicked()
                                 {
                                     ctrl.dispatch(UserAction::ResetDojoProblem);
+                                }
+                                if ui
+                                    .button(tr_ui(lang, "coach:explain_dojo"))
+                                    .icon(IconName::Sparkle)
+                                    .small()
+                                    .clicked()
+                                {
+                                    ctrl.dispatch(UserAction::ExplainDojoProblem);
+                                    ui.close_dialog(DLG_DOJO);
+                                    state.modals.request(super::ModalId::CoachPanel);
                                 }
                                 if !ctrl.dojo.board_mode
                                     && ui
@@ -454,13 +583,13 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 };
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                                     badge_pill(ui, &badge, col, t.foreground);
-                                    ui.text(note).text_sm();
+                                    ui.text(note).selectable().text_sm();
                                 });
                             }
 
                             // SM-2 rating bar.
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text(tr_ui(lang, "dojo:srs_rate")).text_sm().muted();
+                                ui.text(tr_ui(lang, "dojo:srs_rate")).selectable().text_sm().muted();
                                 for rating in [
                                     ReviewRating::Again,
                                     ReviewRating::Hard,

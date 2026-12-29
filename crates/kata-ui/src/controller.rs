@@ -17,6 +17,9 @@ mod coach;
 mod contribute;
 mod dojo;
 mod draft;
+mod edit;
+mod engine_log;
+mod fox;
 mod hint;
 mod joseki;
 mod ogs;
@@ -24,10 +27,16 @@ mod rating;
 mod records;
 
 pub use coach::{
-    BatchAskDialogPrompt, BatchAskModalKind, BatchCoachState, CoachChunkUpdate,
+    BatchAskDialogPrompt, BatchAskModalKind, BatchCoachState, CoachChunkUpdate, CoachContextKind,
     CoachControllerState, PendingCoachJob,
 };
-pub use dojo::{DojoControllerState, DojoPendingQuery, DojoQueryKind};
+pub use dojo::{
+    DojoControllerState, DojoHintBranch, DojoHintBranchKind, DojoHintMode, DojoHintView,
+    DojoPendingQuery, DojoQueryKind,
+};
+pub use edit::{EditControllerState, increment_edit_label};
+pub use engine_log::{ENGINE_LOG_CAPACITY, EngineLogCategory, EngineLogEntry, EngineLogState};
+pub use fox::{FoxControllerState, PendingFoxDownloadJob, PendingFoxSearchJob};
 pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
@@ -135,6 +144,7 @@ pub struct AppController {
     pub selecting_roi: bool,
     pub show_coords: bool,
     pub show_move_numbers: bool,
+    pub move_number_mode: crate::actions::MoveNumberMode,
     pub clocks: [PlayerClock; 2],
     /// Deferred-action queue (see `begin_deferred_frame`).
     defer_actions: bool,
@@ -144,6 +154,7 @@ pub struct AppController {
     pub visits_per_second: Option<f64>,
     last_visits_snapshot: Option<(u64, std::time::Instant)>,
     sink: Option<kata_engine::EngineEventSink>,
+    epoch_sink: Option<std::sync::Arc<dyn Fn(u64, kata_engine::EngineEvent) + Send + Sync>>,
     ai_request_counter: u64,
     /// AI-vs-AI selfplay in progress (`L`): keep requesting moves until the
     /// game ends or `StopAnalysis`.
@@ -153,6 +164,8 @@ pub struct AppController {
     // --- Wave 1 Track 1D additions ---
     /// M8-38: play clocks frozen while paused (`controls.timer.paused`).
     pub timer_paused: bool,
+    /// True while any modal dialog or slide-out sheet is open (or requested).
+    pub ui_modal_open: bool,
     /// Seconds consumed by the turn in progress (upstream
     /// `current_node.time_used`); reset by every played move, accumulated by
     /// `tick_timers` only while the clocks run.
@@ -187,9 +200,18 @@ pub struct AppController {
     /// Monotonic counter bumped on every engine install/start/teardown so
     /// Dojo/Joseki pending `QueryId` interceptors never collide across restarts.
     pub engine_instance_epoch: u64,
+    /// Monotonic counter bumped whenever node analysis results or loaded KT
+    /// payloads mutate the active tree (cache key for `annotate_game` memos).
+    pub tree_analysis_rev: u64,
     // --- Phase C (Glicko-2 Rating, Campaigns, Battle Card, OGS Guard) ---
     pub rating: RatingControllerState,
     pub ogs: OgsControllerState,
+    // --- Phase E (Edit Mode, Engine Log, FoxWQ Search/Download) ---
+    pub edit: EditControllerState,
+    pub engine_log: EngineLogState,
+    pub fox: FoxControllerState,
+    // --- JSON-driven Onboarding & Rich Tooltips ---
+    pub onboarding: crate::onboarding::OnboardingState,
 }
 
 impl AppController {
@@ -227,16 +249,23 @@ impl AppController {
             selecting_roi: false,
             show_coords: true,
             show_move_numbers,
+            move_number_mode: if config.ui_state.move_number_mode == "last10" {
+                crate::actions::MoveNumberMode::Last(10)
+            } else {
+                crate::actions::MoveNumberMode::All
+            },
             clocks,
             defer_actions: false,
             deferred_actions: Vec::new(),
             visits_per_second: None,
             last_visits_snapshot: None,
             sink: None,
+            epoch_sink: None,
             ai_request_counter: 0,
             selfplaying: false,
             config_path: None,
             timer_paused: false,
+            ui_modal_open: false,
             move_start_elapsed: 0.0,
             turn_start: None,
             teaching_loss_grid: None,
@@ -251,8 +280,13 @@ impl AppController {
             joseki: JosekiControllerState::default(),
             dojo: DojoControllerState::default(),
             engine_instance_epoch: 0,
+            tree_analysis_rev: 0,
             rating: RatingControllerState::default(),
             ogs: OgsControllerState::default(),
+            edit: EditControllerState::default(),
+            engine_log: EngineLogState::default(),
+            fox: FoxControllerState::default(),
+            onboarding: crate::onboarding::OnboardingState::default(),
             config,
         }
     }
@@ -268,7 +302,39 @@ impl AppController {
     /// Enable config persistence to `path` (called once by the app shell;
     /// tests keep it `None` so nothing ever writes outside temp dirs).
     pub fn set_config_path(&mut self, path: std::path::PathBuf) {
+        self.onboarding.override_path = path.parent().map(|d| d.join("onboarding.json"));
+        self.onboarding.reload_guide();
         self.config_path = Some(path);
+    }
+
+    /// Start onboarding automatically on first launch or after JSON guide version bump.
+    pub fn maybe_start_first_run_onboarding(&mut self) {
+        if (!self.config.ui_state.onboarding_completed
+            || self.config.ui_state.onboarding_version < self.onboarding.guide.version)
+            && !self.onboarding.guide.steps.is_empty()
+        {
+            self.onboarding.active = true;
+            self.onboarding.step_index = 0;
+        }
+    }
+
+    pub(crate) fn complete_onboarding(&mut self, skipped: bool) {
+        self.onboarding.active = false;
+        self.config.ui_state.onboarding_completed = true;
+        self.config.ui_state.onboarding_version = self.onboarding.guide.version;
+        self.persist_config();
+        if skipped {
+            self.set_status_bi(
+                "已跳过新手引导（可随时从「菜单 → 新手引导」重新打开）",
+                "Onboarding skipped (reopen anytime via Menu -> Onboarding Tour)",
+            );
+        } else {
+            self.set_status_bi(
+                "新手引导已完成，祝你对局愉快！（可从「菜单 → 新手引导」随时重温）",
+                "Onboarding completed! (Reopen anytime via Menu -> Onboarding Tour)",
+            );
+        }
+        self.bump_board();
     }
 
     /// Persist the config when a preferences/settings change happened.
@@ -288,34 +354,74 @@ impl AppController {
         self.sink = Some(sink);
     }
 
+    /// Wire an epoch-stamped engine event channel so queued events from a torn-down
+    /// engine instance are vetoed deterministically before reaching controllers.
+    pub fn attach_engine_epoch_sink(
+        &mut self,
+        sink: std::sync::Arc<dyn Fn(u64, kata_engine::EngineEvent) + Send + Sync>,
+    ) {
+        self.epoch_sink = Some(sink);
+    }
+
+    /// Handle an engine event tagged with the spawning instance's global epoch.
+    pub fn handle_engine_event_for_epoch(&mut self, epoch: u64, event: kata_engine::EngineEvent) {
+        if epoch != self.engine_instance_epoch || self.engine.is_none() {
+            return;
+        }
+        self.handle_engine_event(event);
+    }
+
     /// Lazily start the configured engine. Returns whether an engine is ready.
     /// Hard-blocked while an active OGS game is registered.
     pub fn ensure_engine(&mut self) -> bool {
         if self.is_ogs_analysis_blocked() {
-            self.set_status(OGS_LOCK_MESSAGE);
+            self.set_status(self.ogs_lock_message());
             return false;
         }
         if self.engine.is_some() {
             return true;
         }
-        let Some(sink) = self.sink.clone() else {
+        let next_epoch = self.engine_instance_epoch.wrapping_add(1);
+        let sink: kata_engine::EngineEventSink = if let Some(es) = self.epoch_sink.clone() {
+            std::sync::Arc::new(move |ev| es(next_epoch, ev))
+        } else if let Some(s) = self.sink.clone() {
+            s
+        } else {
             return false;
         };
         match create_engine(&self.config.engine, sink) {
             Ok(engine) => {
-                self.engine_instance_epoch = self.engine_instance_epoch.wrapping_add(1);
+                self.engine_instance_epoch = next_epoch;
                 self.engine = Some(engine);
                 self.engine_status = EngineStatus::Starting;
+                self.engine_log.push(
+                    EngineLogCategory::Info,
+                    format!(
+                        "Engine starting (backend={}, epoch={next_epoch})",
+                        self.config.engine.backend
+                    ),
+                    None,
+                );
                 true
             }
             Err(e) => {
+                self.engine_log.push(
+                    EngineLogCategory::Error,
+                    format!("Engine failed to start: {e}"),
+                    None,
+                );
                 self.engine_recovery = Some(EngineRecovery {
                     message: e.to_string(),
                     code: None,
                     engine_type: self.config.engine.backend.clone(),
                     allow_recovery: true,
                 });
-                self.status_message = format!("引擎启动失败: {e}");
+                let lang = self.config.general.parsed_lang();
+                self.status_message = crate::i18n::tr_bi(
+                    lang,
+                    &format!("引擎启动失败: {e}"),
+                    &format!("Engine failed to start: {e}"),
+                );
                 false
             }
         }
@@ -359,6 +465,19 @@ impl AppController {
         self.status_message = message.into();
     }
 
+    pub(crate) fn set_status_bi(&mut self, zh: impl AsRef<str>, en: impl AsRef<str>) {
+        let lang = self.config.general.parsed_lang();
+        self.status_message = crate::i18n::tr_bi(lang, zh.as_ref(), en.as_ref());
+    }
+
+    pub(crate) fn ogs_lock_message(&self) -> String {
+        crate::i18n::tr_bi(
+            self.config.general.parsed_lang(),
+            OGS_LOCK_MESSAGE,
+            "Locked during active OGS game: analysis, AI moves, and coach disabled",
+        )
+    }
+
     /// Public status setter for views (stone info on click, etc).
     pub fn set_status_pub(&mut self, message: impl Into<String>) {
         self.set_status(message);
@@ -368,24 +487,50 @@ impl AppController {
     // Shared post-move bookkeeping
     // ------------------------------------------------------------------
 
+    pub(crate) fn in_isolated_board_mode(&self) -> bool {
+        self.dojo.board_mode
+            || self.joseki.drill.is_some()
+            || self.joseki.explore_mode
+            || self.game.is_in_draft()
+            || self.edit.active
+    }
+
+    pub fn is_play_clock_running(&self) -> bool {
+        !self.timer_paused
+            && !self.ui_modal_open
+            && !self.is_ogs_analysis_blocked()
+            && self.mode == AppMode::Play
+            && self.game.end_result().is_none()
+            && self.game.tree.ordered_children(self.game.current).is_empty()
+            && !self.game.player_info(self.game.next_player()).is_ai()
+            && !self.dojo.board_mode
+            && self.joseki.drill.is_none()
+            && !self.joseki.explore_mode
+            && !self.game.is_in_draft()
+            && !self.edit.active
+            && self.setup_position.is_none()
+    }
+
     fn after_move_played(&mut self, node: NodeId) {
         self.animating_pv = None;
         self.pv_index = 0;
-        // The opponent's turn starts now: reset the per-turn clock used by the
-        // minimal-use gate (M10-04). AI turns are never gated, but the elapsed
-        // counter still tracks whose turn is running.
-        self.turn_start = Some(std::time::Instant::now());
-        self.move_start_elapsed = 0.0;
+        if !self.in_isolated_board_mode() {
+            // The opponent's turn starts now: reset the per-turn clock used by the
+            // minimal-use gate (M10-04). AI turns are never gated, but the elapsed
+            // counter still tracks whose turn is running.
+            self.turn_start = Some(std::time::Instant::now());
+            self.move_start_elapsed = 0.0;
+            // Byo-yomi clock resets for the player who just moved.
+            if let Some(mover) = self.game.tree.node(node).primary_move().map(|m| m.player) {
+                let clock = &mut self.clocks[mover.index()];
+                if clock.main_left <= 0.0 {
+                    clock.byo_left = self.config.timer.byo_length as f64;
+                }
+            }
+        }
         // M6-19: the teaching loss grid is only valid for the undo it was
         // computed from — any new move clears it (badukpan.py:618-631).
         self.teaching_loss_grid = None;
-        // Byo-yomi clock resets for the player who just moved.
-        if let Some(mover) = self.game.tree.node(node).primary_move().map(|m| m.player) {
-            let clock = &mut self.clocks[mover.index()];
-            if clock.main_left <= 0.0 {
-                clock.byo_left = self.config.timer.byo_length as f64;
-            }
-        }
         let fast = self.game.region_of_interest.is_some();
         self.clear_progressive_hint();
         self.refresh_joseki();
@@ -401,8 +546,9 @@ impl AppController {
 impl AppController {
     pub fn tick_timers(&mut self, dt: f64) -> ClockSound {
         // PV animation stepping: `anim_pv_time` is seconds PER MOVE (upstream
-        // `anim_pv_time`), never divided by the PV length.
-        if self.animating_pv.is_some() {
+        // `anim_pv_time`), never divided by the PV length. Pause while hidden
+        // behind Dojo board mode or an open modal/sheet.
+        if self.animating_pv.is_some() && !self.dojo.board_mode && !self.ui_modal_open {
             let per_step = self.config.general.anim_pv_time.max(0.02);
             self.pv_timer += dt;
             while self.pv_timer >= per_step {
@@ -410,30 +556,15 @@ impl AppController {
                 self.pv_step(true);
             }
         }
-        // M9-48: while the timer is paused every clock (and the per-turn
-        // elapsed counter feeding the minimal-use gate) stays frozen.
-        if self.timer_paused {
+        if !self.is_play_clock_running() {
             return ClockSound::None;
         }
-        // Per-turn elapsed time (upstream `current_node.time_used`): runs
-        // under the same conditions as the clocks, even when no clock is
-        // configured, so `timer/minimal_use` works on its own.
-        if self.mode == AppMode::Play
-            && self.game.end_result().is_none()
-            && !self.game.player_info(self.game.next_player()).is_ai()
-            && self.turn_start.is_some()
-        {
+        if self.turn_start.is_some() {
             self.move_start_elapsed += dt;
         }
-        // Clocks only run in Play mode while a HUMAN is on the move and the
-        // game has not ended (0% idle CPU in Analyze mode).
         let clocks_configured =
             self.config.timer.main_time > 0 || self.config.timer.byo_periods > 0;
-        if !clocks_configured
-            || self.mode != AppMode::Play
-            || self.game.end_result().is_some()
-            || self.game.player_info(self.game.next_player()).is_ai()
-        {
+        if !clocks_configured {
             return ClockSound::None;
         }
         let player = self.game.next_player();
@@ -533,12 +664,14 @@ impl AppController {
                 continue;
             };
             if mv.coords == Some(coord) {
-                let player = if mv.player == kata_core::Color::Black {
-                    "黑"
-                } else {
-                    "白"
-                };
-                return format!("{player} 第 {i} 手 {}", mv.to_gtp());
+                let lang = self.config.general.parsed_lang();
+                let color_zh = if mv.player == kata_core::Color::Black { "黑" } else { "白" };
+                let color_en = if mv.player == kata_core::Color::Black { "B" } else { "W" };
+                return crate::i18n::tr_bi(
+                    lang,
+                    &format!("{color_zh} 第 {i} 手 {}", mv.to_gtp()),
+                    &format!("{color_en} Move {i} {}", mv.to_gtp()),
+                );
             }
         }
         String::new()
@@ -591,6 +724,8 @@ mod tests_phase_b;
 mod tests_phase_c;
 #[cfg(test)]
 mod tests_phase_d;
+#[cfg(test)]
+mod tests_phase_e;
 #[cfg(test)]
 mod tests_track4;
 #[cfg(test)]

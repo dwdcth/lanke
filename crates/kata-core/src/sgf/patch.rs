@@ -402,10 +402,21 @@ pub fn write_sgf_preserving_encoding(
     }
 }
 
-/// 原子写文件：同目录临时文件（文件名带 `.tmp` 与进程 pid 防撞）+ 写入 +
+/// 原子写文件：同目录临时文件（文件名带 `.tmp`、进程 pid 与单调计数防撞）+ 写入 +
 /// `sync_all` + rename 覆盖。任何一步失败都会清理临时文件且不触碰原文件。
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    write_file_atomic_mode(path, bytes, None)
+}
+
+/// 同 [`write_file_atomic`]，但可在 Unix 上从临时文件创建时即设定权限位（如 `0o600`），
+/// 消除“先按 umask 0644 落盘再 chmod”的暴露窗口。
+pub fn write_file_atomic_mode(
+    path: &Path,
+    bytes: &[u8],
+    unix_mode: Option<u32>,
+) -> Result<(), CoreError> {
     use std::io::Write;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     let dir = path
         .parent()
@@ -418,13 +429,29 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
             path.display()
         )))
     })?;
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!(
-        "{}.tmp{}",
+        "{}.tmp{}-{}",
         file_name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        seq
     ));
     let write = || -> Result<(), CoreError> {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = unix_mode;
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);

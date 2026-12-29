@@ -1,0 +1,328 @@
+//! JSON-driven interactive onboarding tour & rich hover tooltip registry.
+//!
+//! Ships a bundled default (`assets/onboarding.json`) and automatically loads
+//! an external override file (`<config_dir>/onboarding.json`, e.g.
+//! `~/.katrain/onboarding.json`) when present and valid so guides/tooltips can
+//! be extended without recompiling.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kata_core::Lang;
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_ONBOARDING_JSON: &str = include_str!("../assets/onboarding.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TooltipSpec {
+    #[serde(default)]
+    pub title_zh: String,
+    #[serde(default)]
+    pub body_zh: String,
+    #[serde(default)]
+    pub title_en: String,
+    #[serde(default)]
+    pub body_en: String,
+}
+
+impl TooltipSpec {
+    pub fn localized(&self, lang: Lang) -> (&str, &str) {
+        let is_zh = matches!(lang, Lang::ZhCn | Lang::ZhTw);
+        if is_zh {
+            let t = if !self.title_zh.is_empty() {
+                &self.title_zh
+            } else {
+                &self.title_en
+            };
+            let b = if !self.body_zh.is_empty() {
+                &self.body_zh
+            } else {
+                &self.body_en
+            };
+            (t.as_str(), b.as_str())
+        } else {
+            let t = if !self.title_en.is_empty() {
+                &self.title_en
+            } else {
+                &self.title_zh
+            };
+            let b = if !self.body_en.is_empty() {
+                &self.body_en
+            } else {
+                &self.body_zh
+            };
+            (t.as_str(), b.as_str())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnboardingStep {
+    pub id: String,
+    #[serde(default)]
+    pub anchor: Option<String>,
+    #[serde(default = "default_placement")]
+    pub placement: String,
+    #[serde(default)]
+    pub badge_zh: String,
+    #[serde(default)]
+    pub title_zh: String,
+    #[serde(default)]
+    pub body_zh: String,
+    #[serde(default)]
+    pub tip_zh: String,
+    #[serde(default)]
+    pub badge_en: String,
+    #[serde(default)]
+    pub title_en: String,
+    #[serde(default)]
+    pub body_en: String,
+    #[serde(default)]
+    pub tip_en: String,
+}
+
+fn default_placement() -> String {
+    "below".to_string()
+}
+
+fn pick_str<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
+    if matches!(lang, Lang::ZhCn | Lang::ZhTw) {
+        if !zh.is_empty() { zh } else { en }
+    } else if !en.is_empty() {
+        en
+    } else {
+        zh
+    }
+}
+
+impl OnboardingStep {
+    pub fn badge(&self, lang: Lang) -> &str {
+        pick_str(lang, &self.badge_zh, &self.badge_en)
+    }
+
+    pub fn title(&self, lang: Lang) -> &str {
+        pick_str(lang, &self.title_zh, &self.title_en)
+    }
+
+    pub fn body(&self, lang: Lang) -> &str {
+        pick_str(lang, &self.body_zh, &self.body_en)
+    }
+
+    pub fn tip(&self, lang: Lang) -> &str {
+        pick_str(lang, &self.tip_zh, &self.tip_en)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnboardingGuide {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub tooltips: BTreeMap<String, TooltipSpec>,
+    #[serde(default)]
+    pub steps: Vec<OnboardingStep>,
+}
+
+const fn default_version() -> u32 {
+    1
+}
+
+impl OnboardingGuide {
+    pub fn bundled() -> Self {
+        serde_json::from_str(DEFAULT_ONBOARDING_JSON)
+            .expect("bundled assets/onboarding.json must be valid JSON")
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+
+    /// Load external override JSON if present and valid; otherwise fall back to bundled guide.
+    pub fn load(override_path: Option<&Path>) -> Self {
+        if let Some(path) = override_path
+            && let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(guide) = Self::from_json_str(&text)
+            && !guide.steps.is_empty()
+        {
+            return guide;
+        }
+        Self::bundled()
+    }
+
+    pub fn tooltip(&self, id: &str, lang: Lang) -> Option<(&str, &str)> {
+        self.tooltips.get(id).map(|spec| spec.localized(lang))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OnboardingState {
+    pub active: bool,
+    pub step_index: usize,
+    pub guide: OnboardingGuide,
+    pub override_path: Option<PathBuf>,
+}
+
+impl Default for OnboardingState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            step_index: 0,
+            guide: OnboardingGuide::bundled(),
+            override_path: None,
+        }
+    }
+}
+
+impl OnboardingState {
+    pub fn total_steps(&self) -> usize {
+        self.guide.steps.len()
+    }
+
+    pub fn current_step(&self) -> Option<&OnboardingStep> {
+        self.guide.steps.get(self.step_index)
+    }
+
+    pub fn reload_guide(&mut self) {
+        self.guide = OnboardingGuide::load(self.override_path.as_deref());
+        if self.step_index >= self.guide.steps.len() {
+            self.step_index = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::UserAction;
+    use crate::controller::AppController;
+    use kata_core::{Config, Lang};
+
+    const KNOWN_ANCHORS: &[&str] = &[
+        "menu",
+        "overlays",
+        "overlay_children",
+        "overlay_eval",
+        "overlay_hints",
+        "overlay_policy",
+        "overlay_ownership",
+        "analysis_menu",
+        "hint",
+        "draft",
+        "edit",
+        "coach",
+        "refresh_engine",
+        "mode_switch",
+        "engine_menu",
+        "sound",
+        "board_theme",
+        "records",
+        "dark_mode",
+        "engine_badge",
+        "board",
+        "playback_bar",
+        "studio_players",
+        "studio_movetree",
+        "studio_graph",
+        "studio_tabs",
+        "edit_toolbox",
+        "edit_notes",
+    ];
+
+    #[test]
+    fn bundled_onboarding_json_is_valid_and_complete() {
+        let guide = OnboardingGuide::bundled();
+        assert!(guide.version >= 1);
+        assert!(
+            guide.steps.len() >= 11,
+            "expected >= 11 onboarding steps, got {}",
+            guide.steps.len()
+        );
+        assert!(
+            guide.tooltips.len() >= 30,
+            "expected >= 30 tooltips, got {}",
+            guide.tooltips.len()
+        );
+        for (id, spec) in &guide.tooltips {
+            assert!(!spec.title_zh.trim().is_empty(), "empty title_zh for {id}");
+            assert!(!spec.body_zh.trim().is_empty(), "empty body_zh for {id}");
+            assert!(!spec.title_en.trim().is_empty(), "empty title_en for {id}");
+            assert!(!spec.body_en.trim().is_empty(), "empty body_en for {id}");
+        }
+        for step in &guide.steps {
+            assert!(!step.id.trim().is_empty());
+            assert!(!step.title(Lang::ZhCn).trim().is_empty());
+            assert!(!step.body(Lang::ZhCn).trim().is_empty());
+            assert!(!step.title(Lang::En).trim().is_empty());
+            assert!(!step.body(Lang::En).trim().is_empty());
+            if let Some(a) = step.anchor.as_deref() {
+                assert!(
+                    KNOWN_ANCHORS.contains(&a),
+                    "unknown anchor {a:?} in step {}",
+                    step.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn external_json_override_and_fallback_and_persistence() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kata_rs_onboarding_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let override_path = dir.join("onboarding.json");
+
+        // Invalid JSON gracefully falls back to bundled guide.
+        std::fs::write(&override_path, "{broken json").unwrap();
+        let fallback = OnboardingGuide::load(Some(&override_path));
+        assert_eq!(fallback.steps.len(), OnboardingGuide::bundled().steps.len());
+
+        // Valid custom JSON overrides steps & tooltips with zero code changes.
+        let custom = r#"{
+          "version": 9,
+          "tooltips": {
+            "edit": { "title_zh": "自定义编辑", "body_zh": "来自外部 JSON", "title_en": "Custom Edit", "body_en": "From JSON" }
+          },
+          "steps": [
+            { "id": "custom1", "anchor": "edit", "placement": "below", "badge_zh": "自定义", "title_zh": "第一步", "body_zh": "外置加载成功", "badge_en": "Custom", "title_en": "Step 1", "body_en": "Loaded" }
+          ]
+        }"#;
+        std::fs::write(&override_path, custom).unwrap();
+        let loaded = OnboardingGuide::load(Some(&override_path));
+        assert_eq!(loaded.version, 9);
+        assert_eq!(loaded.steps.len(), 1);
+        assert_eq!(loaded.tooltip("edit", Lang::ZhCn), Some(("自定义编辑", "来自外部 JSON")));
+
+        // First-run gating & persistence in temp config.json.
+        let cfg_path = dir.join("config.json");
+        let cfg = Config::default();
+        cfg.save_to(&cfg_path).unwrap();
+        let mut ctrl = AppController::new(cfg);
+        ctrl.set_config_path(cfg_path.clone());
+        assert_eq!(ctrl.onboarding.guide.version, 9);
+        ctrl.maybe_start_first_run_onboarding();
+        assert!(ctrl.onboarding.active);
+        assert_eq!(ctrl.onboarding.step_index, 0);
+
+        ctrl.dispatch(UserAction::OnboardingSkip);
+        assert!(!ctrl.onboarding.active);
+        assert!(ctrl.config.ui_state.onboarding_completed);
+        assert_eq!(ctrl.config.ui_state.onboarding_version, 9);
+
+        let reloaded_cfg = Config::load_from(&cfg_path).unwrap();
+        let mut ctrl2 = AppController::new(reloaded_cfg);
+        ctrl2.set_config_path(cfg_path);
+        ctrl2.maybe_start_first_run_onboarding();
+        assert!(!ctrl2.onboarding.active, "completed v9 must not re-open");
+
+        // Re-opening manually always works.
+        ctrl2.dispatch(UserAction::StartOnboardingTour);
+        assert!(ctrl2.onboarding.active);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
