@@ -284,7 +284,7 @@ impl OgsLoopbackCallback {
                     let (path, query) = target.split_once('?').unwrap_or((target, ""));
                     let reply_html = |status: &str, msg: &str| {
                         let body = format!(
-                            "<!doctype html><html><meta charset=\"utf-8\"><body style=\"font-family:sans-serif;padding:24px\"><h2>KaTrain RS · OGS OAuth2</h2><p>{msg}</p></body></html>"
+                            "<!doctype html><html><meta charset=\"utf-8\"><body style=\"font-family:sans-serif;padding:24px\"><h2>烂柯围棋 LanKe · OGS OAuth2</h2><p>{msg}</p></body></html>"
                         );
                         format!(
                             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

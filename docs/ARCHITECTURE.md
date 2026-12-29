@@ -1,6 +1,6 @@
-# kata_rs — Architecture & Layered Design Specification
+# LanKe (烂柯围棋) — Architecture & Layered Design Specification
 
-> Goal: A faithful, high-performance native Rust rewrite of [KaTrain](https://github.com/sanderland/katrain) (v1.21.0 baseline in `.ref/katrain/`) using [CPUI](https://github.com/DEEIX-AI/cpui) (`cpui 0.4.3`, pure-CPU native desktop rendering, zero WebView/GPU dependencies).
+> Goal: An independent, high-performance pure-Rust Go/Baduk studio and MCP server using [CPUI](https://github.com/DEEIX-AI/cpui) (`cpui 0.4.3`, pure-CPU native desktop rendering, zero WebView/GPU dependencies).
 >
 > Designed for **clean layering, extensibility, testability, and effortless tracking of three independent upstreams**:
 > 1. **Upstream KaTrain** (`sanderland/katrain`) — Go rules, SGF/KT format, teaching mechanics, AI strategies, Elo tables, config schema.
@@ -46,6 +46,8 @@
 - Inside `kata-ui`, `actions.rs`, `board_geometry.rs`, `controller.rs`, and `view_model.rs` **MUST NOT** import `cpui`!
 
 ---
+
+- **Note**: The workspace has since grown to 5 crates (`kata-core`, `kata-engine`, `kata-ai`, `kata-ui` -> `lanke`, `kata-mcp` -> `lanke-mcp`) with unified JSON locales in `crates/kata-core/assets/locales/*.json`.
 
 ## 2. Upstream Tracking & Anti-Corruption Boundaries
 
@@ -106,7 +108,7 @@ The initial commit on `main` defines the **frozen public types & traits** across
 
 
 All `kata-ui` code MUST follow these verified `cpui 0.4.3` rules:
-1. **Native OS window chrome & lifecycle**: Use `Options::new("KaTrain RS").size(1360, 860)` (keeping default `decorations(true)` — never draw fake Windows `[−][□][×]` buttons on macOS!). In `App::update`, ALWAYS keep `if app.windows().is_empty() { app.quit(); }` so closing the window exits cleanly.
+1. **Native OS window chrome & lifecycle**: Use `Options::new("烂柯围棋 LanKe").size(1360, 860)` (keeping default `decorations(true)` — never draw fake Windows `[−][□][×]` buttons on macOS!). In `App::update`, ALWAYS keep `if app.windows().is_empty() { app.quit(); }` so closing the window exits cleanly.
 2. **Thread bridging via `UiBus`**: `EngineEventSink` forwards every `EngineEvent` into `UiBus::send(AppMsg::Engine(ev))` which calls `waker.wake()`. `App::update` drains `rx.try_recv()` and updates `AppController`.
 3. **High-performance pure-CPU Go board (`custom_area` + `App::paint`)**:
    - Use `ui.custom_area(TAG_BOARD, Sizing::FILL, Sizing::FILL).revision(board_rev).track_pointer().opaque().response()`.

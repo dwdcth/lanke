@@ -1,64 +1,105 @@
-# kata_rs
+# 烂柯围棋 · LanKe
 
-A native Rust rewrite of [KaTrain](https://github.com/sanderland/katrain) (Go/Baduk training & analysis studio powered by KataGo), built with [CPUI](https://github.com/DEEIX-AI/cpui) (`cpui 0.4.3`) for pure-CPU native desktop rendering with zero WebView/GPU dependencies, plus a native **MCP (`kata-mcp`)** server so external AI agents can play and analyze Go directly.
+**纯 Rust 原生跨平台围棋工作台与 MCP 服务** —— 集 KataGo 实时分析、17+ 棋风拟人对弈、智能 AI 讲棋、死活道场（SM-2 间隔复习）、定式大全演练、Glicko-2 段位赛、棋谱库 / 野狐搜谱、专业 3×3 摆棋编辑与 `lanke-mcp` 于一体，零 WebView / 零 Electron / 零 Python 运行时依赖。
 
-## Workspace Architecture (5 Layered Crates)
+> **LanKe** (*named after the classical legend of Wang Zhi watching immortals play Go*) is an independent pure-Rust Go/Baduk studio powered by [KataGo](https://github.com/lightvector/KataGo) and [CPUI](https://github.com/DEEIX-AI/cpui), with a built-in stdio MCP server (`lanke-mcp`).
 
-- `crates/kata-core`: Pure domain & codecs (zero UI/process deps) — Go rules engine (captures, color-aware ko, suicide across 7 rulesets, handicap), SGF FF[4] parser/writer + KaTrain `KT` (f16+gzip+base64) analysis codec, arena `GameTree`, `Game` state machine with $O(1)$ board cache, `TsumegoFrame`, `Config` (`migrate()` + forward-compatible `extra`), and bilingual `i18n` (`zh-CN` / `en`).
-- `crates/kata-engine`: KataGo Analysis Engine JSON-lines protocol (`AnalysisClient`) decoupled from pluggable `EngineTransport` (`LocalProcessTransport`, `WebSocketTransport` with `rustls` `ring` + auto-reconnect/resend, and deterministic `MockEngine`).
-- `crates/kata-ai`: Pluggable `AiStrategy` trait + declarative `ParamSpec` metadata + `AiRegistry` implementing all 17 KaTrain AI strategies (`ai:default`, `ai:handicap`, `ai:antimirror`, `ai:jigo`, `ai:scoreloss`, `ai:simple`, `ai:settle`, `ai:policy`, `ai:p:weighted`, `ai:p:pick`, `ai:p:rank`, `ai:p:influence`, `ai:p:territory`, `ai:p:local`, `ai:p:tenuki`, `ai:human`, `ai:pro`), calibrated Elo/rank tables, and `GameReport` analytics (numerically parity-tested against upstream Python KaTrain).
-- `crates/kata-ui`: Native CPUI 0.4.3 desktop application (`kata-rs` binary) cleanly split into a UI-agnostic `AppController` / `BoardGeometry` / `view_model` sublayer (zero `cpui` imports) and a thin CPUI adapter layer with cached wood/3D-stone pure-CPU Goban, dual-curve Winrate/Score graph, scrollable Move Tree, 9 modal dialogs, full KaTrain keyboard shortcuts, and 9 headless `cpui::Offscreen` visual regression tests.
-- `crates/kata-mcp`: Standard **Model Context Protocol (JSON-RPC 2.0 over stdio)** server (`kata-mcp` binary, zero GUI dependency) exposing 14 Go-playing & analysis tools + 4 live resources + optional atomic `--sync-sgf` export so external LLMs/agents can play Go against humans or any of the 17 KaTrain bots.
+---
 
-## Building & Running
+## 核心特性
+
+- **对弈与分析（KataGo 驱动）**
+  - 支持中国规则（默认，7.5 目）、日韩规则、古谱数子（座子制）等 7 套规则，19×19 / 13×13 / 9×9 及非方盘。
+  - 内置 17+ 可调棋风 AI（含参考段位、拟人棋风、破模仿棋、定型/简明、让子优化、失目采样等），支持教学悔棋、渐进三档提示、读秒与多引擎方案切换。
+  - 五项盘面叠加（分支虚影、失误圆点、最佳选点气泡、Policy 直觉热图、领地形势判断），支持 ROI 局部框选、死活围框、双曲线胜率/目差图与可放大变化树。
+- **AI 讲棋助手**
+  - 支持本地 `llama-server`（如 GGUF 模型）或任意 OpenAI 兼容接口（双端点 `/v1/chat/completions` 与 `/v1/completions`）。
+  - 严格基于 KataGo 客观数值与局部棋形事实生成讲解，支持当前手、候选对比、死活题、定式、整局复盘与断点续跑批讲解。
+- **学棋与训练体系**
+  - **死活道场 & 围棋教室**：内置 1,050 道经典古谱（《玄玄棋经》《碁经众妙》《围棋发阳论》）、24 道入门/官子/劫争题与 16 节课堂课程，支持实战错题一键提取与 SM-2 间隔重复复习。
+  - **定式大全与演练**：D4 对称规范化实时匹配、分支演练与 KataGo 应手反馈。
+  - **段位赛与战报卡**：本地 Glicko-2 评分、主题闯关赛及五维能力雷达 PNG 战报导出。
+  - **棋谱库与联网**：本地 SGF / NGF / GIB / ZGF 管理与回收站、野狐围棋搜谱下载、OGS 联网观战（OAuth2 PKCE）。
+- **专业棋谱编辑与易用性**
+  - 3×3 九宫格工具箱：手动黑白摆子、拖曳连摆、标记（`△ ○ □ × A`）、9 项 SGF 评注（含 `IT` 有趣手）、内联笔记与 `N[...]` 跳转、50 步撤销/重做、`MN` 手数模式与底部循环切换按钮、镜像旋转/互换黑白（含 `KM`/`TB`/`TW`/`AR`/`LN`）、1024px 高清 PNG 导出（手数/坐标/标记/裁ROI 独立勾选）。
+  - **100% JSON 国际化**：内置 10 语种统一 JSON 语言包（1,045 键，简体中文默认排第一），支持 `~/.katrain/locales/<lang>.json` 运行时免编译热覆盖。
+  - **JSON 聚光灯新手引导 & 富悬停提示**：内置 11 步交互引导与 37 条悬停提示，支持 `~/.katrain/onboarding.json` 热覆盖，以及全可自定义快捷键面板。
+- **原生 MCP 服务器（`lanke-mcp`）**
+  - 通过标准 JSON-RPC 2.0（stdio）让外部 AI Agent 直接对弈、分析、读取棋谱库与道场队列。
+
+---
+
+## 工作区结构
+
+| Crate | 职责 |
+|---|---|
+| `crates/kata-core` | 纯领域逻辑与编解码：规则引擎、SGF/NGF/GIB/ZGF 与 `KT` 分析编解码、棋树、道场/定式/段位/棋谱库、配置与 10 语种统一 JSON `i18n` |
+| `crates/kata-engine` | KataGo Analysis 协议客户端、本地/远程 WebSocket 传输、分布式贡献、AI 讲棋 HTTP/SSE 客户端、OGS/野狐与资源下载 |
+| `crates/kata-ai` | 可插拔 17+ AI 策略、Elo/段位标定表、失误报告、五维雷达、道场动态裁判与讲棋事实/提示词/消毒管道 |
+| `crates/kata-ui` | `lanke` 桌面客户端（CPUI 0.4.3 纯 CPU 渲染、UI 无关 `AppController`、离屏 PNG 视觉回归测试） |
+| `crates/kata-mcp` | `lanke-mcp` stdio MCP 服务端（零 GUI 依赖） |
+
+---
+
+## 构建与运行
 
 ```bash
-# Build both the desktop studio (`kata-rs`) and MCP server (`kata-mcp`)
-cargo build --workspace
+# 编译桌面端（lanke）与 MCP 服务端（lanke-mcp）
+cargo build --workspace --release
 
-# Run the desktop Go studio (optionally pass an .sgf file)
-cargo run --bin kata-rs -- [optional.sgf]
+# 启动桌面端（可选传入 .sgf / .ngf / .gib / .zgf 文件）
+cargo run --release --bin lanke -- [optional.sgf]
 
-# Run the full test suite & clippy lint gate
+# 校验与测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Using the MCP Server (`kata-mcp`) for External AI Play
+---
 
-`kata-mcp` speaks standard MCP JSON-RPC 2.0 over `stdin`/`stdout` (NDJSON).
+## KataGo Engine Setup
 
-### Example MCP Client Configuration (Claude Code / Antigravity / Cursor / Claude Desktop)
+启动 `lanke` 后，点击右上角 **引擎状态徽标**（或按 `F8`）打开「引擎设置」：
 
-With local KataGo:
+1. **自动下载**：内置一键下载 KataGo 可执行文件与权重（支持国内镜像自动加速）。
+2. **手动指定**：也可指向本机已有的 `katago` 可执行文件、神经网络权重（`.bin.gz`）和 `analysis_config.cfg`；或通过环境变量 `KATAGO_PATH` / `KATAGO_MODEL` / `KATAGO_HUMAN_MODEL` / `KATAGO_CONFIG` 发现。
+3. **远程引擎**：支持连接局域网或云端 KataGo Analysis WebSocket 服务（`ws://` / `wss://`）。
+
+---
+
+## 数据与热覆盖目录
+
+为兼容已有用户资产，默认配置与数据目录继续沿用 `~/.katrain/`：
+
+- 配置文件：`~/.katrain/config.json`（可通过 `--config <path>` 指定）
+- 自定义语言包覆盖：`~/.katrain/locales/zh-CN.json`（或 `en.json`、`zh-TW.json` 等，单文件上限 4 MiB）
+- 自定义新手引导覆盖：`~/.katrain/onboarding.json`
+
+---
+
+## MCP 配置示例（`lanke-mcp`）
+
 ```json
 {
   "mcpServers": {
-    "kata-go": {
-      "command": "/mnt/s790/project/kata_rs/target/release/kata-mcp",
+    "lanke": {
+      "command": "/path/to/lanke-mcp",
       "args": [
         "--katago", "/path/to/katago",
         "--model", "/path/to/model.bin.gz",
         "--engine-config", "/path/to/analysis_config.cfg",
-        "--sync-sgf", "/tmp/live_mcp_game.sgf"
+        "--sync-sgf", "/tmp/live_game.sgf"
       ]
     }
   }
 }
 ```
 
-Offline / Mock mode (full Go rules + synthetic board-aware analysis + all 17 AI bots without a GPU):
-```json
-{
-  "mcpServers": {
-    "kata-go-mock": {
-      "command": "/mnt/s790/project/kata_rs/target/debug/kata-mcp",
-      "args": ["--mock"]
-    }
-  }
-}
-```
+无 GPU 环境可使用 `--mock` 离线体验完整规则与 AI 策略。
 
-### Exposed MCP Tools (14) & Resources (4)
-- **Tools**: `new_game`, `get_board`, `play_move` (with optional `auto_reply_ai`), `ai_move` (any of 17 KaTrain strategies), `analyze_position`, `undo`, `redo`, `resign`, `navigate`, `load_sgf`, `export_sgf`, `game_report`, `list_ai_strategies`, `tsumego_frame`.
-- **Resources**: `kata://game/board`, `kata://game/status`, `kata://game/sgf`, `kata://ai/strategies`.
+---
+
+## 开源协议与致谢
+
+本项目基于 [MIT License](LICENSE) 开源。
+关于 KaTrain、KataGo、CPUI、RapaceGo 及内置公有领域古谱题库的完整致谢与来源声明，请参阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

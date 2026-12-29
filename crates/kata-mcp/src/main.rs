@@ -1,4 +1,4 @@
-//! `kata-mcp` CLI binary — stdio MCP server for playing and analyzing Go via `kata_rs`.
+//! `lanke-mcp` CLI binary — stdio MCP server for playing and analyzing Go via LanKe (烂柯围棋).
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -9,9 +9,9 @@ use kata_mcp::{EngineMode, McpConfig, McpGameSession, McpServer};
 
 fn print_help() {
     eprintln!(
-        "kata-mcp {} — KaTrain-RS Model Context Protocol (stdio JSON-RPC 2.0) server\n\n\
+        "lanke-mcp {} — LanKe (烂柯围棋) Model Context Protocol (stdio JSON-RPC 2.0) server\n\n\
 USAGE:\n  \
-  kata-mcp [OPTIONS]\n\n\
+  lanke-mcp [OPTIONS]\n\n\
 OPTIONS:\n  \
   --config <FILE>          Load KaTrain JSON config file (default: ~/.katrain/config.json if present)\n  \
   --katago <PATH>          Path to local KataGo binary\n  \
@@ -59,7 +59,7 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("kata-mcp {}", env!("CARGO_PKG_VERSION"));
+                println!("lanke-mcp {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             "--config" => config_path = Some(PathBuf::from(take_val("--config")?)),
@@ -143,14 +143,14 @@ fn main() {
         Ok(Some(c)) => c,
         Ok(None) => return,
         Err(e) => {
-            eprintln!("kata-mcp error: {e}");
+            eprintln!("lanke-mcp error: {e}");
             std::process::exit(2);
         }
     };
     let session = match McpGameSession::new(cfg) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("kata-mcp failed to initialize session: {e}");
+            eprintln!("lanke-mcp failed to initialize session: {e}");
             std::process::exit(1);
         }
     };
@@ -158,7 +158,7 @@ fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     if let Err(e) = server.run_stdio(BufReader::new(stdin.lock()), stdout.lock()) {
-        eprintln!("kata-mcp io error: {e}");
+        eprintln!("lanke-mcp io error: {e}");
         std::process::exit(1);
     }
 }

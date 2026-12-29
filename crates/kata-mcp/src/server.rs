@@ -95,7 +95,7 @@ impl McpServer {
                             "name": SERVER_NAME,
                             "version": SERVER_VERSION
                         },
-                        "instructions": "KaTrain-RS Go/Baduk MCP server. Call `new_game` or `load_sgf`, inspect with `get_board`, play with `play_move`, evaluate with `analyze_position`, or play against 17 KaTrain AI bots via `ai_move`."
+                        "instructions": "LanKe (烂柯围棋) Go/Baduk MCP server. Call `new_game` or `load_sgf`, inspect with `get_board`, play with `play_move`, evaluate with `analyze_position`, or play against 17 AI bots via `ai_move`."
                     }),
                 )
             }

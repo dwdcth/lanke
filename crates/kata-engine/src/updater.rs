@@ -17,7 +17,7 @@ use crate::error::EngineError;
 
 /// GitHub requires a UA for API calls; identifies us + version for rate
 /// limiting accounting.
-const UPDATE_USER_AGENT: &str = concat!("kata-rs/", env!("CARGO_PKG_VERSION"));
+const UPDATE_USER_AGENT: &str = concat!("LanKe/", env!("CARGO_PKG_VERSION"));
 
 /// Total timeout for each update-check request.
 const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

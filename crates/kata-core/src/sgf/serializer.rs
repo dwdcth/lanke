@@ -15,7 +15,7 @@ use crate::types::{
     Color, Move, SGF_INTERNAL_COMMENTS_MARKER, SGF_SEPARATOR_MARKER, evaluation_class,
 };
 
-const PROGRAM_NAME: &str = "KaTrainRS";
+const PROGRAM_NAME: &str = "LanKe";
 const VERSION: &str = "0.1.0";
 
 pub(super) fn serialize(tree: &GameTree, opts: &SgfSaveOptions, lang: Lang) -> String {

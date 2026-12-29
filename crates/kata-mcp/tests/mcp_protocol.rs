@@ -70,7 +70,7 @@ fn stdio_handshake_tools_and_resources_catalog() {
     // Notification produces NO response -> 4 responses total.
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["id"], 1);
-    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "kata-mcp");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "lanke-mcp");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
     // 14 original + 9 Wave A coach/records + 4 Wave B learning + 2 Wave C rating/OGS read-only tools.

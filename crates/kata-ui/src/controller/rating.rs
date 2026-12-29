@@ -379,7 +379,7 @@ impl AppController {
 
         let est = black_radar.estimated_rank_label.clone();
         BattleCardSnapshot {
-            title: "KaTrain RS 对局战报卡".into(),
+            title: "烂柯围棋 · 对局战报卡".into(),
             black_name: b_name,
             white_name: w_name,
             ruleset_label: format!("{ruleset_label} · 贴 {:.1} 目", self.game.tree.komi),

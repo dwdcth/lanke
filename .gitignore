@@ -1,6 +1,10 @@
 target/
 /.ref/
 /.worktrees/
+/.codegraph/
+/dist/
+*.dmg
+*.app/
 **/*.rs.bk
 *.swp
 .DS_Store

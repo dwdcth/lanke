@@ -281,7 +281,7 @@ impl FoxClient {
         let resp = self
             .agent
             .get(url)
-            .header("User-Agent", "Mozilla/5.0 (compatible; KaTrainRS/0.1)")
+            .header("User-Agent", "Mozilla/5.0 (compatible; LanKe/0.1)")
             .call()
             .map_err(|e| EngineError::Protocol(format!("FoxWQ request failed: {}", redact_secrets(&e.to_string()))))?;
         let status = resp.status().as_u16();

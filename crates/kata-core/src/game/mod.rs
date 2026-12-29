@@ -136,11 +136,11 @@ impl Game {
     /// including the handicap fallback for Fox-style SGFs and shortcut
     /// restoration from `KTSID`/`KTSF`.
     pub fn from_tree(mut tree: GameTree, sgf_filename: Option<PathBuf>) -> Result<Self, CoreError> {
-        // recognize both "KaTrain" and "KaTrainRS" as our own saves
+        // recognize "LanKe", "KaTrain", and "KaTrainRS" as our own saves
         let external_game = !tree
             .node(tree.root)
             .get_property("AP")
-            .is_some_and(|ap| ap.contains("KaTrain"));
+            .is_some_and(|ap| ap.contains("LanKe") || ap.contains("KaTrain"));
         let handicap = tree
             .node(tree.root)
             .get_property("HA")

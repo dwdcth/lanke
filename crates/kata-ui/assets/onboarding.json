@@ -230,11 +230,11 @@
       "anchor": null,
       "placement": "center",
       "badge_zh": "新手引导",
-      "title_zh": "欢迎使用 KaTrain RS 围棋工作台",
+      "title_zh": "欢迎使用 烂柯围棋（LanKe）",
       "body_zh": "只需约 1 分钟，带你快速认识主界面核心按钮、棋谱编辑工具箱、复盘工具与悬停提示。你随时可以点击「跳过引导」或按 Esc 退出。",
       "tip_zh": "提示：之后任意时刻都可以从左上角「菜单 → 新手引导」或右上角「引擎 → 新手引导」重新打开；将配置文件 ~/.katrain/onboarding.json 放于本地即可免改代码自定义文案和步骤。",
       "badge_en": "Onboarding",
-      "title_en": "Welcome to KaTrain RS",
+      "title_en": "Welcome to LanKe Go Studio",
       "body_en": "Take a quick 1-minute tour of the main controls, Edit Mode toolbox, review tools, and hover tips. You can skip anytime or press Esc.",
       "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.katrain/ to edit steps or tooltips with zero code changes."
     },

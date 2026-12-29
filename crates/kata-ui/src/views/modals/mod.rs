@@ -1512,7 +1512,7 @@ fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 
 /// Engine troubleshooting page (upstream `webbrowser` "engine:help" map,
 /// __main__.py:960-968: HOMEPAGE + "/blob/master/ENGINE.md").
-const ENGINE_HELP_URL: &str = "https://github.com/sanderland/katrain/blob/master/ENGINE.md";
+const ENGINE_HELP_URL: &str = "https://github.com/dwdcth/lanke#katago-engine-setup";
 
 fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     use crate::i18n::{tr_key, tr_ui};

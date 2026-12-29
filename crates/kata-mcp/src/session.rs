@@ -360,7 +360,7 @@ impl McpGameSession {
             .as_ref()
             .ok_or_else(|| {
                 McpError::NoEngine(
-                    "no KataGo engine configured; start kata-mcp with --katago/--model, --remote-url, or --mock".into(),
+                    "no KataGo engine configured; start lanke-mcp with --katago/--model, --remote-url, or --mock".into(),
                 )
             })?
             .clone();

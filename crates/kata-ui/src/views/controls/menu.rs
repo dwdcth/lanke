@@ -17,7 +17,7 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     ui.sheet(DLG_MAIN_MENU)
         .side(cpui::Side::Left)
         .size(356.0)
-        .title("KaTrain RS")
+        .title(crate::i18n::tr_bi(lang, "烂柯围棋 · LanKe", "LanKe Go"))
         .children(|ui| {
             let t = ui.theme();
             ui.column().w_fill().h_fill().gap(6).children(|ui| {
@@ -41,7 +41,7 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                             .clicked()
                         {
                             super::open_external_url(
-                                "https://github.com/sanderland/katrain#manual",
+                                "https://github.com/dwdcth/lanke#readme",
                             );
                         }
                         if ui
@@ -52,7 +52,7 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                             .clicked()
                         {
                             super::open_external_url(
-                                "https://github.com/sanderland/katrain#contribute",
+                                "https://github.com/dwdcth/lanke/issues",
                             );
                         }
                     });

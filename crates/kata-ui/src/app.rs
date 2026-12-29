@@ -365,7 +365,7 @@ impl KataApp {
     /// is restored when `restoresize` is set (defensive: exactly two sane
     /// entries), else the default 1360x860.
     pub fn main_window_options(&self) -> Options {
-        let mut options = Options::new(format!("KaTrain RS v{}", env!("CARGO_PKG_VERSION")));
+        let mut options = Options::new(format!("烂柯围棋 LanKe v{}", env!("CARGO_PKG_VERSION")));
         let size = &self.controller.config.ui_state.size;
         if self.controller.config.ui_state.restoresize
             && size.len() == 2
@@ -1225,7 +1225,7 @@ impl KataApp {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("hanhuo-org/kata_rs")
+            .unwrap_or("dwdcth/lanke")
             .to_string();
         let spawned = std::thread::Builder::new()
             .name("update-check".into())

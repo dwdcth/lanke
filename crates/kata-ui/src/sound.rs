@@ -159,7 +159,7 @@ fn play_bytes(name: &str, bytes: &[u8]) {
         ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
         return;
     }
-    let cache_dir = std::env::temp_dir().join("katrain-rs-sounds");
+    let cache_dir = std::env::temp_dir().join("lanke-sounds");
     let user_dir = kata_engine::local::katrain_data_dir().join("sounds");
     let Some(path) = ensure_sound_file_in(&cache_dir, Some(&user_dir), name, bytes) else {
         ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);

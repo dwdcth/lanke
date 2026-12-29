@@ -37,7 +37,7 @@ pub fn tr_pair(lang: Lang, pair: (&str, &str)) -> String {
     tr(lang, pair.0, pair.1)
 }
 
-/// Look up a KaTrain RS UI string across all 10 supported locales.
+/// Look up a LanKe UI string across all 10 supported locales.
 pub fn tr_ui(lang: Lang, id: &str) -> String {
     kata_core::tr(lang, id)
 }

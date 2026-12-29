@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-pub const SERVER_NAME: &str = "kata-mcp";
+pub const SERVER_NAME: &str = "lanke-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const ERR_PARSE: i32 = -32700;
