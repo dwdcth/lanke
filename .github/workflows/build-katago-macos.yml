@@ -1,0 +1,332 @@
+name: Build Standalone KataGo (macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      katago_version:
+        description: "Upstream lightvector/KataGo tag to build"
+        required: false
+        default: "v1.19.0"
+        type: string
+      publish_release:
+        description: "Create/update GitHub Release with built binaries and SHA256SUMS.txt"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: katago-macos-${{ inputs.katago_version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }} · ${{ matrix.backend }})
+    runs-on: macos-14
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            backend: METAL
+            backend_slug: metal
+            openssl_target: darwin64-arm64-cc
+          - arch: x86_64
+            backend: OPENCL
+            backend_slug: opencl
+            openssl_target: darwin64-x86_64-cc
+
+    env:
+      KATAGO_VERSION: ${{ inputs.katago_version }}
+      OSX_MIN: "13.0"
+      LIBZIP_VER: "1.11.4"
+      LIBZIP_SHA256: "82e9f2f2421f9d7c2466bbc3173cd09595a88ea37db0d559a9d0a2dc60dc722e"
+      OPENSSL_VER: "3.5.0"
+      OPENSSL_SHA256: "344d0a79f1a9b08029b0744e2cc401a43f9c90acd1044d09a530b4885a8e9fc0"
+      ABSEIL_VER: "20240722.0"
+      ABSEIL_SHA256: "f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3"
+      PROTOBUF_VER: "29.3"
+      PROTOBUF_SHA256: "008a11cc56f9b96679b4c285fd05f46d317d685be3ab524b2a310be0fbad987e"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      CCACHE_MAXSIZE: "1G"
+      CCACHE_COMPRESS: "1"
+      CCACHE_DIR: "${{ github.workspace }}/.ccache"
+
+    steps:
+      - name: Capture toolchain & SDK info
+        id: meta
+        run: |
+          SDKROOT="$(xcrun --show-sdk-path)"
+          XCODE_VER="$(xcodebuild -version | tr '\n' '-' | tr -s ' ')"
+          ASSET_NAME="katago-${KATAGO_VERSION}-${{ matrix.backend_slug }}-macos-${{ matrix.arch }}"
+          DEPS_DIR="${HOME}/katago-deps-${{ matrix.arch }}"
+          echo "sdkroot=${SDKROOT}" >> "$GITHUB_OUTPUT"
+          echo "xcode=${XCODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+          echo "deps_dir=${DEPS_DIR}" >> "$GITHUB_OUTPUT"
+          echo "ncpu=$(sysctl -n hw.ncpu)" >> "$GITHUB_OUTPUT"
+          echo "SDKROOT=${SDKROOT}"
+          echo "XCODE=${XCODE_VER}"
+          echo "ASSET_NAME=${ASSET_NAME}"
+
+      - name: Install minimal build tools
+        run: |
+          for pkg in ninja ccache pkg-config; do
+            if ! command -v "$pkg" >/dev/null 2>&1; then
+              brew install "$pkg"
+            fi
+          done
+
+      - name: Restore static dependency prefix cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.meta.outputs.deps_dir }}
+          key: katago-deps-${{ matrix.arch }}-${{ matrix.backend_slug }}-libzip${{ env.LIBZIP_VER }}-ossl${{ env.OPENSSL_VER }}-absl${{ env.ABSEIL_VER }}-pb${{ env.PROTOBUF_VER }}-${{ steps.meta.outputs.xcode }}
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: katago-ccache-${{ matrix.arch }}-${{ matrix.backend_slug }}-${{ env.KATAGO_VERSION }}-${{ steps.meta.outputs.xcode }}
+          restore-keys: |
+            katago-ccache-${{ matrix.arch }}-${{ matrix.backend_slug }}-
+
+      - name: Build static dependencies (cold cache only)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          DEPS_DIR="${{ steps.meta.outputs.deps_dir }}"
+          SDKROOT="${{ steps.meta.outputs.sdkroot }}"
+          NCPU="${{ steps.meta.outputs.ncpu }}"
+          WORK="${RUNNER_TEMP}/deps-src"
+          mkdir -p "$DEPS_DIR" "$WORK"
+          cd "$WORK"
+
+          # libzip (static)
+          curl -fsSL -o libzip.tar.gz "https://libzip.org/download/libzip-${LIBZIP_VER}.tar.gz"
+          echo "${LIBZIP_SHA256}  libzip.tar.gz" | shasum -a 256 -c -
+          tar xf libzip.tar.gz
+          cmake -S "libzip-${LIBZIP_VER}" -B libzip-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${OSX_MIN}" \
+            -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+            -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF \
+            -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF -DBUILD_OSSFUZZ=OFF \
+            -DENABLE_COMMONCRYPTO=OFF -DENABLE_OPENSSL=OFF -DENABLE_GNUTLS=OFF \
+            -DENABLE_MBEDTLS=OFF -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF
+          cmake --build libzip-build --parallel "$NCPU"
+          cmake --install libzip-build
+
+          # OpenSSL LTS (static, for BUILD_DISTRIBUTED=1)
+          curl -fsSL -o openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz"
+          echo "${OPENSSL_SHA256}  openssl.tar.gz" | shasum -a 256 -c -
+          tar xf openssl.tar.gz
+          pushd "openssl-${OPENSSL_VER}"
+          SDKROOT="$SDKROOT" ./Configure "${{ matrix.openssl_target }}" \
+            no-shared no-tests no-docs no-apps \
+            --prefix="$DEPS_DIR" --libdir=lib \
+            -mmacosx-version-min="${OSX_MIN}"
+          make -j"$NCPU" build_sw
+          make install_sw
+          popd
+
+          # Abseil + Protobuf (static, required by Metal/CoreML backend only)
+          if [ "${{ matrix.backend }}" = "METAL" ]; then
+            curl -fsSL -o abseil.tar.gz "https://github.com/abseil/abseil-cpp/archive/refs/tags/${ABSEIL_VER}.tar.gz"
+            echo "${ABSEIL_SHA256}  abseil.tar.gz" | shasum -a 256 -c -
+            tar xf abseil.tar.gz
+            cmake -S "abseil-cpp-${ABSEIL_VER}" -B abseil-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+              -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="${OSX_MIN}" \
+              -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+              -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_STANDARD=17 \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DABSL_ENABLE_INSTALL=ON \
+              -DABSL_PROPAGATE_CXX_STD=ON \
+              -DABSL_BUILD_TESTING=OFF
+            cmake --build abseil-build --parallel "$NCPU"
+            cmake --install abseil-build
+
+            curl -fsSL -o protobuf.tar.gz "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOBUF_VER}/protobuf-${PROTOBUF_VER}.tar.gz"
+            echo "${PROTOBUF_SHA256}  protobuf.tar.gz" | shasum -a 256 -c -
+            tar xf protobuf.tar.gz
+            cmake -S "protobuf-${PROTOBUF_VER}" -B protobuf-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+              -DCMAKE_PREFIX_PATH="$DEPS_DIR" \
+              -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="${OSX_MIN}" \
+              -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+              -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_STANDARD=17 \
+              -DBUILD_SHARED_LIBS=OFF \
+              -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+              -Dprotobuf_BUILD_TESTS=OFF \
+              -Dprotobuf_ABSL_PROVIDER=package
+            cmake --build protobuf-build --parallel "$NCPU"
+            cmake --install protobuf-build
+          fi
+
+          touch "$DEPS_DIR/.deps_ready"
+
+      - name: Shallow clone KataGo
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${KATAGO_VERSION}" https://github.com/lightvector/KataGo.git "${RUNNER_TEMP}/KataGo"
+
+      - name: Configure and build KataGo
+        run: |
+          set -euo pipefail
+          DEPS_DIR="${{ steps.meta.outputs.deps_dir }}"
+          SDKROOT="${{ steps.meta.outputs.sdkroot }}"
+          NCPU="${{ steps.meta.outputs.ncpu }}"
+          test -f "$DEPS_DIR/.deps_ready"
+          test -f "$DEPS_DIR/lib/libzip.a"
+          test -f "$DEPS_DIR/lib/libssl.a"
+          test -f "$DEPS_DIR/lib/libcrypto.a"
+
+          cd "${RUNNER_TEMP}/KataGo/cpp"
+          export PATH="$DEPS_DIR/bin:$PATH"
+          export PKG_CONFIG_PATH="$DEPS_DIR/lib/pkgconfig"
+
+          if [ "${{ matrix.backend }}" = "METAL" ]; then
+            # Link static private dependencies of protobuf and Abseil.
+            python3 -c 'from pathlib import Path; p = Path("external/katagocoreml/CMakeLists.txt"); s = p.read_text(); assert "KATAGOCOREML_ALL_DEPS_LDFLAGS" in s; p.write_text(s.replace("KATAGOCOREML_ALL_DEPS_LDFLAGS", "KATAGOCOREML_ALL_DEPS_STATIC_LDFLAGS"))'
+          fi
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_BACKEND="${{ matrix.backend }}" \
+            -DBUILD_DISTRIBUTED=1 \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+            -DCMAKE_SYSTEM_PROCESSOR="${{ matrix.arch }}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${OSX_MIN}" \
+            -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+            -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+            -DCMAKE_PREFIX_PATH="$DEPS_DIR" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLIBZIP_LIBRARY="$DEPS_DIR/lib/libzip.a" \
+            -DLIBZIP_INCLUDE_DIR_ZIP="$DEPS_DIR/include" \
+            -DLIBZIP_INCLUDE_DIR_ZIPCONF="$DEPS_DIR/include" \
+            -DOPENSSL_ROOT_DIR="$DEPS_DIR" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE
+
+          cmake --build build --parallel "$NCPU"
+          ccache -s || true
+
+      - name: Strip, sign, audit, and smoke-test
+        run: |
+          set -euo pipefail
+          BIN="${RUNNER_TEMP}/KataGo/cpp/build/katago"
+          STAGE="${RUNNER_TEMP}/stage"
+          ASSET_NAME="${{ steps.meta.outputs.asset_name }}"
+          mkdir -p "$STAGE"
+
+          strip -S "$BIN"
+          codesign --force --sign - "$BIN"
+          codesign --verify --verbose "$BIN"
+
+          echo "=== file ==="
+          FILE_OUT="$(file "$BIN")"
+          echo "$FILE_OUT"
+          echo "$FILE_OUT" | grep -q "${{ matrix.arch }}"
+
+          echo "=== otool -L ==="
+          OTOOL_OUT="$(otool -L "$BIN")"
+          echo "$OTOOL_OUT"
+          # Ensure zero Homebrew, /usr/local, or runner-local dylib dependencies.
+          BAD_LIBS="$(echo "$OTOOL_OUT" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+          if [ -n "$BAD_LIBS" ]; then
+            echo "ERROR: non-system dynamic library linked:" >&2
+            echo "$BAD_LIBS" >&2
+            exit 1
+          fi
+
+          echo "=== smoke test ==="
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            "$BIN" version
+          elif arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            arch -x86_64 "$BIN" version
+          else
+            echo "Rosetta 2 not present on runner; skipping x86_64 runtime smoke test (binary audited)."
+          fi
+
+          cp "$BIN" "$STAGE/${ASSET_NAME}"
+          chmod +x "$STAGE/${ASSET_NAME}"
+          cp "${RUNNER_TEMP}/KataGo/LICENSE" "$STAGE/KATAGO_LICENSE"
+          ls -lh "$STAGE/${ASSET_NAME}"
+          shasum -a 256 "$STAGE/${ASSET_NAME}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.asset_name }}
+          path: ${{ runner.temp }}/stage/*
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-katago
+          merge-multiple: true
+
+      - name: Generate checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATAGO_VERSION: ${{ inputs.katago_version }}
+        run: |
+          set -euo pipefail
+          cd dist-katago
+          ls -lh
+          ARM_BIN="katago-${KATAGO_VERSION}-metal-macos-arm64"
+          X64_BIN="katago-${KATAGO_VERSION}-opencl-macos-x86_64"
+          test -s "$ARM_BIN"
+          test -s "$X64_BIN"
+          sha256sum "$ARM_BIN" "$X64_BIN" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          TAG="katago-${KATAGO_VERSION}-macos"
+          NOTES="$(cat <<EOF
+          Standalone zero-Homebrew macOS builds of [KataGo ${KATAGO_VERSION}](https://github.com/lightvector/KataGo/releases/tag/${KATAGO_VERSION}) (MIT License), built natively/cross-compiled on Apple Silicon (\`macos-14\`) with static \`libzip\`, \`OpenSSL 3.5.0\`, and (\`arm64\` only) \`abseil\`/\`protobuf\`.
+
+          - **\`${ARM_BIN}\`**: Apple Silicon (M1–M4), Metal + CoreML backend, distributed training enabled
+          - **\`${X64_BIN}\`**: Intel Mac, OpenCL backend, distributed training enabled
+
+          Both binaries are ad-hoc signed, stripped, and verified to link only against macOS system libraries (\`/System/Library/*\` and \`/usr/lib/*\`).
+
+          ### SHA-256 Checksums
+          \`\`\`
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          )"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE --clobber
+            gh release edit "$TAG" --title "KataGo ${KATAGO_VERSION} for macOS (Standalone)" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE \
+              --title "KataGo ${KATAGO_VERSION} for macOS (Standalone)" \
+              --notes "$NOTES"
+          fi
