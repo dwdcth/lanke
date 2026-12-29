@@ -837,6 +837,10 @@ pub struct GraphPoint {
     pub winrate_black: f64,
     /// Black-perspective score lead.
     pub score_black: f64,
+    /// Score standard deviation (`NaN` when unavailable).
+    pub score_stdev: f64,
+    /// Player color who moved to reach this node (`None` on root/setup nodes).
+    pub played_color: Option<Color>,
     pub is_current: bool,
 }
 
@@ -870,6 +874,11 @@ impl GraphViewModel {
                     move_number: i,
                     winrate_black: analysis.winrate().unwrap_or(f64::NAN),
                     score_black: analysis.score().unwrap_or(f64::NAN),
+                    score_stdev: analysis
+                        .root
+                        .as_ref()
+                        .map_or(f64::NAN, |r| r.score_stdev),
+                    played_color: game.tree.node(nid).player(),
                     is_current: nid == game.current,
                 }
             })

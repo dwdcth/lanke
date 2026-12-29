@@ -86,6 +86,11 @@ pub struct RecordsControllerState {
     pub translation_epoch: u64,
     pub translation_cancel: Arc<AtomicBool>,
     pub pending_translation_job: Option<PendingTranslationJob>,
+    // --- Phase 4 L2 KataGo backfill dedup guard `(game_id, tree_analysis_rev, visits)` ---
+    pub last_l2_backfilled: Option<(u64, u64, u32)>,
+    /// Canonical `mainline_sig` of the currently opened/saved DB edition (P1-1: prevents
+    /// trial moves or branch edits from polluting DB L2 stats).
+    pub db_edition_sig: Option<String>,
 }
 
 impl AppController {
@@ -402,6 +407,62 @@ impl AppController {
         }
     }
 
+    /// Extract & atomically backfill L2 KataGo metrics for the active DB game
+    /// once its entire mainline has root analysis. Returns `true` when persisted.
+    pub fn try_backfill_active_db_l2_eval(&mut self) -> bool {
+        let Some((gid, ed_id)) = self.records.active_db_game else {
+            return false;
+        };
+        if self
+            .records
+            .last_l2_backfilled
+            .is_some_and(|(g, r, _)| g == gid && r == self.tree_analysis_rev)
+        {
+            return false;
+        }
+        let Some(db) = self.records.db.clone() else {
+            return false;
+        };
+        let cur_sig = kata_core::mainline_sig(&self.game.tree);
+        if self.records.db_edition_sig.as_deref() != Some(cur_sig.as_str()) {
+            return false;
+        }
+        let Some((eval, b_patch, w_patch)) = kata_db::extract_l2_from_analyzed_tree(
+            &self.game.tree,
+            ed_id,
+            &kata_db::L2EvalConfig::default(),
+        ) else {
+            return false;
+        };
+        let key = (gid, self.tree_analysis_rev, eval.visits_per_turn);
+        if self.records.last_l2_backfilled == Some(key) {
+            return false;
+        }
+        if let Ok(Some(existing)) = db.get_game_ai_eval(gid)
+            && existing.edition_id == ed_id
+            && existing.mainline_sig == eval.mainline_sig
+            && existing.visits_per_turn >= eval.visits_per_turn
+        {
+            self.records.last_l2_backfilled = Some(key);
+            return false;
+        }
+        match db.put_game_ai_eval_and_backfill(gid, &eval, b_patch, w_patch) {
+            Ok(true) => {
+                if let Err(e) = db.persist() {
+                    self.records.last_error = Some(e.to_string());
+                }
+                self.records.last_l2_backfilled = Some(key);
+                self.refresh_db();
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
     pub(crate) fn open_db_game(&mut self, game_id: u64, edition_id: u16) -> bool {
         let rewind = self.config.general.load_sgf_rewind;
         self.open_db_game_with_rewind(game_id, edition_id, rewind)
@@ -447,14 +508,22 @@ impl AppController {
         let meta = db.get_game_meta(game_id).ok().flatten();
         let editions = db.list_editions(game_id).unwrap_or_default();
         match Game::from_tree(tree, None) {
-            Ok(game) => {
+            Ok(mut game) => {
+                // Phase 4: hydrate cached L2 KataGo analysis immediately (0ms GPU wait).
+                if let Ok(Some(ai_eval)) = db.get_game_ai_eval(game_id)
+                    && ai_eval.edition_id == edition_id
+                {
+                    let _ = kata_db::hydrate_tree_from_ai_eval(&mut game.tree, &ai_eval);
+                }
                 let sig = (kata_core::mainline_sig(&game.tree), game.tree.nodes.len());
                 self.start_game(game, None, AppMode::Analyze);
                 self.records.active_name = None;
                 self.records.active_db_game = Some((game_id, edition_id));
                 self.records.active_editions = editions;
-                self.records.loaded_sig = Some(sig);
+                self.records.loaded_sig = Some(sig.clone());
+                self.records.db_edition_sig = Some(sig.0);
                 self.records.last_error = None;
+                self.records.last_l2_backfilled = None;
                 // Auto-load cached translation for active UI locale if hash still matches.
                 let ui_lang = self.config.general.parsed_lang();
                 let (_, cur_hash) = kata_db::collect_translatable_units(&self.game.tree);
@@ -562,6 +631,7 @@ impl AppController {
                 };
                 self.records.active_db_game = Some((gid, ed));
                 self.records.active_editions = db.list_editions(gid).unwrap_or_default();
+                self.records.db_edition_sig = Some(kata_core::mainline_sig(&self.game.tree));
                 self.records.last_error = None;
                 self.refresh_db();
                 self.set_status_bi(
@@ -734,6 +804,8 @@ impl AppController {
         if self.records.active_db_game.is_some_and(|(id, _)| id == game_id) {
             self.records.active_db_game = None;
             self.records.active_editions.clear();
+            self.records.last_l2_backfilled = None;
+            self.records.db_edition_sig = None;
             self.cancel_game_translation();
             self.records.active_translation = None;
             self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
@@ -763,6 +835,8 @@ impl AppController {
         if self.records.active_db_game.is_some_and(|(id, _)| id == game_id) {
             self.records.active_db_game = None;
             self.records.active_editions.clear();
+            self.records.last_l2_backfilled = None;
+            self.records.db_edition_sig = None;
             self.cancel_game_translation();
             self.records.active_translation = None;
             self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
@@ -780,6 +854,8 @@ impl AppController {
                 {
                     self.records.active_db_game = None;
                     self.records.active_editions.clear();
+                    self.records.last_l2_backfilled = None;
+                    self.records.db_edition_sig = None;
                     self.cancel_game_translation();
                     self.records.active_translation = None;
                     self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
@@ -1624,6 +1700,104 @@ mod db_tests {
         assert!(cancel3.load(std::sync::atomic::Ordering::Acquire));
         assert!(!ctrl.records.translating);
         assert!(ctrl.records.active_translation.is_none());
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_l2_backfill_hydration_and_db_coach_roundtrip() {
+        let dir = temp_dir("p4_l2_coach");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[Shin Jinseo]PW[Ke Jie];B[pd];W[dd])";
+        let sgf_path = dir.join("p4.sgf");
+        std::fs::write(&sgf_path, sgf).unwrap();
+        ctrl.dispatch(UserAction::ImportPathsToDb(vec![sgf_path]));
+        let gid = ctrl.records.db_items[0].meta.game_id;
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+
+        // Populate root analysis on all mainline nodes, then backfill L2.
+        let nodes = kata_db::collect_mainline_nodes(&ctrl.game.tree);
+        for (i, &nid) in nodes.iter().enumerate() {
+            let n = ctrl.game.tree.node_mut(nid);
+            n.analysis.root = Some(kata_core::RootInfo {
+                current_player: if i % 2 == 0 { "B" } else { "W" }.into(),
+                winrate: 0.50 + (i as f64) * 0.03,
+                score_lead: (i as f64) * 0.8,
+                score_stdev: 14.0,
+                visits: 120,
+                ..kata_core::RootInfo::default()
+            });
+            n.analysis.completed = true;
+        }
+        assert!(ctrl.try_backfill_active_db_l2_eval());
+        // Duplicate call at same rev/visits is a no-op.
+        assert!(!ctrl.try_backfill_active_db_l2_eval());
+
+        // Re-opening hydrates analysis immediately with zero GPU wait.
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+        let rnodes = kata_db::collect_mainline_nodes(&ctrl.game.tree);
+        assert!(ctrl.game.tree.node(rnodes[0]).analysis.exists());
+        assert!(ctrl.game.tree.node(rnodes[2]).analysis.exists());
+        assert!((ctrl.game.tree.node(rnodes[2]).analysis.score().unwrap() - 1.6).abs() < 1e-4);
+
+        // Save Coach cache to `games_ext[EXT_COACH]` and read it back.
+        let sig = kata_core::mainline_sig(&ctrl.game.tree);
+        let coach_file = kata_ai::CoachRecordFile::new(&sig);
+        ctrl.write_coach_sidecar(&coach_file);
+        assert!(
+            ctrl.records
+                .db
+                .as_ref()
+                .unwrap()
+                .get_game_meta(gid)
+                .unwrap()
+                .unwrap()
+                .has_coach()
+        );
+        let loaded = ctrl.read_active_coach_sidecar().expect("db coach loaded");
+        assert_eq!(loaded.sg, sig);
+
+        // P1-1: trial move extending mainline must NOT pollute DB L2 archive.
+        let orig_sig = kata_core::mainline_sig(&ctrl.game.tree);
+        let child = ctrl
+            .game
+            .tree
+            .play_child(ctrl.game.current, kata_core::Move::play(kata_core::Color::Black, 15, 15));
+        ctrl.game.tree.node_mut(child).analysis.root = Some(kata_core::RootInfo {
+            current_player: "W".into(),
+            winrate: 0.12,
+            score_lead: -18.0,
+            score_stdev: 22.0,
+            visits: 500,
+            ..kata_core::RootInfo::default()
+        });
+        ctrl.tree_analysis_rev = ctrl.tree_analysis_rev.wrapping_add(1);
+        assert!(!ctrl.try_backfill_active_db_l2_eval());
+        assert_eq!(
+            ctrl.records
+                .db
+                .as_ref()
+                .unwrap()
+                .get_game_ai_eval(gid)
+                .unwrap()
+                .unwrap()
+                .mainline_sig,
+            orig_sig
+        );
+
+        // TrashDbGame clears last_l2_backfilled and db_edition_sig.
+        ctrl.dispatch(UserAction::TrashDbGame(gid));
+        assert!(ctrl.records.last_l2_backfilled.is_none());
+        assert!(ctrl.records.db_edition_sig.is_none());
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);

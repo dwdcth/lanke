@@ -924,7 +924,7 @@ fn db_games_table(
         TableColumn::new(&col_players).w(158.0),
         TableColumn::new(&col_note),
         TableColumn::new(&col_date).w(86.0),
-        TableColumn::new(&col_tags).w(148.0),
+        TableColumn::new(&col_tags).w(176.0),
         TableColumn::new(&col_ops).w(144.0),
     ];
     let row_h = 34.0;
@@ -991,23 +991,35 @@ fn db_games_table(
             row.text(title).text_sm().muted().truncate();
             row.text(date_str).text_sm().mono().muted();
             row.cell(|ui| {
+                // P1-3: cap rendered pills to 3 (priority order) + "+N" overflow badge
+                // so multi-edition + AI + coach + comment + tr never clip in any locale.
+                let mut badges: Vec<(String, cpui::Color)> = Vec::with_capacity(5);
+                if m.edition_count > 1 {
+                    badges.push((format!("{badge_edition}×{}", m.edition_count), t.accent));
+                }
+                if m.is_ai_analyzed() {
+                    badges.push(("AI".to_string(), t.warning));
+                }
+                if m.has_coach() {
+                    badges.push((tr_ui(lang, "records:db_badge_coach"), t.success));
+                }
+                if m.has_comments() {
+                    badges.push((badge_comment.clone(), t.success));
+                }
+                if m.has_i18n() {
+                    badges.push((tr_ui(lang, "records:db_badge_tr"), t.accent));
+                }
                 ui.row().gap(3).items_center().children(|ui| {
-                    if m.edition_count > 1 {
-                        table_badge_pill(
-                            ui,
-                            &format!("{badge_edition}×{}", m.edition_count),
-                            t.accent,
-                            t.foreground,
-                        );
-                    }
-                    if m.has_comments() {
-                        table_badge_pill(ui, &badge_comment, t.success, t.foreground);
-                    }
-                    if m.has_i18n() {
-                        table_badge_pill(ui, &tr_ui(lang, "records:db_badge_tr"), t.accent, t.foreground);
-                    }
-                    if m.is_ai_analyzed() {
-                        table_badge_pill(ui, "AI", t.warning, t.foreground);
+                    if badges.len() <= 3 {
+                        for (label, col) in &badges {
+                            table_badge_pill(ui, label, *col, t.foreground);
+                        }
+                    } else {
+                        for (label, col) in &badges[..2] {
+                            table_badge_pill(ui, label, *col, t.foreground);
+                        }
+                        let rest = format!("+{}", badges.len() - 2);
+                        table_badge_pill(ui, &rest, t.muted_foreground, t.foreground);
                     }
                 });
             });

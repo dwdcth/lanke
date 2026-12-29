@@ -1121,5 +1121,6 @@
   "tr:done_status": "Übersetzt: {llm} ({cache} aus Cache, {fallback} Koordinaten-Fallback).",
   "tr:cancel": "Abbrechen",
   "records:db_badge_tr": "Ü",
-  "tr:failed": "Übersetzung fehlgeschlagen. Einstellungen oder Protokoll prüfen."
+  "tr:failed": "Übersetzung fehlgeschlagen. Einstellungen oder Protokoll prüfen.",
+  "records:db_badge_coach": "Co"
 }

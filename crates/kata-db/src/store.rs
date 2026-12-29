@@ -1913,19 +1913,38 @@ impl GoDatabase {
             } else {
                 0
             };
+            let preserve_l2 = old_canon == fp.canonical_hash;
+            let copy_l2 = |dst: &mut PerGameStyleVec, key: [u8; 17]| {
+                if preserve_l2
+                    && let Ok(Some(raw)) = self.ks_player_games.get(key)
+                    && let Ok(prev) = postcard::from_bytes::<PerGameStyleVec>(&raw)
+                    && prev.ai_analyzed
+                {
+                    dst.ai_analyzed = true;
+                    dst.avg_delta_stdev = prev.avg_delta_stdev;
+                    dst.opening_acpl = prev.opening_acpl;
+                    dst.middlegame_acpl = prev.middlegame_acpl;
+                    dst.endgame_acpl = prev.endgame_acpl;
+                    dst.top1_match_ratio = prev.top1_match_ratio;
+                }
+            };
             if meta.black_id != UNKNOWN_PLAYER_ID {
+                let bk = player_game_key(meta.black_id, meta.played_date, false, game_id);
+                copy_l2(&mut sb, bk);
                 sb.flags = (sb.flags & !STYLE_FLAG_TRASHED) | trashed_bit;
                 batch.insert(
                     &self.ks_player_games,
-                    player_game_key(meta.black_id, meta.played_date, false, game_id),
+                    bk,
                     postcard::to_allocvec(&sb)?,
                 );
             }
             if meta.white_id != UNKNOWN_PLAYER_ID {
+                let wk = player_game_key(meta.white_id, meta.played_date, true, game_id);
+                copy_l2(&mut sw, wk);
                 sw.flags = (sw.flags & !STYLE_FLAG_TRASHED) | trashed_bit;
                 batch.insert(
                     &self.ks_player_games,
-                    player_game_key(meta.white_id, meta.played_date, true, game_id),
+                    wk,
                     postcard::to_allocvec(&sw)?,
                 );
             }
@@ -1956,6 +1975,28 @@ impl GoDatabase {
             batch.remove(&self.ks_ext, k);
         }
         meta.flags &= !FLAG_HAS_I18N;
+        // Preserve AI eval and Coach cache on comment-only edits; drop them only when
+        // the canonical mainline signature changes.
+        let new_sig = kata_core::mainline_sig(&tree);
+        if let Some(raw_ai) = self.ks_ext.get(ext_key(EXT_AI_EVAL, game_id))? {
+            let stale_ai = postcard::from_bytes::<crate::l2_eval::GameAiEval>(&raw_ai)
+                .ok()
+                .is_none_or(|ev| ev.edition_id == edition_id && ev.mainline_sig != new_sig);
+            if stale_ai {
+                batch.remove(&self.ks_ext, ext_key(EXT_AI_EVAL, game_id));
+                meta.flags &= !FLAG_AI_ANALYZED;
+            }
+        }
+        if let Some(raw_coach) = self.ks_ext.get(ext_key(EXT_COACH, game_id))? {
+            let stale_coach = serde_json::from_slice::<serde_json::Value>(&raw_coach)
+                .ok()
+                .and_then(|v| v.get("sg").and_then(|s| s.as_str()).map(str::to_string))
+                .is_none_or(|sg| sg != new_sig);
+            if stale_coach {
+                batch.remove(&self.ks_ext, ext_key(EXT_COACH, game_id));
+                meta.flags &= !FLAG_HAS_COACH;
+            }
+        }
         meta.updated_ms = now_unix_ms();
         batch.insert(
             &self.ks_sgf,
@@ -2386,26 +2427,133 @@ impl GoDatabase {
 
     pub fn put_ext(&self, kind: u8, game_id: u64, payload: &[u8]) -> DbResult<()> {
         let _g = self.lock_write();
+        let Some(mut meta) = self.get_game_meta(game_id)? else {
+            return Ok(());
+        };
         let mut batch = self.db.batch();
         batch.insert(&self.ks_ext, ext_key(kind, game_id), payload);
-        if let Some(mut meta) = self.get_game_meta(game_id)? {
-            match kind {
-                EXT_AI_EVAL => meta.flags |= FLAG_AI_ANALYZED,
-                EXT_COACH => meta.flags |= FLAG_HAS_COACH,
-                _ => {}
-            }
-            meta.updated_ms = now_unix_ms();
-            batch.insert(&self.ks_meta, game_key(game_id), postcard::to_allocvec(&meta)?);
-            batch.commit()?;
-            self.insert_summary_row(&meta, None);
-            return Ok(());
+        match kind {
+            EXT_AI_EVAL => meta.flags |= FLAG_AI_ANALYZED,
+            EXT_COACH => meta.flags |= FLAG_HAS_COACH,
+            _ => {}
         }
+        meta.updated_ms = now_unix_ms();
+        batch.insert(
+            &self.ks_meta,
+            game_key(game_id),
+            postcard::to_allocvec(&meta)?,
+        );
         batch.commit()?;
+        self.insert_summary_row(&meta, None);
         Ok(())
     }
 
     pub fn get_ext(&self, kind: u8, game_id: u64) -> DbResult<Option<Vec<u8>>> {
         Ok(self.ks_ext.get(ext_key(kind, game_id))?.map(|s| s.to_vec()))
+    }
+
+    /// Atomically persist a compact `GameAiEval` in `games_ext[EXT_AI_EVAL]`,
+    /// patch L2 fields onto Black & White `player_games` rows (leaving all L1
+    /// fields untouched), and set `FLAG_AI_ANALYZED` on `GameMeta`.
+    pub fn put_game_ai_eval_and_backfill(
+        &self,
+        game_id: u64,
+        eval: &crate::l2_eval::GameAiEval,
+        black_patch: crate::l2_eval::L2StylePatch,
+        white_patch: crate::l2_eval::L2StylePatch,
+    ) -> DbResult<bool> {
+        let _g = self.lock_write();
+        let Some(mut meta) = self.get_game_meta(game_id)? else {
+            return Ok(false);
+        };
+        let patch_vec = |raw_opt: Option<fjall::Slice>,
+                         patch: crate::l2_eval::L2StylePatch|
+         -> DbResult<Option<Vec<u8>>> {
+            let Some(slice) = raw_opt else {
+                return Ok(None);
+            };
+            let mut style: PerGameStyleVec = postcard::from_bytes(&slice)?;
+            style.ai_analyzed = true;
+            style.avg_delta_stdev = patch.avg_delta_stdev;
+            style.opening_acpl = patch.opening_acpl;
+            style.middlegame_acpl = patch.middlegame_acpl;
+            style.endgame_acpl = patch.endgame_acpl;
+            style.top1_match_ratio = patch.top1_match_ratio;
+            Ok(Some(postcard::to_allocvec(&style)?))
+        };
+
+        let b_key = player_game_key(meta.black_id, meta.played_date, false, game_id);
+        let w_key = player_game_key(meta.white_id, meta.played_date, true, game_id);
+        let b_bytes = if meta.black_id != UNKNOWN_PLAYER_ID {
+            patch_vec(self.ks_player_games.get(b_key)?, black_patch)?
+        } else {
+            None
+        };
+        let w_bytes = if meta.white_id != UNKNOWN_PLAYER_ID {
+            patch_vec(self.ks_player_games.get(w_key)?, white_patch)?
+        } else {
+            None
+        };
+
+        let mut batch = self.db.batch();
+        batch.insert(
+            &self.ks_ext,
+            ext_key(EXT_AI_EVAL, game_id),
+            postcard::to_allocvec(eval)?,
+        );
+        if let Some(bb) = b_bytes {
+            batch.insert(&self.ks_player_games, b_key, bb);
+        }
+        if let Some(wb) = w_bytes {
+            batch.insert(&self.ks_player_games, w_key, wb);
+        }
+        meta.flags |= FLAG_AI_ANALYZED;
+        meta.updated_ms = now_unix_ms();
+        batch.insert(
+            &self.ks_meta,
+            game_key(game_id),
+            postcard::to_allocvec(&meta)?,
+        );
+        batch.commit()?;
+        self.insert_summary_row(&meta, None);
+        Ok(true)
+    }
+
+    pub fn get_game_ai_eval(
+        &self,
+        game_id: u64,
+    ) -> DbResult<Option<crate::l2_eval::GameAiEval>> {
+        let Some(bytes) = self.get_ext(EXT_AI_EVAL, game_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(postcard::from_bytes::<crate::l2_eval::GameAiEval>(
+            &bytes,
+        )?))
+    }
+
+    /// Persist raw `.coach.json` bytes under `games_ext[EXT_COACH]`, returning
+    /// `Ok(false)` if the game no longer exists (no orphan row).
+    pub fn put_game_coach_json(&self, game_id: u64, json_bytes: &[u8]) -> DbResult<bool> {
+        let _g = self.lock_write();
+        let Some(mut meta) = self.get_game_meta(game_id)? else {
+            return Ok(false);
+        };
+        let mut batch = self.db.batch();
+        batch.insert(&self.ks_ext, ext_key(EXT_COACH, game_id), json_bytes);
+        meta.flags |= FLAG_HAS_COACH;
+        meta.updated_ms = now_unix_ms();
+        batch.insert(
+            &self.ks_meta,
+            game_key(game_id),
+            postcard::to_allocvec(&meta)?,
+        );
+        batch.commit()?;
+        self.insert_summary_row(&meta, None);
+        Ok(true)
+    }
+
+    pub fn get_game_coach_json(&self, game_id: u64) -> DbResult<Option<Vec<u8>>> {
+        self.get_ext(EXT_COACH, game_id)
     }
 
     pub fn put_translation(&self, game_id: u64, lang_id: u8, payload: &[u8]) -> DbResult<()> {

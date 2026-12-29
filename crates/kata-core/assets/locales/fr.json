@@ -1121,5 +1121,6 @@
   "tr:done_status": "Traduit : {llm} ({cache} en cache, {fallback} repli coord.).",
   "tr:cancel": "Annuler",
   "records:db_badge_tr": "TR",
-  "tr:failed": "Échec de la traduction. Vérifiez les paramètres ou les journaux."
+  "tr:failed": "Échec de la traduction. Vérifiez les paramètres ou les journaux.",
+  "records:db_badge_coach": "Co"
 }

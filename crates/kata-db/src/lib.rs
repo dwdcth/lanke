@@ -6,6 +6,7 @@ pub mod dojo_store;
 pub mod error;
 pub mod export;
 pub mod importer;
+pub mod l2_eval;
 pub mod players;
 pub mod schema;
 pub mod seed_players;
@@ -24,6 +25,10 @@ pub use importer::{
     MAX_ZIP_ENTRY_BYTES, MAX_ZIP_NESTED_BYTES, MAX_ZIP_TOTAL_BYTES, decode_zip_entry_name,
     import_dojo_pack, import_path, is_junk_archive_path, migrate_legacy_records,
     migrate_legacy_records_into,
+};
+pub use l2_eval::{
+    CandidateCompact, GameAiEval, L2EvalConfig, L2StylePatch, TurnAiCompact,
+    collect_mainline_nodes, extract_l2_from_analyzed_tree, hydrate_tree_from_ai_eval,
 };
 pub use players::{
     MatchContext, PlayerRegistry, RankHint, canonical_dynamic_key, damerau_levenshtein_bounded,

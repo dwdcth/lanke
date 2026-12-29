@@ -2041,3 +2041,143 @@ fn visual_43b_notes_translated_only() {
         &target.snapshot().pixels,
     );
 }
+
+#[test]
+fn visual_44_graph_blunder_rings() {
+    let mut ctrl = build_midgame_controller();
+    let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[Shin]PW[Ke];B[pd];W[dd];B[pp];W[dp];B[fc];W[cf];B[nc];W[qf];B[qh];W[of];B[nd];W[rd])";
+    ctrl.dispatch(crate::actions::UserAction::LoadSgfContent(sgf.into()));
+    let nodes = kata_db::collect_mainline_nodes(&ctrl.game.tree);
+    // Construct a dramatic 45pt swing with finite score_stdev:
+    //   nodes[5] = B[fc] -> Black loses 6.0 pts (wr drop 0.12 < 0.15) => amber mistake ring
+    //   nodes[6] = W[cf] -> White loses 14.0 pts (wr drop 0.36) => crimson blunder ring
+    let series: &[(f64, f64, f64)] = &[
+        (0.50, 0.0, 12.0),
+        (0.51, 0.5, 12.0),
+        (0.52, 0.8, 12.5),
+        (0.49, -0.4, 13.0),
+        (0.50, 0.2, 12.8),
+        (0.38, -5.8, 14.0),  // nodes[5]: Black mistake (6.0 pt loss, amber ring)
+        (0.74, 8.2, 15.0),   // nodes[6]: White blunder (14.0 pt loss, crimson ring)
+        (0.82, 16.0, 14.0),
+        (0.84, 18.0, 13.0),
+        (0.91, 32.0, 11.0),
+        (0.93, 34.0, 9.0),
+        (0.96, 45.0, 8.0),
+        (0.96, 44.5, 7.5),
+    ];
+    for (i, &nid) in nodes.iter().enumerate() {
+        let (wr, lead, sd) = series[i.min(series.len() - 1)];
+        let n = ctrl.game.tree.node_mut(nid);
+        n.analysis.root = Some(kata_core::RootInfo {
+            current_player: if i % 2 == 0 { "B" } else { "W" }.into(),
+            winrate: wr,
+            score_lead: lead,
+            score_stdev: sd,
+            visits: 300,
+            ..kata_core::RootInfo::default()
+        });
+        n.analysis.completed = true;
+    }
+    ctrl.dispatch(crate::actions::UserAction::JumpToNode(nodes[6]));
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snap = target.snapshot();
+    // Verify crimson blunder ring (0xE03131) and amber mistake ring (0xF59E0B) pixels
+    // are actually drawn in the right-side graph panel (x >= 960, y in 260..520).
+    let mut crimson_px = 0usize;
+    let mut amber_px = 0usize;
+    for y in 260..520 {
+        for x in 960..1340 {
+            let p = snap.pixels[y * 1360 + x];
+            let (r, g, b) = (
+                ((p >> 16) & 0xff) as u8,
+                ((p >> 8) & 0xff) as u8,
+                (p & 0xff) as u8,
+            );
+            if r > 180 && g < 90 && b < 90 {
+                crimson_px += 1;
+            }
+            if r > 200 && (110..=200).contains(&g) && b < 80 {
+                amber_px += 1;
+            }
+        }
+    }
+    assert!(crimson_px > 0, "expected crimson blunder ring pixels in graph");
+    assert!(amber_px > 0, "expected amber mistake ring pixels in graph");
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("44_graph_blunder_rings.png"),
+        1360,
+        860,
+        &snap.pixels,
+    );
+}
+
+#[test]
+fn visual_45_db_badges() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis45-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let s1 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]DT[2025-04-01]EV[应氏杯]C[第一注本];B[pd];W[dd];B[pp])";
+    let s2 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]DT[2025-04-01]EV[应氏杯]C[第二注本];B[pd];W[dd];B[pp])";
+    let t1 = kata_core::parse_sgf(s1).unwrap();
+    let t2 = kata_core::parse_sgf(s2).unwrap();
+    let kata_db::IngestOutcome::Inserted(gid) = db
+        .ingest_game(
+            kata_db::PreparedGame::from_tree(&t1, s1.as_bytes(), s1.into(), kata_db::GameSource::ImportFile, "e1".into()),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("insert");
+    };
+    db.ingest_game(
+        kata_db::PreparedGame::from_tree(&t2, s2.as_bytes(), s2.into(), kata_db::GameSource::ImportFile, "e2".into()),
+        None,
+    )
+    .unwrap();
+    let (_, hash) = kata_db::collect_translatable_units(&t1);
+    db.put_game_translation(
+        gid,
+        &kata_db::GameTranslation {
+            edition_id: 0,
+            target_lang_id: kata_db::lang_to_id(kata_core::Lang::En),
+            source_content_hash: hash,
+            model_name: "mock".into(),
+            event: None,
+            game_name: None,
+            game_comment: None,
+            node_comments: std::collections::BTreeMap::new(),
+            updated_ms: 1,
+        },
+    )
+    .unwrap();
+    let coach_bytes = serde_json::to_vec(&kata_ai::CoachRecordFile::new(&kata_core::mainline_sig(&t1))).unwrap();
+    db.put_game_coach_json(gid, &coach_bytes).unwrap();
+    db.put_ext(kata_db::EXT_AI_EVAL, gid, b"stub").unwrap();
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("45_db_badges.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

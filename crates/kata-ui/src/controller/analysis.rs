@@ -877,6 +877,13 @@ impl AppController {
             }
         }
         self.refresh_engine_counters();
+        if !partial
+            && !pending_ai
+            && self.queries_remaining == 0
+            && self.records.active_db_game.is_some()
+        {
+            self.try_backfill_active_db_l2_eval();
+        }
 
         // Complete a pending AI move query from the standalone analysis.
         if pending_ai

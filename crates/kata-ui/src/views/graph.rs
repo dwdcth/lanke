@@ -7,7 +7,7 @@
 //! Upstream-Source: katrain/gui/widgets/graph.py (ScoreGraph.update_graph,
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372).
 
-use cpui::{Color, ColorStop, Font, GradientShape, Rect, Sizing, Ui};
+use cpui::{Color, ColorStop, FillRule, Font, GradientShape, Path as VectorPath, Rect, Sizing, StrokeStyle, Ui};
 use kata_core::{Lang, NodeId};
 
 use crate::actions::UserAction;
@@ -51,6 +51,11 @@ const WINRATE_GREEN: Color = Color::hex(0x21A366);
 const POINTLOSS_GOLD: Color = Color::hex(0xD4A017);
 const POINTLOSS_MARKER: Color = Color::hex(0x8A7508);
 
+const BLUNDER_RING: Color = Color::hex(0xE03131);
+const MISTAKE_RING: Color = Color::hex(0xF59E0B);
+const STONE_BLACK_CORE: Color = Color::hex(0x18181B);
+const STONE_WHITE_CORE: Color = Color::hex(0xF8FAFC);
+
 /// Reserved strip on the right of the plot for the score axis labels
 /// (`B+scale` / `Jigo` / `W+scale`). Shared by the painter and the pointer
 /// hit-testing so clicks land on the curve position they see.
@@ -92,6 +97,10 @@ pub fn declare(
                 .unwrap_or(f64::NAN)
         })
         .collect();
+
+    // P1-4: share AnnotationThresholds with board/coach annotate_game so graph rings
+    // match move severity annotations 1-to-1 (including winrate collapse blunders).
+    let ann = kata_ai::AnnotationThresholds::default();
 
     let title = tr_key(lang, "closedlabel:scoregraph");
     ui.column().w_fill().gap(4).children(|ui| {
@@ -153,7 +162,7 @@ pub fn declare(
         let canvas = ui
             .canvas(Sizing::FILL, 128)
             .track_pointer()
-            .paint(|p| paint_graph(&vm, &pointloss, state, lang, p));
+            .paint(|p| paint_graph(&vm, &pointloss, &ann, state, lang, p));
         // Click or drag jumps to the move under the pointer (drag-scrub).
         let pointer_down = canvas.hovered() && ui.input().down;
         if (canvas.clicked() || pointer_down)
@@ -209,6 +218,7 @@ fn draw_series(
 fn paint_graph(
     vm: &GraphViewModel,
     pointloss: &[f64],
+    ann: &kata_ai::AnnotationThresholds,
     state: &GraphState,
     lang: Lang,
     p: &mut cpui::Painter<'_>,
@@ -253,12 +263,18 @@ fn paint_graph(
     let wr_scale = (wr_max_abs / 10.0).ceil().max(2.0) * 10.0;
     let pl_scale = (pl_max / 5.0).ceil().max(1.0) * 5.0;
 
-    // The ±scale labels at the top/bottom edges mean the full plot range is
-    // [-scale, +scale]: the normalized position is v / (2 * scale), NOT a
-    // clamp of v / scale (which compressed the middle half, hit the edges
-    // already at |v| = scale/2 and flat-clipped everything beyond).
+    // Adaptive score mapping: linear up to ±25 pts, smooth asinh compression
+    // beyond ±25 pts so dragon-death swings never crush ±3 pt opening detail.
+    // `0.0` stays strictly locked to the horizontal 50% / Jigo midline.
+    let use_asinh = score_scale > 25.0;
+    let asinh_denom = (score_scale / 12.0).asinh().max(1e-6);
     let score_to_y = |v: f64| -> f32 {
-        pad + (0.5 - ((v / (2.0 * score_scale)) as f32).clamp(-0.5, 0.5)) * usable_h
+        let norm = if use_asinh {
+            ((v / 12.0).asinh() / asinh_denom) * 0.5
+        } else {
+            v / (2.0 * score_scale)
+        };
+        pad + (0.5 - (norm as f32).clamp(-0.5, 0.5)) * usable_h
     };
     // Winrate is centered on 50% and scaled like upstream (graph.py:118-120).
     let wr_to_y = |v: f64| -> f32 {
@@ -290,7 +306,14 @@ fn paint_graph(
         let y = pad + usable_h * frac;
         p.line((pad, y), (plot_right, y), width, grid_color.alpha(alpha));
     }
-    p.line((pad, mid), (plot_right, mid), 1.0, grid_color);
+    let mut mid_path = VectorPath::new();
+    mid_path.move_to(pad, mid);
+    mid_path.line_to(plot_right, mid);
+    p.stroke_path(
+        &mid_path,
+        StrokeStyle::new(1.0).dash(&[4.0, 3.0], 0.0),
+        grid_color,
+    );
     // Dotted vertical time grid every 10 moves once the game is long enough.
     if vm.points.len() > 30 {
         let mut i = 10;
@@ -368,6 +391,37 @@ fn paint_graph(
         if invert { 1.0 - pt.winrate_black } else { pt.winrate_black }
     };
     if state.show_score {
+        // Subtle ±0.5σ confidence band along score curve when score_stdev is finite.
+        let mut seg_upper: Vec<(f32, f32)> = Vec::new();
+        let mut seg_lower: Vec<(f32, f32)> = Vec::new();
+        let flush_band = |p: &mut cpui::Painter<'_>, up: &mut Vec<(f32, f32)>, lo: &mut Vec<(f32, f32)>| {
+            if up.len() >= 2 {
+                let mut band = VectorPath::new();
+                band.move_to(up[0].0, up[0].1);
+                for &(x, y) in &up[1..] {
+                    band.line_to(x, y);
+                }
+                for &(x, y) in lo.iter().rev() {
+                    band.line_to(x, y);
+                }
+                band.close();
+                p.fill_path(&band, FillRule::NonZero, SCORE_BLUE.alpha(0.11));
+            }
+            up.clear();
+            lo.clear();
+        };
+        for (i, pt) in vm.points.iter().enumerate() {
+            let s = score_of(pt);
+            if s.is_finite() && pt.score_stdev.is_finite() && pt.score_stdev > 0.0 {
+                let half = pt.score_stdev * 0.5;
+                seg_upper.push((xs[i], score_to_y(s + half)));
+                seg_lower.push((xs[i], score_to_y(s - half)));
+            } else {
+                flush_band(p, &mut seg_upper, &mut seg_lower);
+            }
+        }
+        flush_band(p, &mut seg_upper, &mut seg_lower);
+
         let vals: Vec<f64> = vm.points.iter().map(score_of).collect();
         draw_series(p, &xs, &vals, &score_to_y, SCORE_BLUE);
     }
@@ -377,6 +431,56 @@ fn paint_graph(
     }
     if state.show_pointloss {
         draw_series(p, &xs, pointloss, &pl_to_y, POINTLOSS_GOLD);
+    }
+
+    // Mistake / Blunder rings anchored on the curve with inner stone color core.
+    if state.show_score || state.show_winrate {
+        for (i, pt) in vm.points.iter().enumerate() {
+            let Some(color) = pt.played_color else {
+                continue;
+            };
+            let pl = pointloss.get(i).copied().unwrap_or(f64::NAN);
+            let wr_drop = if i > 0
+                && vm.points[i - 1].winrate_black.is_finite()
+                && pt.winrate_black.is_finite()
+            {
+                let sign = match color {
+                    kata_core::Color::Black => 1.0,
+                    kata_core::Color::White => -1.0,
+                };
+                (sign * (vm.points[i - 1].winrate_black - pt.winrate_black)).max(0.0)
+            } else {
+                0.0
+            };
+            let is_blunder = (pl.is_finite() && pl >= ann.blunder_points_lost)
+                || wr_drop >= ann.blunder_winrate_drop;
+            let is_mistake = pl.is_finite() && pl >= ann.mistake_points_lost;
+            if !is_blunder && !is_mistake {
+                continue;
+            }
+            let anchor_y = if state.show_score && pt.score_black.is_finite() {
+                score_to_y(score_of(pt))
+            } else if state.show_winrate && pt.winrate_black.is_finite() {
+                wr_to_y(wr_of(pt))
+            } else {
+                continue;
+            };
+            let x = xs[i];
+            let (ring_col, ring_r, ring_w) = if is_blunder {
+                (BLUNDER_RING, 4.6, 2.0)
+            } else {
+                (MISTAKE_RING, 3.8, 1.6)
+            };
+            let core_col = match color {
+                kata_core::Color::Black => STONE_BLACK_CORE,
+                kata_core::Color::White => STONE_WHITE_CORE,
+            };
+            p.rounded(Rect::new(x - 2.2, anchor_y - 2.2, 4.4, 4.4), 2.2, core_col);
+            if color == kata_core::Color::White {
+                p.circle((x, anchor_y), 2.2, 0.7, STONE_BLACK_CORE.alpha(0.65));
+            }
+            p.circle((x, anchor_y), ring_r, ring_w, ring_col);
+        }
     }
 
     // Current move: vertical cursor + dots on the enabled curves.

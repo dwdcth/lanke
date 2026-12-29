@@ -1121,5 +1121,6 @@
   "tr:done_status": "翻訳完了：新規 {llm} 件（キャッシュ {cache}、座標保護フォールバック {fallback}）。",
   "tr:cancel": "中止",
   "records:db_badge_tr": "訳",
-  "tr:failed": "翻訳に失敗しました。設定またはログを確認してください。"
+  "tr:failed": "翻訳に失敗しました。設定またはログを確認してください。",
+  "records:db_badge_coach": "解"
 }

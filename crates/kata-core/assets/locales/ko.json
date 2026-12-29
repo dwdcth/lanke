@@ -1121,5 +1121,6 @@
   "tr:done_status": "번역 완료: 신규 {llm}건 (캐시 {cache}, 좌표 보호 복귀 {fallback}).",
   "tr:cancel": "취소",
   "records:db_badge_tr": "역",
-  "tr:failed": "번역에 실패했습니다. 설정 또는 로그를 확인하세요."
+  "tr:failed": "번역에 실패했습니다. 설정 또는 로그를 확인하세요.",
+  "records:db_badge_coach": "해"
 }

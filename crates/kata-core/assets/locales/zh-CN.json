@@ -1121,5 +1121,6 @@
   "tr:done_status": "翻译完成：新译 {llm} 条（短语缓存命中 {cache}，坐标校验回退 {fallback}）。",
   "tr:cancel": "取消",
   "records:db_badge_tr": "译",
-  "tr:failed": "翻译失败，请检查模型配置或日志。"
+  "tr:failed": "翻译失败，请检查模型配置或日志。",
+  "records:db_badge_coach": "讲"
 }

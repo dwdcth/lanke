@@ -200,25 +200,77 @@ impl AppController {
         out
     }
 
-    fn read_active_coach_sidecar(&self) -> Option<CoachRecordFile> {
+    pub(crate) fn read_active_coach_sidecar(&self) -> Option<CoachRecordFile> {
+        if let Some((gid, _)) = self.records.active_db_game
+            && let Some(db) = self.records.db.as_ref()
+            && let Ok(Some(bytes)) = db.get_game_coach_json(gid)
+            && let Ok(file) = serde_json::from_slice::<CoachRecordFile>(&bytes)
+            && file.sg == mainline_sig(&self.game.tree)
+        {
+            return Some(file);
+        }
         let active = self.records.active_name.as_deref()?;
         let val = self.records_library().read_coach(active).ok().flatten()?;
         serde_json::from_value(val).ok()
     }
 
-    fn write_coach_sidecar(&mut self, file: &CoachRecordFile) {
-        let Some(active) = self.records.active_name.clone() else {
-            return;
-        };
+    fn write_coach_sidecar_inner(
+        &mut self,
+        file: &CoachRecordFile,
+        durable_and_refresh: bool,
+    ) -> bool {
         // P0-3: refuse to overwrite another record's sidecar if the tree no longer matches `file.sg`.
         if file.sg != mainline_sig(&self.game.tree) {
-            return;
+            return false;
         }
-        if let Ok(val) = serde_json::to_value(file)
-            && let Err(e) = self.records_library().save_coach(&active, &val)
-        {
-            self.coach.last_error = Some(format!("保存 .coach.json 断点失败: {e}"));
+        if let Some((gid, _)) = self.records.active_db_game {
+            let Ok(db) = self.records_db() else {
+                return false;
+            };
+            return match serde_json::to_vec(file) {
+                Ok(bytes) => match db.put_game_coach_json(gid, &bytes) {
+                    Ok(true) => {
+                        if durable_and_refresh {
+                            if let Err(e) = db.persist() {
+                                self.coach.last_error =
+                                    Some(format!("持久化棋库讲解缓存失败: {e}"));
+                                return false;
+                            }
+                            self.refresh_db();
+                        }
+                        true
+                    }
+                    Ok(false) => false,
+                    Err(e) => {
+                        self.coach.last_error = Some(format!("保存棋库讲解缓存失败: {e}"));
+                        false
+                    }
+                },
+                Err(e) => {
+                    self.coach.last_error = Some(format!("序列化讲解缓存失败: {e}"));
+                    false
+                }
+            };
         }
+        let Some(active) = self.records.active_name.clone() else {
+            return false;
+        };
+        if let Ok(val) = serde_json::to_value(file) {
+            if let Err(e) = self.records_library().save_coach(&active, &val) {
+                self.coach.last_error = Some(format!("保存 .coach.json 断点失败: {e}"));
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn write_coach_checkpoint(&mut self, file: &CoachRecordFile) {
+        let _ = self.write_coach_sidecar_inner(file, false);
+    }
+
+    pub(crate) fn write_coach_sidecar(&mut self, file: &CoachRecordFile) -> bool {
+        self.write_coach_sidecar_inner(file, true)
     }
 
     /// Entry point for full-game batch coaching: checks review presence &
@@ -491,20 +543,33 @@ impl AppController {
                         }
                     }
                 }
-                if let Some(f) = flush_file {
-                    self.write_coach_sidecar(&f);
-                }
-                if finished {
-                    let msg = if self.records.active_name.is_some() {
-                        format!(
-                            "全盘离线讲解已完成（{done_count}/{total} 手，已写入 .coach.json）"
-                        )
+                let saved_ok = if let Some(f) = flush_file {
+                    if finished {
+                        self.write_coach_sidecar(&f)
                     } else {
-                        format!(
-                            "全盘离线讲解已完成（{done_count}/{total} 手，未保存至棋谱库故未写 .coach.json）"
-                        )
-                    };
-                    self.set_status(msg);
+                        self.write_coach_checkpoint(&f);
+                        false
+                    }
+                } else {
+                    false
+                };
+                if finished {
+                    if self.records.active_db_game.is_some() && saved_ok {
+                        self.set_status_bi(
+                            format!("全盘离线讲解已完成（{done_count}/{total} 手，已写入棋库缓存）"),
+                            format!("Offline batch coach done ({done_count}/{total} moves, saved to DB cache)"),
+                        );
+                    } else if self.records.active_name.is_some() && saved_ok {
+                        self.set_status_bi(
+                            format!("全盘离线讲解已完成（{done_count}/{total} 手，已写入 .coach.json）"),
+                            format!("Offline batch coach done ({done_count}/{total} moves, saved to .coach.json)"),
+                        );
+                    } else {
+                        self.set_status_bi(
+                            format!("全盘离线讲解已完成（{done_count}/{total} 手，未保存至棋谱库故未写缓存）"),
+                            format!("Offline batch coach done ({done_count}/{total} moves, not persisted)"),
+                        );
+                    }
                     break;
                 }
             }
@@ -590,7 +655,7 @@ impl AppController {
                     }
                 }
                 if let Some(f) = flush_file {
-                    self.write_coach_sidecar(&f);
+                    self.write_coach_checkpoint(&f);
                 }
                 continue;
             }
@@ -1108,20 +1173,56 @@ impl AppController {
                         b.active = false;
                         flush_file = Some(b.record_file.clone());
                         b.since_last_flush = 0;
-                        finished_msg = Some(format!(
-                            "全盘讲解已完成（{}/{} 手，已写入 .coach.json）",
-                            b.completed, b.total
-                        ));
+                        finished_msg = Some(if self.records.active_db_game.is_some() {
+                            format!(
+                                "全盘讲解已完成（{}/{} 手，已写入棋库缓存）",
+                                b.completed, b.total
+                            )
+                        } else {
+                            format!(
+                                "全盘讲解已完成（{}/{} 手，已写入 .coach.json）",
+                                b.completed, b.total
+                            )
+                        });
                     }
                 }
             }
-            if let Some(f) = flush_file {
-                self.write_coach_sidecar(&f);
-            }
+            let saved_ok = if let Some(f) = flush_file {
+                if finished_msg.is_some() {
+                    self.write_coach_sidecar(&f)
+                } else {
+                    self.write_coach_checkpoint(&f);
+                    false
+                }
+            } else {
+                false
+            };
             if continue_batch {
                 self.drive_batch_coach_step();
-            } else if let Some(msg) = finished_msg {
-                self.set_status(msg);
+            } else if let Some((zh, en)) = finished_msg.map(|_| {
+                let (c, tot) = self
+                    .coach
+                    .batch
+                    .as_ref()
+                    .map_or((0, 0), |b| (b.completed, b.total));
+                if self.records.active_db_game.is_some() && saved_ok {
+                    (
+                        format!("全盘讲解已完成（{c}/{tot} 手，已写入棋库缓存）"),
+                        format!("Batch coach done ({c}/{tot} moves, saved to DB cache)"),
+                    )
+                } else if self.records.active_name.is_some() && saved_ok {
+                    (
+                        format!("全盘讲解已完成（{c}/{tot} 手，已写入 .coach.json）"),
+                        format!("Batch coach done ({c}/{tot} moves, saved to .coach.json)"),
+                    )
+                } else {
+                    (
+                        format!("全盘讲解已完成（{c}/{tot} 手，未保存缓存）"),
+                        format!("Batch coach done ({c}/{tot} moves, not persisted)"),
+                    )
+                }
+            }) {
+                self.set_status_bi(zh, en);
             } else {
                 self.set_status_bi("讲棋解说完成", "Coach commentary finished");
             }

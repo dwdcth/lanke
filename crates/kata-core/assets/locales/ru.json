@@ -1121,5 +1121,6 @@
   "tr:done_status": "Переведено: {llm} (из кэша {cache}, откат коорд. {fallback}).",
   "tr:cancel": "Отмена",
   "records:db_badge_tr": "П",
-  "tr:failed": "Ошибка перевода. Проверьте настройки или журнал."
+  "tr:failed": "Ошибка перевода. Проверьте настройки или журнал.",
+  "records:db_badge_coach": "К"
 }

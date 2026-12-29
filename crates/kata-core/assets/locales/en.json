@@ -1121,5 +1121,6 @@
   "tr:done_status": "Translated {llm} items ({cache} cached, {fallback} coord fallbacks).",
   "tr:cancel": "Cancel",
   "records:db_badge_tr": "TR",
-  "tr:failed": "Translation failed. Check settings or logs."
+  "tr:failed": "Translation failed. Check settings or logs.",
+  "records:db_badge_coach": "Co"
 }

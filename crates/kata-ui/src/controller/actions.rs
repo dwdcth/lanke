@@ -1291,6 +1291,8 @@ impl AppController {
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();
+        self.records.last_l2_backfilled = None;
+        self.records.db_edition_sig = None;
         self.records.active_translation = None;
         self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         self.cancel_game_translation();
@@ -1346,6 +1348,8 @@ impl AppController {
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();
+        self.records.last_l2_backfilled = None;
+        self.records.db_edition_sig = None;
         self.records.active_translation = None;
         self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         self.cancel_game_translation();
@@ -1411,6 +1415,8 @@ impl AppController {
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();
+        self.records.last_l2_backfilled = None;
+        self.records.db_edition_sig = None;
         self.records.active_translation = None;
         self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         self.cancel_game_translation();
@@ -1445,6 +1451,8 @@ impl AppController {
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();
+        self.records.last_l2_backfilled = None;
+        self.records.db_edition_sig = None;
         self.records.active_translation = None;
         self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         self.cancel_game_translation();

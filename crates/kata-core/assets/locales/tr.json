@@ -1121,5 +1121,6 @@
   "tr:done_status": "Çevrildi: {llm} ({cache} önbellek, {fallback} koord. geri dönüşü).",
   "tr:cancel": "İptal",
   "records:db_badge_tr": "Ç",
-  "tr:failed": "Çeviri başarısız oldu. Ayarları veya günlükleri kontrol edin."
+  "tr:failed": "Çeviri başarısız oldu. Ayarları veya günlükleri kontrol edin.",
+  "records:db_badge_coach": "Ko"
 }
