@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cpui::{Color, Font, Place, Rect, Response, Sizing, Style, Ui};
+use cpui::{Color, Place, Rect, Response, Sizing, Style, Ui};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -169,9 +169,9 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     // Layer 2: interactive coach callout card.
     let card_w = (win_w - 32.0).clamp(260.0, 388.0);
     let est_h = if step.tip(lang).is_empty() {
-        215.0
+        245.0
     } else {
-        265.0
+        315.0
     };
     let margin = 14.0;
     let place = match spot {
@@ -290,6 +290,5 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                     ctrl.dispatch(UserAction::OnboardingNext);
                 }
             });
-            let _ = Font::ui(12.0);
         });
 }

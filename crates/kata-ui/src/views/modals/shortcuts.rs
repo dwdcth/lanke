@@ -12,6 +12,7 @@ use crate::cpui_compat::badge_pill;
 use crate::i18n::tr_ui;
 use crate::shortcuts::{
     SHORTCUT_SPECS, ShortcutCategory, effective_binding_text_from_map, find_conflicts,
+    find_hardcoded_conflicts,
 };
 
 use super::DLG_SHORTCUTS;
@@ -46,8 +47,10 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     let is_open = ui.is_dialog_open(DLG_SHORTCUTS);
 
     // Live key capture while recording (handled before declaring controls).
+    // Use `take_key(Key::Escape)` so cancelling recording does not also close
+    // the Shortcuts sheet (CPUI's modal Escape handler inspects raw input).
     if is_open && let Some(rec_id) = state.modals.shortcuts.recording_id {
-        let mut cancel_rec = ui.key_pressed(Key::Escape);
+        let mut cancel_rec = ui.take_key(Key::Escape);
         let mut captured: Option<String> = None;
         for sc in &ui.input().shortcuts {
             if *sc == Shortcut::new(Key::Escape) {
@@ -60,6 +63,7 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
             }
         }
         if cancel_rec {
+            let _ = ui.take_key(Key::Escape);
             state.modals.shortcuts.recording_id = None;
         } else if let Some(text) = captured {
             state.modals.shortcuts.overrides.insert(rec_id.to_string(), text);
@@ -125,10 +129,12 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     });
                 }
 
-                // Conflict warnings.
+                // Conflict warnings (configurable-vs-configurable + hardcoded reserved keys).
                 let conflicts = find_conflicts(&state.modals.shortcuts.overrides);
-                if !conflicts.is_empty() {
-                    let summary = conflicts
+                let hardcoded_conflicts =
+                    find_hardcoded_conflicts(&state.modals.shortcuts.overrides);
+                if !conflicts.is_empty() || !hardcoded_conflicts.is_empty() {
+                    let mut parts: Vec<String> = conflicts
                         .iter()
                         .take(3)
                         .map(|(a, b, key)| {
@@ -144,8 +150,16 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                                 .unwrap_or_default();
                             format!("{key}: {la} / {lb}")
                         })
-                        .collect::<Vec<_>>()
-                        .join(" · ");
+                        .collect();
+                    for (a, reserved, key) in hardcoded_conflicts.iter().take(3) {
+                        let la = SHORTCUT_SPECS
+                            .iter()
+                            .find(|s| s.action == *a)
+                            .map(|s| tr_ui(lang, s.label_key))
+                            .unwrap_or_default();
+                        parts.push(format!("{key}: {la} / [{reserved}]"));
+                    }
+                    let summary = parts.join(" · ");
                     ui.container(
                         Style::row()
                             .w_fill()

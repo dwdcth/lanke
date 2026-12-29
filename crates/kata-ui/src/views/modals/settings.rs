@@ -1666,6 +1666,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         trainer.extra_precision = draft.extra_precision;
                         trainer.show_move_numbers = draft.show_move_numbers;
                         trainer.lock_ai = draft.lock_ai;
+                        ctrl.show_move_numbers = draft.show_move_numbers;
                         ctrl.persist_config();
                         ctrl.bump_board();
                         ui.close_dialog(DLG_TEACHER);

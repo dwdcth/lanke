@@ -287,6 +287,44 @@ pub fn find_conflicts(
     conflicts
 }
 
+const RESERVED_HARDCODED_KEYS: &[(&str, &str)] = &[
+    ("left", "←"),
+    ("right", "→"),
+    ("up", "↑"),
+    ("down", "↓"),
+    ("home", "Home"),
+    ("end", "End"),
+    ("pageup", "PgUp"),
+    ("escape", "Esc"),
+    ("mod-l", "Cmd/Ctrl+L"),
+];
+
+/// Detect custom bindings that collide with hardcoded built-in keys.
+pub fn find_hardcoded_conflicts(
+    overrides: &BTreeMap<String, String>,
+) -> Vec<(ShortcutAction, &'static str, String)> {
+    let mut conflicts = Vec::new();
+    for spec in SHORTCUT_SPECS {
+        let raw = effective_binding_text_from_map(overrides, spec.action);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(sc) = Shortcut::parse(trimmed) else {
+            continue;
+        };
+        for &(reserved_spec, reserved_label) in RESERVED_HARDCODED_KEYS {
+            if let Some(rsc) = Shortcut::parse(reserved_spec)
+                && sc == rsc
+            {
+                conflicts.push((spec.action, reserved_label, sc.to_string()));
+                break;
+            }
+        }
+    }
+    conflicts
+}
+
 fn triggered(ui: &Ui<'_>, overrides: &BTreeMap<String, String>, action: ShortcutAction) -> bool {
     let raw = effective_binding_text_from_map(overrides, action);
     !raw.trim().is_empty()
@@ -334,7 +372,8 @@ pub fn handle(
         return;
     }
     if ctrl.onboarding.active {
-        if ui.key_pressed(Key::Escape) {
+        let _ = ui.take_key(Key::Tab);
+        if ui.take_key(Key::Escape) {
             ctrl.dispatch(UserAction::OnboardingSkip);
         } else if ui.key_pressed(Key::Right) || ui.key_pressed(Key::Enter) {
             ctrl.dispatch(UserAction::OnboardingNext);
@@ -467,10 +506,13 @@ pub fn handle(
         } else {
             ctrl.dispatch(UserAction::Undo(1 + usize::from(shift) * 9));
         }
+        return;
     } else if triggered(ui, &cfg, ShortcutAction::Undo1) {
         ctrl.dispatch(UserAction::Undo(1));
+        return;
     } else if triggered(ui, &cfg, ShortcutAction::Undo10) {
         ctrl.dispatch(UserAction::Undo(10));
+        return;
     }
     if ui.key_pressed(Key::Right) {
         if command {
@@ -478,10 +520,13 @@ pub fn handle(
         } else {
             ctrl.dispatch(UserAction::Redo(1 + usize::from(shift) * 9));
         }
+        return;
     } else if triggered(ui, &cfg, ShortcutAction::Redo1) {
         ctrl.dispatch(UserAction::Redo(1));
+        return;
     } else if triggered(ui, &cfg, ShortcutAction::Redo10) {
         ctrl.dispatch(UserAction::Redo(10));
+        return;
     }
     if ui.key_pressed(Key::Home) {
         ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
@@ -692,6 +737,8 @@ mod tests {
         }
         let conflicts = find_conflicts(&BTreeMap::new());
         assert!(conflicts.is_empty(), "default conflicts: {conflicts:?}");
+        let hc = find_hardcoded_conflicts(&BTreeMap::new());
+        assert!(hc.is_empty(), "default hardcoded conflicts: {hc:?}");
     }
 
     #[test]
@@ -714,5 +761,12 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].0, ShortcutAction::OpenDojo);
         assert_eq!(conflicts[0].1, ShortcutAction::OpenClassroom);
+
+        // Hardcoded reserved key conflicts (e.g. left arrow / escape).
+        overrides.insert("open_dojo".into(), "left".into());
+        overrides.insert("open_joseki".into(), "escape".into());
+        let hc = find_hardcoded_conflicts(&overrides);
+        assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenDojo));
+        assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenJoseki));
     }
 }

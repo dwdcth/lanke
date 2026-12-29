@@ -222,11 +222,15 @@ impl DojoLibrary {
         if !path.exists() {
             return true;
         }
-        if self.load(id).is_err() {
-            Self::quarantine_corrupt_dojo_file(path);
-            return true;
+        match self.load(id) {
+            Ok(_) => false,
+            Err(CoreError::Json(_)) | Err(CoreError::Config(_)) => {
+                Self::quarantine_corrupt_dojo_file(path);
+                true
+            }
+            // Do not quarantine or overwrite SRS progress on transient IO/lock errors.
+            Err(_) => false,
         }
-        false
     }
 
     /// Seed any missing or corrupted extended CC0 Dojo problems without overwriting existing SRS progress.
@@ -611,5 +615,41 @@ fn format_node_body(
             format_node_body(tree, cid, false, out);
             out.push(')');
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needs_seed_quarantines_corrupt_json_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "kata-core-dojo-seed-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = DojoLibrary::new(dir.clone());
+        let id = "ext_seed_test";
+        let path = lib.problem_path(id).unwrap();
+
+        // Missing file needs seeding.
+        assert!(lib.needs_seed(id, &path));
+
+        // Corrupt JSON is quarantined and re-seeded.
+        std::fs::write(&path, "{ bad json").unwrap();
+        assert!(lib.needs_seed(id, &path));
+        assert!(!path.exists());
+        assert!(PathBuf::from(format!("{}.corrupt.bak", path.display())).exists());
+
+        // Valid problem does NOT get re-seeded.
+        let sample = builtin_starter_problems().into_iter().next().unwrap();
+        let mut copy = sample;
+        copy.id = id.to_string();
+        lib.save(&copy).unwrap();
+        assert!(!lib.needs_seed(id, &path));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

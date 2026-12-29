@@ -345,6 +345,23 @@ fn build_llama_prompt(req: &CoachRequest) -> String {
 /// cancelled stream aborts with `EngineError::Cancelled`. A final
 /// `done: true` chunk is always emitted exactly once (from the terminal
 /// event, or synthesized at EOF when the server never sent one).
+const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<usize, EngineError> {
+    buf.clear();
+    let n = std::io::Read::take(reader, (max_bytes + 1) as u64)
+        .read_until(b'\n', buf)
+        .map_err(|e| EngineError::Transport(format!("读取流式响应失败: {e}")))?;
+    if buf.len() > max_bytes {
+        return Err(EngineError::Protocol("SSE 单行超出 1 MiB 限制".into()));
+    }
+    Ok(n)
+}
+
 fn stream_sse<R, P>(
     reader: BufReader<R>,
     cancel: &AtomicBool,
@@ -357,19 +374,18 @@ where
 {
     let mut reader = reader;
     let mut full = String::new();
-    let mut line = String::new();
+    let mut raw_buf = Vec::new();
     let mut done = false;
     loop {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| EngineError::Transport(format!("读取流式响应失败: {e}")))?;
+        let n = read_line_capped(&mut reader, &mut raw_buf, MAX_SSE_LINE_BYTES)?;
         if n == 0 {
             break; // clean EOF ends the stream
         }
+        let line = String::from_utf8(std::mem::take(&mut raw_buf))
+            .map_err(|_| EngineError::Protocol("SSE 流式响应包含非法 UTF-8 字节".into()))?;
         let Some((delta, event_done)) = parse(line.trim_end()) else {
             continue; // keep-alive comment, blank, or unparsable line
         };
@@ -1701,6 +1717,17 @@ mod tests {
             head.to_ascii_lowercase()
                 .contains("authorization: bearer wk-fake-secret-99999999"),
             "{head}"
+        );
+    }
+
+    #[test]
+    fn stream_sse_rejects_oversized_single_line() {
+        let oversized = vec![b'a'; MAX_SSE_LINE_BYTES + 32];
+        let reader = BufReader::new(std::io::Cursor::new(oversized));
+        let res = stream_sse(reader, &AtomicBool::new(false), &mut |_| {}, |_| None);
+        assert!(
+            matches!(res, Err(EngineError::Protocol(_))),
+            "expected Protocol error for >1MiB SSE line, got {res:?}"
         );
     }
 }

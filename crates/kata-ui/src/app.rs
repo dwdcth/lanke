@@ -1039,12 +1039,15 @@ impl KataApp {
     }
 
     fn poll_coach_probe(&mut self) {
+        if self.controller.coach.probe_running {
+            if self.controller.coach.probe_requested.take().is_some() {
+                self.controller.coach.probe_status = Some("正在探测中，请稍候…".into());
+            }
+            return;
+        }
         let Some(cfg) = self.controller.coach.probe_requested.take() else {
             return;
         };
-        if self.controller.coach.probe_running {
-            return;
-        }
         let Some(bus) = self.bus.clone() else {
             return;
         };
@@ -1954,6 +1957,7 @@ impl App for KataApp {
         let background = ui.theme().background;
         let mut sidebar_w = self.sidebar_w;
         self.controller.begin_deferred_frame();
+        self.ui.onboarding_anchors.clear();
         ui.container(Style::column().w_fill().h_fill().bg(background))
             .children(|ui| {
                 if zen < 2 {

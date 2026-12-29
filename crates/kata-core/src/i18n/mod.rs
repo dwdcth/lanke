@@ -1,5 +1,4 @@
-//! Upstream-Source: katrain/core/lang.py + katrain/i18n/locales/{en,de,fr,ua,ru,cn,tw,ko,jp,tr}
-//! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
+//! Unified JSON-backed 10-language i18n store with optional user overrides.
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +57,21 @@ impl Lang {
             Self::Ru => "ru",
             Self::ZhCn => "zh-CN",
             Self::ZhTw => "tw",
+            Self::Ko => "ko",
+            Self::Jp => "jp",
+            Self::Tr => "tr",
+        }
+    }
+
+    pub const fn locale_file_stem(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
+            Self::En => "en",
+            Self::De => "de",
+            Self::Fr => "fr",
+            Self::Ua => "ua",
+            Self::Ru => "ru",
             Self::Ko => "ko",
             Self::Jp => "jp",
             Self::Tr => "tr",
@@ -130,7 +144,7 @@ impl FmtArg {
 }
 
 fn format_spec(value: f64, spec: &str) -> String {
-    // supports the python-style specs used in KaTrain's .po files: .0f .1f .2f .0% .1% .2%
+    // supports Python-style numeric format specs: .0f .1f .2f .0% .1% .2%
     if let Some(percent) = spec.strip_suffix('%') {
         let scaled = value * 100.0;
         match percent {
@@ -152,14 +166,11 @@ fn format_spec(value: f64, spec: &str) -> String {
     }
 }
 
-/// Translate `key` for `lang`. Priority: curated overrides -> embedded upstream
-/// `.po` -> KaTrain RS extra table -> English `.po` -> English extra -> key.
+/// Translate `key` for `lang`. Priority: user override JSON -> bundled
+/// locale JSON -> English override/bundled JSON -> raw key.
 pub fn tr(lang: Lang, key: &str) -> String {
-    extra::lookup_override(lang, key)
-        .or_else(|| po::lookup(lang, key))
-        .or_else(|| extra::lookup(lang, key))
-        .or_else(|| po::lookup(Lang::En, key))
-        .or_else(|| extra::lookup(Lang::En, key))
+    store::lookup(lang, key)
+        .or_else(|| store::lookup(Lang::En, key))
         .unwrap_or(key)
         .to_string()
 }
@@ -199,8 +210,9 @@ pub fn format_template(template: &str, args: &[(&str, FmtArg)]) -> String {
     out
 }
 
-mod extra;
-mod po;
+mod store;
+
+pub use store::load_user_locale_overrides;
 
 #[cfg(test)]
 mod tests {
@@ -269,12 +281,96 @@ mod tests {
     }
 
     #[test]
-    fn messages_tables_have_no_duplicate_keys() {
-        let all: Vec<&str> = extra::EXTRA_MESSAGES.iter().map(|e| e.key).collect();
-        let mut sorted = all.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(all.len(), sorted.len(), "duplicate extra i18n keys present");
+    fn all_ten_json_locales_have_identical_keys_and_non_empty_values() {
+        use std::collections::BTreeSet;
+        let en_table = store::bundled_table(Lang::En);
+        let en_keys: BTreeSet<&str> = en_table.keys().map(String::as_str).collect();
+        assert_eq!(en_keys.len(), 1045);
+        for lang in Lang::ALL {
+            let table = store::bundled_table(lang);
+            let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
+            assert_eq!(keys, en_keys, "{lang:?} JSON keys differ from en.json");
+            assert!(
+                table.values().all(|v| !v.is_empty()),
+                "{lang:?} JSON has empty translation value"
+            );
+        }
+    }
+
+    #[test]
+    fn all_ten_json_locales_have_matching_placeholders() {
+        use std::collections::BTreeSet;
+        fn placeholders(s: &str) -> BTreeSet<String> {
+            let mut out = BTreeSet::new();
+            let mut rest = s;
+            while let Some(start) = rest.find('{') {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find('}') else { break };
+                let token = &after[..end];
+                let name = token.split(':').next().unwrap_or("");
+                if !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    out.insert(name.to_string());
+                }
+                rest = &after[end + 1..];
+            }
+            out
+        }
+        let en_table = store::bundled_table(Lang::En);
+        for lang in Lang::ALL {
+            if lang == Lang::En {
+                continue;
+            }
+            let table = store::bundled_table(lang);
+            for (k, en_val) in en_table {
+                let val = table.get(k).expect("key parity checked above");
+                assert_eq!(
+                    placeholders(en_val),
+                    placeholders(val),
+                    "placeholder mismatch for {lang:?}/{k}: en={en_val:?} vs {val:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn user_locale_overrides_from_temp_dir_and_malformed_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "kata_rs_i18n_override_test_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("zh-CN.json"),
+            r#"{"Opening": "自定义布局", "Endgame": "", "custom_only": "你好"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("en.json"), "{ invalid json").unwrap();
+        let overrides = store::load_overrides_from_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            store::lookup_in(Lang::ZhCn, "Opening", Some(&overrides)),
+            Some("自定义布局")
+        );
+        // empty override value is ignored and falls back to bundled JSON
+        assert_eq!(
+            store::lookup_in(Lang::ZhCn, "Endgame", Some(&overrides)),
+            Some("官子")
+        );
+        assert_eq!(
+            store::lookup_in(Lang::ZhCn, "custom_only", Some(&overrides)),
+            Some("你好")
+        );
+        // malformed en.json is safely ignored
+        assert_eq!(
+            store::lookup_in(Lang::En, "Opening", Some(&overrides)),
+            Some("Opening")
+        );
     }
 
     #[test]
@@ -284,9 +380,9 @@ mod tests {
         for lang in Lang::ALL {
             assert_eq!(Lang::parse(lang.code()), lang);
             assert!(
-                po::entry_count(lang) >= 290,
+                store::bundled_table(lang).len() >= 1040,
                 "{lang:?} only loaded {} entries",
-                po::entry_count(lang)
+                store::bundled_table(lang).len()
             );
             for key in [
                 "menu:newgame",
@@ -300,8 +396,8 @@ mod tests {
                 let val = tr(lang, key);
                 assert!(!val.is_empty(), "{lang:?} missing {key}");
                 assert!(
-                    po::lookup(lang, key).is_some(),
-                    "{lang:?} missing PO entry for {key}"
+                    store::bundled_table(lang).contains_key(key),
+                    "{lang:?} missing JSON entry for {key}"
                 );
             }
         }

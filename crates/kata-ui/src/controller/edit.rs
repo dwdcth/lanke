@@ -3,6 +3,7 @@
 use kata_core::{
     BoardState, BoardTransform, Color, Coord, DojoTopic, GameMetadataUpdate, GameTree, Move,
     NodeId, SgfAnnotation, build_dojo_problem_from_edit,
+    types::{PlayerInfo, RegionOfInterest},
 };
 
 use crate::actions::{EditTool, MoveNumberMode, UserAction};
@@ -15,6 +16,8 @@ pub struct EditSnapshot {
     pub tree: GameTree,
     pub current: NodeId,
     pub board: BoardState,
+    pub players: [PlayerInfo; 2],
+    pub region_of_interest: Option<RegionOfInterest>,
     pub manual_color: Color,
     pub next_label: String,
 }
@@ -104,6 +107,8 @@ impl AppController {
             tree: self.game.tree.clone(),
             current: self.game.current,
             board: self.game.board.clone(),
+            players: self.game.players.clone(),
+            region_of_interest: self.game.region_of_interest,
             manual_color: self.edit.manual_color,
             next_label: self.edit.next_label.clone(),
         }
@@ -191,8 +196,13 @@ impl AppController {
         self.edit.redo_stack.push(cur);
         self.edit.manual_color = prev.manual_color;
         self.edit.next_label = prev.next_label;
-        self.game
-            .restore_edit_snapshot(prev.tree, prev.current, prev.board);
+        self.game.restore_edit_snapshot(
+            prev.tree,
+            prev.current,
+            prev.board,
+            prev.players,
+            prev.region_of_interest,
+        );
         self.edit.history_rev = self.edit.history_rev.wrapping_add(1);
         if let Some(engine) = &self.engine {
             engine.on_new_game();
@@ -215,8 +225,13 @@ impl AppController {
         self.edit.undo_stack.push(cur);
         self.edit.manual_color = next.manual_color;
         self.edit.next_label = next.next_label;
-        self.game
-            .restore_edit_snapshot(next.tree, next.current, next.board);
+        self.game.restore_edit_snapshot(
+            next.tree,
+            next.current,
+            next.board,
+            next.players,
+            next.region_of_interest,
+        );
         self.edit.history_rev = self.edit.history_rev.wrapping_add(1);
         if let Some(engine) = &self.engine {
             engine.on_new_game();
@@ -468,8 +483,7 @@ impl AppController {
         self.push_edit_undo_snapshot();
         let enabled = self.game.edit_toggle_move_number_reset();
         if enabled {
-            self.show_move_numbers = true;
-            self.move_number_mode = MoveNumberMode::All;
+            self.set_move_number_mode(true, MoveNumberMode::All);
             self.set_status_bi(
                 "已从当前手重置手数编号 (MN[1])",
                 "Reset move numbering from current node (MN[1])",
@@ -498,13 +512,16 @@ impl AppController {
             return;
         }
         let snap = self.capture_edit_snapshot();
-        if let Err(e) = self.game.edit_transform(transform) {
-            self.set_status_bi(
-                format!("盘面变换失败: {e}"),
-                format!("Board transform failed: {e}"),
-            );
-            return;
-        }
+        let skipped = match self.game.edit_transform_with_report(transform) {
+            Ok(n) => n,
+            Err(e) => {
+                self.set_status_bi(
+                    format!("盘面变换失败: {e}"),
+                    format!("Board transform failed: {e}"),
+                );
+                return;
+            }
+        };
         self.push_edit_snapshot(snap);
         if let Some(engine) = &self.engine {
             engine.on_new_game();
@@ -518,7 +535,14 @@ impl AppController {
             BoardTransform::RotateCw90 => ("已顺时针旋转 90°", "Rotated board 90° clockwise"),
             BoardTransform::SwapColors => ("已互换全局黑白", "Swapped Black and White"),
         };
-        self.set_status_bi(zh, en);
+        if skipped > 0 {
+            self.set_status_bi(
+                format!("{zh}（{skipped} 条畸形 AR/LN 未变换）"),
+                format!("{en} ({skipped} malformed AR/LN skipped)"),
+            );
+        } else {
+            self.set_status_bi(zh, en);
+        }
     }
 
     pub(crate) fn edit_truncate_to_setup(&mut self) {

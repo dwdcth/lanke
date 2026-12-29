@@ -20,6 +20,10 @@ pub struct TooltipSpec {
     #[serde(default)]
     pub body_zh: String,
     #[serde(default)]
+    pub title_tw: String,
+    #[serde(default)]
+    pub body_tw: String,
+    #[serde(default)]
     pub title_en: String,
     #[serde(default)]
     pub body_en: String,
@@ -27,37 +31,16 @@ pub struct TooltipSpec {
 
 impl TooltipSpec {
     pub fn localized(&self, lang: Lang) -> (&str, &str) {
-        let is_zh = matches!(lang, Lang::ZhCn | Lang::ZhTw);
-        if is_zh {
-            let t = if !self.title_zh.is_empty() {
-                &self.title_zh
-            } else {
-                &self.title_en
-            };
-            let b = if !self.body_zh.is_empty() {
-                &self.body_zh
-            } else {
-                &self.body_en
-            };
-            (t.as_str(), b.as_str())
-        } else {
-            let t = if !self.title_en.is_empty() {
-                &self.title_en
-            } else {
-                &self.title_zh
-            };
-            let b = if !self.body_en.is_empty() {
-                &self.body_en
-            } else {
-                &self.body_zh
-            };
-            (t.as_str(), b.as_str())
-        }
+        (
+            pick_str(lang, &self.title_zh, &self.title_tw, &self.title_en),
+            pick_str(lang, &self.body_zh, &self.body_tw, &self.body_en),
+        )
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnboardingStep {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub anchor: Option<String>,
@@ -72,6 +55,14 @@ pub struct OnboardingStep {
     #[serde(default)]
     pub tip_zh: String,
     #[serde(default)]
+    pub badge_tw: String,
+    #[serde(default)]
+    pub title_tw: String,
+    #[serde(default)]
+    pub body_tw: String,
+    #[serde(default)]
+    pub tip_tw: String,
+    #[serde(default)]
     pub badge_en: String,
     #[serde(default)]
     pub title_en: String,
@@ -85,31 +76,49 @@ fn default_placement() -> String {
     "below".to_string()
 }
 
-fn pick_str<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
-    if matches!(lang, Lang::ZhCn | Lang::ZhTw) {
-        if !zh.is_empty() { zh } else { en }
-    } else if !en.is_empty() {
-        en
-    } else {
-        zh
+fn pick_str<'a>(lang: Lang, zh: &'a str, tw: &'a str, en: &'a str) -> &'a str {
+    match lang {
+        Lang::ZhTw => {
+            if !tw.is_empty() {
+                tw
+            } else if !zh.is_empty() {
+                zh
+            } else {
+                en
+            }
+        }
+        Lang::ZhCn => {
+            if !zh.is_empty() {
+                zh
+            } else {
+                en
+            }
+        }
+        _ => {
+            if !en.is_empty() {
+                en
+            } else {
+                zh
+            }
+        }
     }
 }
 
 impl OnboardingStep {
     pub fn badge(&self, lang: Lang) -> &str {
-        pick_str(lang, &self.badge_zh, &self.badge_en)
+        pick_str(lang, &self.badge_zh, &self.badge_tw, &self.badge_en)
     }
 
     pub fn title(&self, lang: Lang) -> &str {
-        pick_str(lang, &self.title_zh, &self.title_en)
+        pick_str(lang, &self.title_zh, &self.title_tw, &self.title_en)
     }
 
     pub fn body(&self, lang: Lang) -> &str {
-        pick_str(lang, &self.body_zh, &self.body_en)
+        pick_str(lang, &self.body_zh, &self.body_tw, &self.body_en)
     }
 
     pub fn tip(&self, lang: Lang) -> &str {
-        pick_str(lang, &self.tip_zh, &self.tip_en)
+        pick_str(lang, &self.tip_zh, &self.tip_tw, &self.tip_en)
     }
 }
 
@@ -137,16 +146,42 @@ impl OnboardingGuide {
         serde_json::from_str(raw)
     }
 
+    /// Load external override JSON if present and valid; otherwise fall back to bundled guide
+    /// and return a human-readable warning when an existing override file was ignored.
+    pub fn load_with_warning(override_path: Option<&Path>) -> (Self, Option<String>) {
+        if let Some(path) = override_path
+            && path.exists()
+        {
+            match std::fs::read_to_string(path) {
+                Ok(text) => match Self::from_json_str(&text) {
+                    Ok(guide) if !guide.steps.is_empty() => return (guide, None),
+                    Ok(_) => {
+                        return (
+                            Self::bundled(),
+                            Some(format!("{} steps 为空，已回退内置引导", path.display())),
+                        );
+                    }
+                    Err(e) => {
+                        return (
+                            Self::bundled(),
+                            Some(format!("{} 解析失败（{e}），已回退内置引导", path.display())),
+                        );
+                    }
+                },
+                Err(e) => {
+                    return (
+                        Self::bundled(),
+                        Some(format!("{} 读取失败（{e}），已回退内置引导", path.display())),
+                    );
+                }
+            }
+        }
+        (Self::bundled(), None)
+    }
+
     /// Load external override JSON if present and valid; otherwise fall back to bundled guide.
     pub fn load(override_path: Option<&Path>) -> Self {
-        if let Some(path) = override_path
-            && let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(guide) = Self::from_json_str(&text)
-            && !guide.steps.is_empty()
-        {
-            return guide;
-        }
-        Self::bundled()
+        Self::load_with_warning(override_path).0
     }
 
     pub fn tooltip(&self, id: &str, lang: Lang) -> Option<(&str, &str)> {
@@ -182,11 +217,13 @@ impl OnboardingState {
         self.guide.steps.get(self.step_index)
     }
 
-    pub fn reload_guide(&mut self) {
-        self.guide = OnboardingGuide::load(self.override_path.as_deref());
+    pub fn reload_guide(&mut self) -> Option<String> {
+        let (guide, warning) = OnboardingGuide::load_with_warning(self.override_path.as_deref());
+        self.guide = guide;
         if self.step_index >= self.guide.steps.len() {
             self.step_index = 0;
         }
+        warning
     }
 }
 

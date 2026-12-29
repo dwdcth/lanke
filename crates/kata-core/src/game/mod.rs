@@ -1399,6 +1399,12 @@ impl Game {
 
     /// Transform every coordinate or stone color in the entire game tree.
     pub fn edit_transform(&mut self, t: BoardTransform) -> Result<(), CoreError> {
+        self.edit_transform_with_report(t).map(|_| ())
+    }
+
+    /// Transform board coordinates/colors and return the count of malformed
+    /// `AR`/`LN` entries left untouched.
+    pub fn edit_transform_with_report(&mut self, t: BoardTransform) -> Result<usize, CoreError> {
         let old = self.tree.board_size;
         let new_size = match t {
             BoardTransform::RotateCw90 => BoardSize::new(old.y, old.x),
@@ -1416,6 +1422,7 @@ impl Game {
             self.tree.node_mut(self.tree.root).set_property("SZ", sz_val);
         }
 
+        let mut malformed_ar_ln = 0usize;
         for node in &mut self.tree.nodes {
             if is_spatial {
                 for mv in &mut node.moves {
@@ -1431,7 +1438,7 @@ impl Game {
                 for c in &mut node.clear_placements {
                     *c = transform_coord(*c, old, t);
                 }
-                for key in ["B", "W", "AB", "AW", "AE", "TR", "CR", "SQ", "MA"] {
+                for key in ["B", "W", "AB", "AW", "AE", "TR", "CR", "SQ", "MA", "TB", "TW"] {
                     if let Some(vals) = node.properties.get_mut(key) {
                         for v in vals.iter_mut() {
                             if let Ok(mv) = Move::from_sgf(v, old, Color::Black)
@@ -1458,6 +1465,9 @@ impl Game {
                 for key in ["AR", "LN"] {
                     if let Some(vals) = node.properties.get_mut(key) {
                         for v in vals.iter_mut() {
+                            if v.trim().is_empty() {
+                                continue;
+                            }
                             if let Some((from_s, to_s)) = v.split_once(':')
                                 && let Ok(mf) = Move::from_sgf(from_s, old, Color::Black)
                                 && let Ok(mt) = Move::from_sgf(to_s, old, Color::Black)
@@ -1468,6 +1478,8 @@ impl Game {
                                 let nf = Move::play(Color::Black, ncf.x, ncf.y).to_sgf(new_size);
                                 let nt = Move::play(Color::Black, nct.x, nct.y).to_sgf(new_size);
                                 *v = format!("{nf}:{nt}");
+                            } else {
+                                malformed_ar_ln += 1;
                             }
                         }
                     }
@@ -1485,6 +1497,7 @@ impl Game {
                     ("PB", "PW"),
                     ("BR", "WR"),
                     ("GB", "GW"),
+                    ("TB", "TW"),
                 ] {
                     let va = node.properties.remove(a);
                     let vb = node.properties.remove(b);
@@ -1549,7 +1562,7 @@ impl Game {
         self.invalidate_board_cache();
         self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
         self.tree_gen += 1;
-        Ok(())
+        Ok(malformed_ar_ln)
     }
 
     pub fn restore_edit_snapshot(
@@ -1557,10 +1570,14 @@ impl Game {
         tree: GameTree,
         current: NodeId,
         board: BoardState,
+        players: [PlayerInfo; 2],
+        region_of_interest: Option<RegionOfInterest>,
     ) {
         self.tree = tree;
         self.current = current;
         self.board = board;
+        self.players = players;
+        self.region_of_interest = region_of_interest;
         self.draft = None;
         self.invalidate_board_cache();
         self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;

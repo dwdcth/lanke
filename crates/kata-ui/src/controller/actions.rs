@@ -690,33 +690,7 @@ impl AppController {
             UserAction::EditToggleAnnotation(ann) => self.edit_toggle_annotation(ann),
             UserAction::EditToggleMoveNumberReset => self.edit_toggle_move_number_reset(),
             UserAction::SetMoveNumberMode { show, mode } => self.set_move_number_mode(show, mode),
-            UserAction::CycleMoveNumbers => {
-                use crate::actions::MoveNumberMode;
-                let (next_show, next_mode, zh, en) = if !self.show_move_numbers {
-                    (
-                        true,
-                        MoveNumberMode::Last(10),
-                        "手数显示：近 10 手",
-                        "Move numbers: last 10 moves",
-                    )
-                } else if self.move_number_mode == MoveNumberMode::Last(10) {
-                    (
-                        true,
-                        MoveNumberMode::All,
-                        "手数显示：全部",
-                        "Move numbers: all",
-                    )
-                } else {
-                    (
-                        false,
-                        MoveNumberMode::All,
-                        "手数显示：已关闭",
-                        "Move numbers: off",
-                    )
-                };
-                self.set_move_number_mode(next_show, next_mode);
-                self.set_status_bi(zh, en);
-            }
+            UserAction::CycleMoveNumbers => self.cycle_move_numbers(),
             UserAction::EditTransformBoard(t) => self.edit_transform_board(t),
             UserAction::EditTruncateToSetup => self.edit_truncate_to_setup(),
             UserAction::JumpNote(delta) => self.jump_note(delta),
@@ -1136,7 +1110,39 @@ impl AppController {
         self.bump_board();
     }
 
+    fn cycle_move_numbers(&mut self) {
+        use crate::actions::MoveNumberMode;
+        let (next_show, next_mode, zh, en) = if !self.show_move_numbers {
+            (
+                true,
+                MoveNumberMode::Last(10),
+                "手数显示：近 10 手",
+                "Move numbers: last 10 moves",
+            )
+        } else if self.move_number_mode == MoveNumberMode::Last(10) {
+            (
+                true,
+                MoveNumberMode::All,
+                "手数显示：全部",
+                "Move numbers: all",
+            )
+        } else {
+            (
+                false,
+                MoveNumberMode::All,
+                "手数显示：已关闭",
+                "Move numbers: off",
+            )
+        };
+        self.set_move_number_mode(next_show, next_mode);
+        self.set_status_bi(zh, en);
+    }
+
     fn toggle_overlay(&mut self, kind: OverlayKind) {
+        if matches!(kind, OverlayKind::MoveNumbers) {
+            self.cycle_move_numbers();
+            return;
+        }
         let ui = &mut self.config.ui_state;
         let overlays = match self.mode {
             AppMode::Play => &mut ui.play_overlays,
@@ -1149,10 +1155,7 @@ impl AppController {
             OverlayKind::Policy => overlays.policy = !overlays.policy,
             OverlayKind::Ownership => overlays.ownership = !overlays.ownership,
             OverlayKind::Coordinates => self.show_coords = !self.show_coords,
-            OverlayKind::MoveNumbers => {
-                self.show_move_numbers = !self.show_move_numbers;
-                self.config.trainer.show_move_numbers = self.show_move_numbers;
-            }
+            OverlayKind::MoveNumbers => unreachable!(),
         }
         // Saved overlay toggles must survive a restart (P0-9).
         self.persist_config();

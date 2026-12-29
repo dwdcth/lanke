@@ -1833,3 +1833,27 @@ fn visual_40_onboarding_tour() {
         &target.snapshot().pixels,
     );
 }
+
+#[test]
+#[ignore]
+fn visual_41_narrow_1024_playback() {
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let mut ctrl = build_midgame_controller();
+    ctrl.show_move_numbers = true;
+    ctrl.move_number_mode = crate::actions::MoveNumberMode::Last(10);
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1024.0, 700.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    let mut clock = std::time::Instant::now();
+    for _ in 0..3 {
+        clock += std::time::Duration::from_millis(40);
+        ctx.input.time = Some(clock);
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("41_narrow_1024_playback.png"),
+        1024,
+        700,
+        &target.snapshot().pixels,
+    );
+}

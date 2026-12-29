@@ -295,12 +295,12 @@
       "anchor": "edit",
       "placement": "below",
       "badge_zh": "编辑模式",
-      "title_zh": "点这里开启 3×3 摆棋工具箱",
-      "body_zh": "点击「编辑」后，右侧工作台顶部会立即展开严格对齐的「3×3 九宫格工具箱」和「当前手笔记」卡片，底部也会同步出现黑白快切按钮。",
+      "title_zh": "「编辑」按钮：3×3 摆棋工具箱入口",
+      "body_zh": "结束引导后点击高亮的「编辑」按钮，右侧工作台顶部会立即展开严格对齐的「3×3 九宫格工具箱」和「当前手笔记」卡片，底部也会同步出现黑白快切按钮。",
       "tip_zh": "进入后支持：Space 切换黑白、左键拖曳连摆、Ctrl+Z/Y 撤销重做、评注符号、手数重置、镜像旋转、导出 PNG 及一键收进死活道场。",
       "badge_en": "Edit Mode",
-      "title_en": "Click Here for the 3x3 Edit Toolbox",
-      "body_en": "Clicking Edit immediately opens the 3x3 Nine-Grid Toolbox and inline Note card at the top of the right panel, plus quick B/W toggles on the bottom bar.",
+      "title_en": "Edit Button: 3x3 Edit Toolbox",
+      "body_en": "After finishing the tour, click Edit to open the 3x3 Nine-Grid Toolbox and inline Note card at the top of the right panel, plus quick B/W toggles on the bottom bar.",
       "tip_en": "Shortcuts in Edit Mode: Space toggles B/W, drag to paint stones, Ctrl+Z/Y undo/redo, 1-4 switch tools."
     },
     {

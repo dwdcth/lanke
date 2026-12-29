@@ -683,21 +683,35 @@ fn sniff_coach_version(path: &Path) -> Option<u32> {
     None
 }
 
-/// 仅读文件头 4 KiB、解码后扫首个（根）节点的 GN/PB/PW，避免大库重扫时全量读取。
+/// 仅读文件头 4 KiB、解码后扫首个（根）节点的 GN/PB/PW；若头 4 KiB 被大段 AB/AW 填满且仍缺属性，回退再读最多 128 KiB。
 fn sniff_root_properties(path: &Path) -> (String, String, String) {
     use std::io::Read as _;
     const CAP: u64 = 4096;
+    const FALLBACK_CAP: u64 = 128 * 1024;
     let empty = (String::new(), String::new(), String::new());
-    let Ok(file) = std::fs::File::open(path) else {
+    let parse = |bytes: &[u8]| {
+        let text = crate::sgf::decode_sgf_bytes(bytes);
+        let get = |key: &str| node_property_first_value(&text, 0, key).unwrap_or_default();
+        (get("GN"), get("PB"), get("PW"))
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
         return empty;
     };
     let mut bytes = Vec::with_capacity(CAP as usize);
-    if file.take(CAP).read_to_end(&mut bytes).is_err() {
+    if file.by_ref().take(CAP).read_to_end(&mut bytes).is_err() {
         return empty;
     }
-    let text = crate::sgf::decode_sgf_bytes(&bytes);
-    let get = |key: &str| node_property_first_value(&text, 0, key).unwrap_or_default();
-    (get("GN"), get("PB"), get("PW"))
+    let first = parse(&bytes);
+    if bytes.len() == CAP as usize
+        && (first.0.is_empty() || first.1.is_empty() || first.2.is_empty())
+        && file
+            .take(FALLBACK_CAP - CAP)
+            .read_to_end(&mut bytes)
+            .is_ok()
+    {
+        return parse(&bytes);
+    }
+    first
 }
 
 #[cfg(test)]
@@ -1062,8 +1076,22 @@ mod tests {
         assert_eq!(lib.list_trash().unwrap().len(), 1);
 
         // Empty remaining trash.
-        assert_eq!(lib.empty_trash().unwrap(), 1);
+        assert!(lib.empty_trash().unwrap() == 1);
         assert!(lib.list_trash().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sniff_root_properties_falls_back_past_4kib() {
+        let (_lib, root) = temp_library("sniff_fallback");
+        let filler = "[aa]".repeat(1200); // ~4.8 KiB of AB values before GN/PB/PW
+        let sgf = format!("(;GM[1]FF[4]SZ[19]AB{filler}GN[大谱标题]PB[甲]PW[乙];B[pd])");
+        let p = root.join("large_root.sgf");
+        std::fs::write(&p, sgf.as_bytes()).unwrap();
+        let (gn, pb, pw) = sniff_root_properties(&p);
+        assert_eq!(gn, "大谱标题");
+        assert_eq!(pb, "甲");
+        assert_eq!(pw, "乙");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

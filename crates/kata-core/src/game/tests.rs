@@ -1347,3 +1347,84 @@ fn edit_pro_primitives_annotations_transforms_truncate_and_dojo() {
     );
     assert!(game.edit_truncate_to_setup().is_err());
 }
+
+#[test]
+fn swap_colors_zero_negative_komi_tb_tw_and_it_round_trip() {
+    // 0.0 komi must remain "0" (never "-0.0"), and TB/TW swap + spatial transform work.
+    let mut g0 = Game::new(BoardSize::square(9), 0.0, Ruleset::Chinese, 0);
+    g0.tree.node_mut(g0.tree.root).set_property("TB", "aa");
+    g0.tree.node_mut(g0.tree.root).set_property("TW", "ii");
+    g0.edit_transform(BoardTransform::SwapColors).unwrap();
+    assert_eq!(g0.tree.komi, 0.0);
+    assert_eq!(g0.tree.node(g0.tree.root).get_property("KM"), Some("0"));
+    assert_eq!(g0.tree.node(g0.tree.root).get_property("TB"), Some("ii"));
+    assert_eq!(g0.tree.node(g0.tree.root).get_property("TW"), Some("aa"));
+    // Flip horizontal transforms TB/TW coordinates as well.
+    g0.edit_transform(BoardTransform::FlipHorizontal).unwrap();
+    assert_eq!(g0.tree.node(g0.tree.root).get_property("TB"), Some("ai"));
+    assert_eq!(g0.tree.node(g0.tree.root).get_property("TW"), Some("ia"));
+
+    // Negative komi flips to positive.
+    let mut g_neg = Game::new(BoardSize::square(9), -6.5, Ruleset::Chinese, 0);
+    g_neg.edit_transform(BoardTransform::SwapColors).unwrap();
+    assert_eq!(g_neg.tree.komi, 6.5);
+    assert_eq!(g_neg.tree.node(g_neg.tree.root).get_property("KM"), Some("6.5"));
+
+    // IT annotation survives write_sgf -> parse_sgf round-trip.
+    let mut g_it = game19();
+    let n1 = g_it.play(b(3, 3), false).unwrap();
+    g_it.edit_toggle_annotation(SgfAnnotation::Interesting);
+    let tmp_sgf = std::env::temp_dir().join(format!(
+        "kata_rs_it_roundtrip_{}_{}.sgf",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    g_it.write_sgf(&tmp_sgf, &crate::sgf::SgfSaveOptions::default()).unwrap();
+    let sgf = std::fs::read_to_string(&tmp_sgf).unwrap();
+    let _ = std::fs::remove_file(&tmp_sgf);
+    let tree = crate::sgf::parse_sgf(&sgf).unwrap();
+    let parsed = Game::from_tree(tree, None).unwrap();
+    let pn1 = parsed.tree.node(parsed.tree.root).children[0];
+    assert_eq!(parsed.node_sgf_annotations(pn1), vec![SgfAnnotation::Interesting]);
+    assert_eq!(g_it.node_sgf_annotations(n1), vec![SgfAnnotation::Interesting]);
+}
+
+#[test]
+fn non_square_rotate_cw90_bijective_and_malformed_ar_count() {
+    let mut g = Game::new(BoardSize::new(9, 13), 6.5, Ruleset::Chinese, 0);
+    let n1 = g.play(b(2, 10), false).unwrap();
+    g.tree.node_mut(n1).set_property("LB", "ck:A");
+    g.tree.node_mut(n1).set_property("AR", "aa:im");
+    g.tree.node_mut(n1).set_property("LN", "ba:cm");
+    g.tree.node_mut(n1).set_property("TB", "bc");
+    g.tree.node_mut(n1).set_property("TW", "hi");
+    g.tree.node_mut(n1).properties.get_mut("AR").unwrap().push("bad_entry".into());
+    g.region_of_interest =
+        crate::types::RegionOfInterest::normalized(1, 3, 2, 11, g.tree.board_size);
+
+    let orig_stones = g.board.stones();
+    let orig_roi = g.region_of_interest;
+    let orig_lb = g.tree.node(n1).get_property("LB").unwrap().to_string();
+    let orig_ln = g.tree.node(n1).get_property("LN").unwrap().to_string();
+    let orig_tb = g.tree.node(n1).get_property("TB").unwrap().to_string();
+    let orig_tw = g.tree.node(n1).get_property("TW").unwrap().to_string();
+
+    let skipped = g.edit_transform_with_report(BoardTransform::RotateCw90).unwrap();
+    assert_eq!(skipped, 1);
+    assert_eq!(g.tree.board_size, BoardSize::new(13, 9));
+    assert_eq!(g.tree.node(g.tree.root).get_property("SZ"), Some("13:9"));
+
+    for _ in 0..3 {
+        assert_eq!(
+            g.edit_transform_with_report(BoardTransform::RotateCw90).unwrap(),
+            1
+        );
+    }
+    assert_eq!(g.tree.board_size, BoardSize::new(9, 13));
+    assert_eq!(g.board.stones(), orig_stones);
+    assert_eq!(g.region_of_interest, orig_roi);
+    assert_eq!(g.tree.node(n1).get_property("LB"), Some(orig_lb.as_str()));
+    assert_eq!(g.tree.node(n1).get_property("LN"), Some(orig_ln.as_str()));
+    assert_eq!(g.tree.node(n1).get_property("TB"), Some(orig_tb.as_str()));
+    assert_eq!(g.tree.node(n1).get_property("TW"), Some(orig_tw.as_str()));
+}

@@ -1004,5 +1004,42 @@ fn edit_pro_features_notes_annotations_mn_undo_transform_truncate_png_and_dojo()
     assert!(tv_it.manual_interesting);
     assert!(tv_it.annotation.is_none());
 
+    // P1-1: EditUndo restores players (PB/PW) after SwapColors and ROI after RotateCw90.
+    ctrl.game.players[0].name = "黑甲".into();
+    ctrl.game.players[1].name = "白乙".into();
+    ctrl.dispatch(UserAction::EditTransformBoard(BoardTransform::SwapColors));
+    assert_eq!(ctrl.game.players[0].name, "白乙");
+    assert_eq!(ctrl.game.players[1].name, "黑甲");
+    ctrl.dispatch(UserAction::EditUndo);
+    assert_eq!(ctrl.game.players[0].name, "黑甲");
+    assert_eq!(ctrl.game.players[1].name, "白乙");
+    let saved_sgf_path = dir.join("undo_players.sgf");
+    ctrl.game
+        .write_sgf(&saved_sgf_path, &ctrl.sgf_save_options())
+        .expect("write_sgf after undo");
+    let sgf_after_undo = std::fs::read_to_string(&saved_sgf_path).expect("read saved sgf");
+    assert!(sgf_after_undo.contains("PB[黑甲]") && sgf_after_undo.contains("PW[白乙]"));
+
+    let roi_before = RegionOfInterest::normalized(0, 5, 1, 7, ctrl.game.tree.board_size);
+    ctrl.game.region_of_interest = roi_before;
+    ctrl.dispatch(UserAction::EditTransformBoard(BoardTransform::RotateCw90));
+    assert_ne!(ctrl.game.region_of_interest, roi_before);
+    ctrl.dispatch(UserAction::EditUndo);
+    assert_eq!(ctrl.game.region_of_interest, roi_before);
+
+    // P2-1 & P2-2: ToggleOverlay(MoveNumbers) cycles identically to CycleMoveNumbers;
+    // EditToggleMoveNumberReset persists show_move_numbers & move_number_mode.
+    ctrl.show_move_numbers = false;
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::Last(10));
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::All);
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(!ctrl.show_move_numbers);
+    ctrl.dispatch(UserAction::EditToggleMoveNumberReset);
+    let reloaded_mn = Config::load_from(&cfg_path).expect("reload config after MN");
+    assert!(reloaded_mn.trainer.show_move_numbers);
+    assert_eq!(reloaded_mn.ui_state.move_number_mode, "all");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

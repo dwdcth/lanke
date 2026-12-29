@@ -76,6 +76,19 @@ fn main() -> Result<(), cpui::Error> {
     if config.general.debug_level > 0 {
         kata_engine::debug_log::set_engine_log_enabled(true);
     }
+    let config_dir = cli
+        .config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            kata_core::Config::default_config_path()
+                .parent()
+                .map(Path::to_path_buf)
+        });
+    if let Some(dir) = config_dir {
+        kata_core::i18n::load_user_locale_overrides(&dir.join("locales"));
+    }
     let mut app = KataApp::new(config, cli.start_sgf);
     let config_was_bad = config_error.is_some();
     if let Some(error) = config_error {
