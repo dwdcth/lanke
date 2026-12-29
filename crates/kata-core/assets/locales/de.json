@@ -738,7 +738,7 @@
   "ogs:spectator_title": "Zuschauer-Abruf (nur lesen)",
   "ogs:title": "OGS Online (Optional)",
   "ogs:token_env": "Token-Umgebungsvariable",
-  "onboarding:finish": "Fertig",
+  "onboarding:finish": "Fertig & starten",
   "onboarding:menu": "Einführung",
   "onboarding:next": "Weiter",
   "onboarding:prev": "Zurück",

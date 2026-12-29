@@ -287,22 +287,36 @@ pub fn find_conflicts(
     conflicts
 }
 
-const RESERVED_HARDCODED_KEYS: &[(&str, &str)] = &[
-    ("left", "←"),
-    ("right", "→"),
-    ("up", "↑"),
-    ("down", "↓"),
-    ("home", "Home"),
-    ("end", "End"),
-    ("pageup", "PgUp"),
-    ("escape", "Esc"),
-    ("mod-l", "Cmd/Ctrl+L"),
-];
+fn reserved_hardcoded_shortcuts() -> Vec<(Shortcut, &'static str)> {
+    // Only hardcoded keys NOT already in SHORTCUT_SPECS defaults (avoid false positives).
+    vec![
+        (Shortcut::new(Key::Left), "←"),
+        (Shortcut::new(Key::Right), "→"),
+        (Shortcut::new(Key::Up), "↑"),
+        (Shortcut::new(Key::Down), "↓"),
+        (Shortcut::new(Key::Home), "Home"),
+        (Shortcut::new(Key::End), "End"),
+        (Shortcut::new(Key::PageUp), "PgUp"),
+        (Shortcut::new(Key::Escape), "Esc"),
+        (Shortcut::command('l'), "Cmd/Ctrl+L"),
+        (Shortcut::new('`'), "`"),
+        (Shortcut::new('`').shift(), "Shift+`"),
+        (Shortcut::new('~'), "~"),
+        (Shortcut::new('~').shift(), "Shift+~"),
+        (Shortcut::new('1'), "1 (Edit)"),
+        (Shortcut::new('2'), "2 (Edit)"),
+        (Shortcut::new('3'), "3 (Edit)"),
+        (Shortcut::new('4'), "4 (Edit)"),
+        (Shortcut::command('z'), "Cmd/Ctrl+Z (Edit)"),
+        (Shortcut::command('y'), "Cmd/Ctrl+Y (Edit)"),
+    ]
+}
 
 /// Detect custom bindings that collide with hardcoded built-in keys.
 pub fn find_hardcoded_conflicts(
     overrides: &BTreeMap<String, String>,
 ) -> Vec<(ShortcutAction, &'static str, String)> {
+    let reserved = reserved_hardcoded_shortcuts();
     let mut conflicts = Vec::new();
     for spec in SHORTCUT_SPECS {
         let raw = effective_binding_text_from_map(overrides, spec.action);
@@ -313,13 +327,8 @@ pub fn find_hardcoded_conflicts(
         let Some(sc) = Shortcut::parse(trimmed) else {
             continue;
         };
-        for &(reserved_spec, reserved_label) in RESERVED_HARDCODED_KEYS {
-            if let Some(rsc) = Shortcut::parse(reserved_spec)
-                && sc == rsc
-            {
-                conflicts.push((spec.action, reserved_label, sc.to_string()));
-                break;
-            }
+        if let Some((_, reserved_label)) = reserved.iter().find(|(rsc, _)| *rsc == sc) {
+            conflicts.push((spec.action, *reserved_label, sc.to_string()));
         }
     }
     conflicts
@@ -762,11 +771,17 @@ mod tests {
         assert_eq!(conflicts[0].0, ShortcutAction::OpenDojo);
         assert_eq!(conflicts[0].1, ShortcutAction::OpenClassroom);
 
-        // Hardcoded reserved key conflicts (e.g. left arrow / escape).
+        // Hardcoded reserved key conflicts (navigation, zen fallback, edit-mode keys).
         overrides.insert("open_dojo".into(), "left".into());
         overrides.insert("open_joseki".into(), "escape".into());
+        overrides.insert("open_classroom".into(), "`".into());
+        overrides.insert("open_coach_panel".into(), "1".into());
+        overrides.insert("open_report".into(), "mod-z".into());
         let hc = find_hardcoded_conflicts(&overrides);
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenDojo));
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenJoseki));
+        assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenClassroom));
+        assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenCoachPanel));
+        assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenReport));
     }
 }

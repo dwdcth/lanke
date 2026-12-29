@@ -1039,9 +1039,14 @@ impl KataApp {
     }
 
     fn poll_coach_probe(&mut self) {
+        let lang = self.controller.config.general.parsed_lang();
         if self.controller.coach.probe_running {
             if self.controller.coach.probe_requested.take().is_some() {
-                self.controller.coach.probe_status = Some("正在探测中，请稍候…".into());
+                self.controller.coach.probe_status = Some(crate::i18n::tr_bi(
+                    lang,
+                    "正在探测中，请稍候…",
+                    "Probe already in progress, please wait…",
+                ));
             }
             return;
         }
@@ -1053,7 +1058,11 @@ impl KataApp {
         };
         self.controller.coach.probe_running = true;
         self.controller.coach.probe_is_error = false;
-        self.controller.coach.probe_status = Some("正在探测/启动服务…".into());
+        self.controller.coach.probe_status = Some(crate::i18n::tr_bi(
+            lang,
+            "正在探测/启动服务…",
+            "Probing / starting service…",
+        ));
         let cached_llama = Arc::clone(&self.coach_llama);
         let coach_shutdown = Arc::clone(&self.coach_shutdown);
         let spawned = std::thread::Builder::new()
@@ -1067,9 +1076,17 @@ impl KataApp {
                                 .map_err(|e| e.to_string())?;
                             let models = client.list_models().map_err(|e| e.to_string())?;
                             let summary = if models.is_empty() {
-                                "连接成功（服务端未返回模型列表）".to_string()
+                                crate::i18n::tr_bi(
+                                    lang,
+                                    "连接成功（服务端未返回模型列表）",
+                                    "Connected (server returned no model list)",
+                                )
                             } else {
-                                format!("连接成功，发现 {} 个模型", models.len())
+                                crate::i18n::tr_bi(
+                                    lang,
+                                    &format!("连接成功，发现 {} 个模型", models.len()),
+                                    &format!("Connected, found {} model(s)", models.len()),
+                                )
                             };
                             Ok((summary, models))
                         }
@@ -1083,22 +1100,37 @@ impl KataApp {
                             .map_err(|e| e.to_string())?;
                             proc.health_check().map_err(|e| e.to_string())?;
                             Ok((
-                                format!("本地 llama-server 已就绪（127.0.0.1:{}）", cfg.port),
+                                crate::i18n::tr_bi(
+                                    lang,
+                                    &format!("本地 llama-server 已就绪（127.0.0.1:{}）", cfg.port),
+                                    &format!("Local llama-server ready (127.0.0.1:{})", cfg.port),
+                                ),
                                 Vec::new(),
                             ))
                         }
-                        kata_core::CoachBackend::Disabled => {
-                            Ok(("讲棋后端已关闭".to_string(), Vec::new()))
-                        }
+                        kata_core::CoachBackend::Disabled => Ok((
+                            crate::i18n::tr_bi(lang, "讲棋后端已关闭", "Coach backend disabled"),
+                            Vec::new(),
+                        )),
                     }
                 }))
-                .unwrap_or_else(|_| Err("服务探测线程异常退出".into()));
+                .unwrap_or_else(|_| {
+                    Err(crate::i18n::tr_bi(
+                        lang,
+                        "服务探测线程异常退出",
+                        "Service probe thread exited unexpectedly",
+                    ))
+                });
                 bus.send(AppMsg::CoachProbeFinished(res));
             });
         if let Err(e) = spawned {
             self.controller.coach.probe_running = false;
             self.controller.coach.probe_is_error = true;
-            self.controller.coach.probe_status = Some(format!("启动探测线程失败: {e}"));
+            self.controller.coach.probe_status = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("启动探测线程失败: {e}"),
+                &format!("Failed to spawn probe thread: {e}"),
+            ));
         }
     }
 

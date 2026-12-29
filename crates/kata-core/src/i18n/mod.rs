@@ -350,6 +350,9 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("en.json"), "{ invalid json").unwrap();
+        // Oversized (>4 MiB) override file must be skipped safely.
+        let oversized = format!(r#"{{"Opening": "{}"}}"#, "x".repeat(4 * 1024 * 1024 + 64));
+        std::fs::write(dir.join("de.json"), oversized).unwrap();
         let overrides = store::load_overrides_from_dir(&dir);
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -371,6 +374,8 @@ mod tests {
             store::lookup_in(Lang::En, "Opening", Some(&overrides)),
             Some("Opening")
         );
+        // oversized de.json is safely ignored
+        assert!(!overrides.contains_key(&Lang::De));
     }
 
     #[test]

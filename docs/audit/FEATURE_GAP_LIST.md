@@ -266,5 +266,5 @@
 
 1. **本地引擎协议层（M5）为全仓库对齐度最高的部分**：查询构造 16 字段、优先级常量、ponder 签名、terminate 协议、崩溃错误码分类逐项对拍，多数带溯源注释与对拍测试（protocol.rs:268-495）。
 2. **AI 策略层（M6）公式级对齐**：17+ 策略的加权公式、校准系数（如 0.063015/0.7624）、默认参数、取值表、ELO/段位插值表逐位核对一致，含银行家舍入等细节。
-3. **核心规则引擎（M1/M2/M3）**：board.rs 提子/劫/自杀、manual_score 日式点目、KT[] gzip+base64+f16 编解码、10 语言 .po 与上游**逐字节一致（md5 全同）**；连上游 save_marks 的 start message 重复 quirk 都有复刻。
+3. **核心规则引擎（M1/M2/M3）**：board.rs 提子/劫/自杀、manual_score 日式点目、KT[] gzip+base64+f16 编解码、10 语言词库（原 `.po` 与上游逐字节一致，现已无损统一迁移为 `crates/kata-core/assets/locales/*.json`）；连上游 save_marks 的 start message 重复 quirk 都有复刻。
 4. 上游本就不存在、无需移植：`KATAGO_BOT` 环境变量、`kata-analyze` GTP 命令、下载 sha256 校验。

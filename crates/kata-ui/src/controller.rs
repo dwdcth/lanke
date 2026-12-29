@@ -303,8 +303,8 @@ impl AppController {
     /// tests keep it `None` so nothing ever writes outside temp dirs).
     pub fn set_config_path(&mut self, path: std::path::PathBuf) {
         self.onboarding.override_path = path.parent().map(|d| d.join("onboarding.json"));
-        if let Some(warning) = self.onboarding.reload_guide() {
-            self.set_status(warning);
+        if let Some((zh, en)) = self.onboarding.reload_guide() {
+            self.set_status_bi(zh, en);
         }
         self.config_path = Some(path);
     }

@@ -738,7 +738,7 @@
   "ogs:spectator_title": "Read-Only Spectator Fetch",
   "ogs:title": "OGS Online (Optional)",
   "ogs:token_env": "Token Env Var",
-  "onboarding:finish": "Finish",
+  "onboarding:finish": "Finish & Start",
   "onboarding:menu": "Onboarding Tour",
   "onboarding:next": "Next",
   "onboarding:prev": "Previous",

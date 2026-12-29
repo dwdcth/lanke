@@ -72,19 +72,29 @@ pub(super) fn bundled_table(lang: Lang) -> &'static HashMap<String, String> {
     }
 }
 
-fn candidate_filenames(lang: Lang) -> &'static [&'static str] {
+const MAX_USER_LOCALE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn candidate_filenames(lang: Lang) -> Vec<String> {
+    let mut names = vec![format!("{}.json", lang.locale_file_stem())];
     match lang {
-        Lang::ZhCn => &["zh-CN.json", "cn.json"],
-        Lang::ZhTw => &["zh-TW.json", "tw.json"],
-        Lang::En => &["en.json"],
-        Lang::De => &["de.json"],
-        Lang::Fr => &["fr.json"],
-        Lang::Ua => &["ua.json"],
-        Lang::Ru => &["ru.json"],
-        Lang::Ko => &["ko.json"],
-        Lang::Jp => &["jp.json"],
-        Lang::Tr => &["tr.json"],
+        Lang::ZhCn => names.push("cn.json".to_string()),
+        Lang::ZhTw => names.push("tw.json".to_string()),
+        _ => {}
     }
+    names
+}
+
+fn read_locale_file_capped(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_USER_LOCALE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_USER_LOCALE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 pub(super) fn load_overrides_from_dir(dir: &Path) -> HashMap<Lang, HashMap<String, String>> {
@@ -92,7 +102,7 @@ pub(super) fn load_overrides_from_dir(dir: &Path) -> HashMap<Lang, HashMap<Strin
     for lang in Lang::ALL {
         for filename in candidate_filenames(lang) {
             let path = dir.join(filename);
-            if let Ok(raw) = std::fs::read_to_string(&path)
+            if let Some(raw) = read_locale_file_capped(&path)
                 && let Ok(map) = parse_locale_json(&raw)
                 && !map.is_empty()
             {

@@ -50,22 +50,9 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     // Use `take_key(Key::Escape)` so cancelling recording does not also close
     // the Shortcuts sheet (CPUI's modal Escape handler inspects raw input).
     if is_open && let Some(rec_id) = state.modals.shortcuts.recording_id {
-        let mut cancel_rec = ui.take_key(Key::Escape);
-        let mut captured: Option<String> = None;
-        for sc in &ui.input().shortcuts {
-            if *sc == Shortcut::new(Key::Escape) {
-                cancel_rec = true;
-                break;
-            }
-            if let Some(text) = sc.to_text() {
-                captured = Some(text);
-                break;
-            }
-        }
-        if cancel_rec {
-            let _ = ui.take_key(Key::Escape);
+        if ui.take_key(Key::Escape) {
             state.modals.shortcuts.recording_id = None;
-        } else if let Some(text) = captured {
+        } else if let Some(text) = ui.input().shortcuts.iter().find_map(|sc| sc.to_text()) {
             state.modals.shortcuts.overrides.insert(rec_id.to_string(), text);
             state.modals.shortcuts.recording_id = None;
         }

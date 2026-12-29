@@ -147,31 +147,45 @@ impl OnboardingGuide {
     }
 
     /// Load external override JSON if present and valid; otherwise fall back to bundled guide
-    /// and return a human-readable warning when an existing override file was ignored.
-    pub fn load_with_warning(override_path: Option<&Path>) -> (Self, Option<String>) {
+    /// and return a bilingual `(zh, en)` warning when an existing override file was ignored.
+    pub fn load_with_warning(override_path: Option<&Path>) -> (Self, Option<(String, String)>) {
         if let Some(path) = override_path
             && path.exists()
         {
+            let disp = path.display();
             match std::fs::read_to_string(path) {
                 Ok(text) => match Self::from_json_str(&text) {
                     Ok(guide) if !guide.steps.is_empty() => return (guide, None),
                     Ok(_) => {
                         return (
                             Self::bundled(),
-                            Some(format!("{} steps 为空，已回退内置引导", path.display())),
+                            Some((
+                                format!("{disp} steps 为空，已回退内置引导"),
+                                format!("{disp} has empty steps, fell back to bundled onboarding"),
+                            )),
                         );
                     }
                     Err(e) => {
                         return (
                             Self::bundled(),
-                            Some(format!("{} 解析失败（{e}），已回退内置引导", path.display())),
+                            Some((
+                                format!("{disp} 解析失败（{e}），已回退内置引导"),
+                                format!(
+                                    "{disp} failed to parse ({e}), fell back to bundled onboarding"
+                                ),
+                            )),
                         );
                     }
                 },
                 Err(e) => {
                     return (
                         Self::bundled(),
-                        Some(format!("{} 读取失败（{e}），已回退内置引导", path.display())),
+                        Some((
+                            format!("{disp} 读取失败（{e}），已回退内置引导"),
+                            format!(
+                                "{disp} failed to read ({e}), fell back to bundled onboarding"
+                            ),
+                        )),
                     );
                 }
             }
@@ -217,7 +231,7 @@ impl OnboardingState {
         self.guide.steps.get(self.step_index)
     }
 
-    pub fn reload_guide(&mut self) -> Option<String> {
+    pub fn reload_guide(&mut self) -> Option<(String, String)> {
         let (guide, warning) = OnboardingGuide::load_with_warning(self.override_path.as_deref());
         self.guide = guide;
         if self.step_index >= self.guide.steps.len() {

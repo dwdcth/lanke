@@ -701,11 +701,14 @@ impl AppController {
                 open_after,
             } => self.save_edited_to_dojo(title, topic, rank_label, open_after),
             UserAction::StartOnboardingTour => {
-                self.onboarding.reload_guide();
+                let warning = self.onboarding.reload_guide();
                 if !self.onboarding.guide.steps.is_empty() {
                     self.onboarding.active = true;
                     self.onboarding.step_index = 0;
                     self.bump_board();
+                }
+                if let Some((zh, en)) = warning {
+                    self.set_status_bi(zh, en);
                 }
             }
             UserAction::OnboardingNext => {

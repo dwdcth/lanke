@@ -1413,6 +1413,12 @@ fn non_square_rotate_cw90_bijective_and_malformed_ar_count() {
     assert_eq!(skipped, 1);
     assert_eq!(g.tree.board_size, BoardSize::new(13, 9));
     assert_eq!(g.tree.node(g.tree.root).get_property("SZ"), Some("13:9"));
+    // Direct single-step RotateCw90 assertion on (9, 13): (x, y) -> (y, 8 - x).
+    // Note: SGF encodes rows from the top (`sgf_row = board_y - 1 - y`).
+    assert_eq!(g.board.at(crate::types::Coord::new(10, 6)), Some(Color::Black));
+    assert_eq!(g.tree.node(n1).get_property("LB"), Some("cc:A"));
+    assert_eq!(g.tree.node(n1).get_property("TB"), Some("kb"));
+    assert_eq!(g.tree.node(n1).get_property("TW"), Some("eh"));
 
     for _ in 0..3 {
         assert_eq!(

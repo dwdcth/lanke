@@ -76,10 +76,12 @@ fn main() -> Result<(), cpui::Error> {
     if config.general.debug_level > 0 {
         kata_engine::debug_log::set_engine_log_enabled(true);
     }
+    // Filter empty parent (bare `--config config.json`) so overrides fall back to default dir.
     let config_dir = cli
         .config_path
         .as_deref()
         .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .or_else(|| {
             kata_core::Config::default_config_path()

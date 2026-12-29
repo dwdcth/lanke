@@ -58,7 +58,7 @@
 - **现网代码落地点清单**（当前 `wK:p2` 正在执行 Wave 2，严禁并发改动 `crates/`；待 Wave 2 收尾后立即并入）：
   1. [config.rs](file:///mnt/s790/project/kata_rs/crates/kata-core/src/config.rs)：`default_rules()` 改为 `"chinese"`，`default_komi()` 改为 `7.5`（同步更新默认模板 JSON）。
   2. [types.rs](file:///mnt/s790/project/kata_rs/crates/kata-core/src/types.rs)：`Ruleset` 的 `#[default]` 改为 `Chinese`，`parse()` 未知兜底保持兼容并核查默认值。
-  3. [extra.rs](file:///mnt/s790/project/kata_rs/crates/kata-core/src/i18n/extra.rs)：通过 `lookup_override` 覆写上游中文 `.po` 词条（如 `Opening` → `布局`、`Endgame` → `官子`、`Info:PV` → `变化图: {pv}`、`human model*` → `拟人棋风模型` 等），确保不破坏上游 `.po` 同步。
+  3. [store.rs](file:///mnt/s790/project/kata_rs/crates/kata-core/src/i18n/store.rs) + `crates/kata-core/assets/locales/*.json`（原 `.po` 与 `extra.rs/lookup_override` 已统一合并迁移为 10 语种 JSON 语言包）：保留全部传统中文围棋术语（如 `Opening` → `布局`、`Endgame` → `官子`、`Info:PV` → `变化图: {pv}`、`human model*` → `拟人棋风模型` 等），并支持 `~/.katrain/locales/<lang>.json` 运行时热覆盖。
   4. [modals/mod.rs](file:///mnt/s790/project/kata_rs/crates/kata-ui/src/views/modals/mod.rs)：新对局弹窗默认选中**中国规则**与 `7.5` 目（让子自动联动 `0.5`），切换规则时自动联动默认贴目（中国 `7.5` / 日韩 `6.5`）。
   5. [kata-ui/src/i18n.rs](file:///mnt/s790/project/kata_rs/crates/kata-ui/src/i18n.rs)：逐项审查全部中文 `UI_EXTRA` 词条，统一对齐上表传统中国围棋术语。
   6. [tools.rs](file:///mnt/s790/project/kata_rs/crates/kata-mcp/src/tools.rs)：`new_game` schema 描述与默认参数改为 `ruleset: "chinese"`、`komi: 7.5`。
