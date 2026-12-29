@@ -1,0 +1,22 @@
+[package]
+name = "kata-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lanke-db"
+path = "src/bin/lanke-db.rs"
+
+[dependencies]
+kata-core.workspace = true
+fjall.workspace = true
+postcard.workspace = true
+blake3.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+encoding_rs.workspace = true

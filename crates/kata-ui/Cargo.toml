@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 kata-core.workspace = true
+kata-db.workspace = true
 kata-engine.workspace = true
 kata-ai.workspace = true
 serde.workspace = true

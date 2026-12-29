@@ -66,6 +66,12 @@ pub enum AppMsg {
         finished: bool,
         error: Option<String>,
     },
+    DbImportFinished {
+        epoch: u64,
+        report: Option<kata_db::ImportReport>,
+        is_migration: bool,
+        error: Option<String>,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

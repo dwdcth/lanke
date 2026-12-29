@@ -88,9 +88,40 @@ impl Parser {
         rest.contains(&')') && rest.iter().all(|&c| c.is_whitespace() || c == ')')
     }
 
+    fn find_tree_start(&mut self) -> Option<usize> {
+        let mut i = self.pos;
+        while i < self.chars.len() {
+            if self.chars[i] == '(' {
+                let mut j = i + 1;
+                while j < self.chars.len() && self.chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < self.chars.len() && self.chars[j] == ';' {
+                    return Some(i);
+                }
+                // Tolerate `(SZ[19]...` missing ';' right after '('
+                if i == self.pos
+                    && j < self.chars.len()
+                    && self.chars[j].is_ascii_uppercase()
+                    && self.chars[j..].iter().take(6).any(|&c| c == '[')
+                {
+                    return Some(i);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
     fn parse_tree(&mut self) -> Result<Vec<RawNode>, CoreError> {
         self.skip_ws();
-        if self.peek() != Some('(') {
+        let implicit_open = if let Some(start) = self.find_tree_start() {
+            self.pos = start + 1;
+            false
+        } else if self.peek() == Some(';') {
+            // Tolerate files missing their leading '(' (e.g. `;GM[1]...`)
+            true
+        } else {
             let found: String = self.chars[self.pos.min(self.chars.len())..]
                 [..20.min(self.chars.len().saturating_sub(self.pos))]
                 .iter()
@@ -98,8 +129,8 @@ impl Parser {
             return Err(CoreError::SgfParse(format!(
                 "Expected '(' at start, found {found:?}"
             )));
-        }
-        self.pos += 1;
+        };
+        let _ = implicit_open;
         let mut raw: Vec<RawNode> = vec![RawNode::default()];
         let mut current = 0usize;
         let mut variation_stack: Vec<usize> = Vec::new();
@@ -109,6 +140,10 @@ impl Parser {
         loop {
             self.skip_ws();
             let Some(c) = self.peek() else {
+                // Leniently close truncated games that already parsed content
+                if raw.len() > 1 || !raw[0].props.is_empty() {
+                    return Ok(raw);
+                }
                 return Err(CoreError::SgfParse(
                     "Expected ')' at end of input".to_string(),
                 ));
@@ -418,8 +453,9 @@ fn build_tree(
 fn initial_player_from_raw(raw: &[RawNode]) -> Color {
     let root = &raw[0];
     if let Some(pl) = root.first("PL") {
-        // pysgf: anything that is not exactly "B" means white
-        return if pl.trim().eq_ignore_ascii_case("B") {
+        let p = pl.trim();
+        // FF[1]/FF[3] numeric PL[1]=Black, PL[2]=White; FF[4] "B"/"W"
+        return if p.eq_ignore_ascii_case("B") || p == "1" {
             Color::Black
         } else {
             Color::White

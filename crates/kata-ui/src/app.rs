@@ -68,6 +68,8 @@ pub struct FileUiState {
     /// Phase A: one-shot triggers for records import & coach binary/model browsers.
     pub import_records_request: bool,
     pub migrate_records_request: bool,
+    pub db_import_request: bool,
+    pub db_export_request: Option<(u64, u16)>,
     pub llama_server_request: bool,
     pub coach_model_request: bool,
     /// Phase B: one-shot trigger for joseki SGF import.
@@ -339,7 +341,8 @@ impl KataApp {
 
     pub fn new(config: Config, start_sgf: Option<PathBuf>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        let controller = AppController::new(config);
+        let mut controller = AppController::new(config);
+        controller.records.db_async_import = true;
         let board_vm = BoardViewModel::build(&controller);
         Self {
             controller,
@@ -455,6 +458,23 @@ impl KataApp {
             self.controller
                 .dispatch(crate::actions::UserAction::MigrateRecordsDir(dir.clone()));
         }
+        // Phase 1 `kata-db`: unconditional polling for DB import (files/ZIP) & export SGF.
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_IMPORT)
+            && !paths.is_empty()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ImportPathsToDb(paths.to_vec()));
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_EXPORT_SGF)
+            && let Some(path) = paths.first()
+            && let Some((game_id, edition_id)) = self.ui.modals.records.pending_export.take()
+        {
+            self.controller.dispatch(crate::actions::UserAction::ExportDbGameSgf {
+                game_id,
+                edition_id,
+                path: path.clone(),
+            });
+        }
         if let Some(paths) = ui.file_dialog_result(modals::coach::FD_LLAMA_SERVER)
             && let Some(p) = paths.first()
         {
@@ -559,6 +579,27 @@ impl KataApp {
                 modals::records::FD_RECORDS_MIGRATE,
                 cpui::FileDialog::open_folder()
                     .title(crate::i18n::tr_ui(lang, "records:migrate_title")),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.db_import_request) {
+            ui.show_file_dialog(
+                modals::records::FD_DB_IMPORT,
+                cpui::FileDialog::open_files()
+                    .title(crate::i18n::tr_ui(lang, "records:db_import_title"))
+                    .filter(
+                        "Go Records / ZIP",
+                        &["sgf", "mgt", "ngf", "gib", "zgf", "zip"],
+                    ),
+            );
+        }
+        if let Some((gid, ed)) = self.ui.file.db_export_request.take() {
+            self.ui.modals.records.pending_export = Some((gid, ed));
+            ui.show_file_dialog(
+                modals::records::FD_DB_EXPORT_SGF,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_ui(lang, "records:db_export_title"))
+                    .file_name(format!("lanke_{gid}_ed{ed}.sgf"))
+                    .filter("SGF", &["sgf"]),
             );
         }
         if std::mem::take(&mut self.ui.file.llama_server_request) {
@@ -1425,6 +1466,77 @@ impl KataApp {
             }
         }
 
+        if let Some(job) = self.controller.records.pending_db_import_job.take()
+            && let Some(bus) = self.bus.clone()
+        {
+            let epoch = job.epoch;
+            let is_migration = matches!(
+                job.kind,
+                crate::controller::DbImportJobKind::MigrateLegacy { .. }
+            );
+            let bus_err = bus.clone();
+            let spawned = std::thread::Builder::new()
+                .name("db-import".into())
+                .spawn(move || {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        match job.kind {
+                            crate::controller::DbImportJobKind::Paths(paths) => {
+                                let mut total = kata_db::ImportReport::default();
+                                for p in paths {
+                                    match kata_db::import_path(&job.db, &p, None) {
+                                        Ok(rep) => total.merge(rep),
+                                        Err(e) => {
+                                            total.skipped_broken += 1;
+                                            if total.errors.len() < 32 {
+                                                total.errors.push(format!("{}: {e}", p.display()));
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(total)
+                            }
+                            crate::controller::DbImportJobKind::MigrateLegacy {
+                                root,
+                                collection_name,
+                            } => kata_db::migrate_legacy_records_into(
+                                &job.db,
+                                &root,
+                                &collection_name,
+                            )
+                            .map_err(|e| e.to_string()),
+                        }
+                    }));
+                    match res {
+                        Ok(Ok(report)) => bus.send(AppMsg::DbImportFinished {
+                            epoch,
+                            report: Some(report),
+                            is_migration,
+                            error: None,
+                        }),
+                        Ok(Err(e)) => bus.send(AppMsg::DbImportFinished {
+                            epoch,
+                            report: None,
+                            is_migration,
+                            error: Some(e),
+                        }),
+                        Err(_) => bus.send(AppMsg::DbImportFinished {
+                            epoch,
+                            report: None,
+                            is_migration,
+                            error: Some("background import panicked".into()),
+                        }),
+                    }
+                });
+            if let Err(e) = spawned {
+                bus_err.send(AppMsg::DbImportFinished {
+                    epoch,
+                    report: None,
+                    is_migration,
+                    error: Some(format!("failed to spawn import thread: {e}")),
+                });
+            }
+        }
+
         if let Some(job) = self.controller.fox.pending_download_job.take() {
             if let Some(bus) = self.bus.clone() {
                 let epoch = job.epoch;
@@ -1926,6 +2038,15 @@ impl App for KataApp {
                         finished,
                         error,
                     );
+                }
+                AppMsg::DbImportFinished {
+                    epoch,
+                    report,
+                    is_migration,
+                    error,
+                } => {
+                    self.controller
+                        .on_db_import_finished(epoch, report, is_migration, error);
                 }
             }
         }

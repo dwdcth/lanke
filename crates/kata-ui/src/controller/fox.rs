@@ -274,6 +274,17 @@ impl AppController {
             self.fox.last_error = Some(err.clone());
         }
         if let Some(name) = saved_name {
+            // Best-effort ingest into the fjall GoDatabase under localized FoxWQ collection.
+            let sgf_path = self.records_library().root.join(&name);
+            let fox_coll = crate::i18n::tr_ui(
+                self.config.general.parsed_lang(),
+                "records:db_coll_fox",
+            );
+            if sgf_path.is_file()
+                && let Ok(db) = self.records_db()
+            {
+                let _ = kata_db::import_path(&db, &sgf_path, Some(&fox_coll));
+            }
             // P1-5: only rescan immediately for single-game actions; batches refresh once at `finished`.
             if total == 1 {
                 self.refresh_records();

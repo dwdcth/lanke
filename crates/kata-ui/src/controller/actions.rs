@@ -895,6 +895,46 @@ impl AppController {
                 }
             }
             UserAction::FoxCancelDownload => self.fox_cancel_download(),
+            UserAction::RefreshDb => self.refresh_db(),
+            UserAction::OpenDbGame {
+                game_id,
+                edition_id,
+            } => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(self.ogs_lock_message());
+                    return;
+                }
+                self.open_db_game(game_id, edition_id);
+            }
+            UserAction::SwitchDbEdition(ed) => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(self.ogs_lock_message());
+                    return;
+                }
+                self.switch_db_edition(ed);
+            }
+            UserAction::SaveCurrentToDb {
+                collection_name,
+                label,
+            } => self.save_current_to_db(collection_name, label),
+            UserAction::ImportPathsToDb(paths) => self.import_paths_to_db(&paths),
+            UserAction::MigrateLegacyRecordsToDb => self.migrate_legacy_records_to_db(),
+            UserAction::TrashDbGame(id) => self.trash_db_game(id),
+            UserAction::RestoreDbGame(id) => self.restore_db_game(id),
+            UserAction::PurgeDbGame(id) => self.purge_db_game(id),
+            UserAction::EmptyDbTrash => self.empty_db_trash(),
+            UserAction::ExportDbGameSgf {
+                game_id,
+                edition_id,
+                path,
+            } => self.export_db_game_sgf(game_id, edition_id, &path),
+            UserAction::UpdateDbGameMeta {
+                game_id,
+                game_name,
+                pb,
+                pw,
+                event,
+            } => self.update_db_game_meta(game_id, game_name, pb, pw, event),
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());

@@ -761,6 +761,80 @@ SZ [19]
 }
 
 #[test]
+fn decode_sgf_bytes_encoding_upgrades_and_edge_cases() {
+    // 1. UTF-8 falsely declaring CA[gb2312] must stay UTF-8 (guishou-moshou real bug)
+    let fake_gb = "(;GM[1]FF[4]CA[gb2312]SZ[19]PB[陈耀烨]PW[时越]C[黑棋二路潜入];B[pd];W[dp])";
+    let (decoded, enc) = crate::sgf::decode_sgf_bytes_with_encoding(fake_gb.as_bytes());
+    assert_eq!(enc, encoding_rs::UTF_8);
+    assert!(decoded.contains("陈耀烨") && decoded.contains("二路潜入"));
+
+    // 2. CA[gb2312] placed after non-ASCII GN[...] must still be found
+    let late_ca = "(;GM[1]FF[4]SZ[19]GN[第一局]CA[gb2312]PB[聂卫平]PW[藤泽秀行]C[腾挪成功];B[pd])";
+    let (late_bytes, _, _) = encoding_rs::GB18030.encode(late_ca);
+    let (decoded, enc) = crate::sgf::decode_sgf_bytes_with_encoding(&late_bytes);
+    assert_eq!(enc, encoding_rs::GBK);
+    assert!(decoded.contains("聂卫平") && decoded.contains("腾挪成功"));
+
+    // 3. GBK falsely declaring CA[ISO-8859-1] must NOT decode as Windows-1252
+    let gbk_fake_latin = "(;GM[1]FF[4]CA[ISO-8859-1]SZ[19]PB[党毅飞]PW[杨鼎新]C[双方在左下角展开复杂劫争];B[pd])";
+    let (gbk_bytes, _, _) = encoding_rs::GB18030.encode(gbk_fake_latin);
+    let (decoded, enc) = crate::sgf::decode_sgf_bytes_with_encoding(&gbk_bytes);
+    assert_eq!(enc, encoding_rs::GBK);
+    assert!(decoded.contains("党毅飞") && decoded.contains("复杂劫争"));
+
+    // 4. Double-encoded UTF-8 repair (lucidtree_pro_23k real bug)
+    let clean = "(;GM[1]FF[4]CA[UTF-8]SZ[19]GN[2025韩国围棋联赛]PB[朴廷桓]PW[申旻埈];B[pd])";
+    let double: String = clean.as_bytes().iter().map(|&b| b as char).collect();
+    let (decoded, _) = crate::sgf::decode_sgf_bytes_with_encoding(double.as_bytes());
+    assert!(decoded.contains("韩国围棋联赛") && decoded.contains("朴廷桓"), "got: {decoded}");
+
+    // 5. Damaged UTF-8 rescue (foxwq_pro_10k CP1252-corrupted UTF-8)
+    let fox = "(;GM[1]FF[4]SZ[19]GN[野狐职业]PB[马逸超]PW[赵治勋]C[中盘战斗非常激烈];B[pd])";
+    let damaged: Vec<u8> = fox
+        .as_bytes()
+        .iter()
+        .map(|&b| if matches!(b, 0x81 | 0x8D | 0x8F | 0x90 | 0x9D) { b'?' } else { b })
+        .collect();
+    let (decoded, enc) = crate::sgf::decode_sgf_bytes_with_encoding(&damaged);
+    assert_eq!(enc, encoding_rs::UTF_8);
+    assert!(decoded.contains("马逸超") && decoded.contains("赵治勋") && decoded.contains("中盘战斗"));
+
+    // 6. Prose preamble `(see ...)` + multi-tree split + PL[1]/PL[2] + truncated EOF close
+    let mt = "Intro (see http://example.com)\n\n(;GM[1]FF[4]SZ[19]PL[1];B[pd];W[dd])\n(;GM[1]FF[4]SZ[19]PL[2];W[qd];B[dp]";
+    let trees = crate::sgf::patch::split_root_trees(mt);
+    assert_eq!(trees.len(), 2);
+    assert_eq!(crate::sgf::patch::count_root_trees(mt), 2);
+    let t1 = parse_sgf(trees[0]).unwrap();
+    assert_eq!(t1.initial_player, Color::Black);
+    let t2 = parse_sgf(trees[1]).unwrap();
+    assert_eq!(t2.initial_player, Color::White);
+    assert_eq!(t2.nodes.len(), 3);
+
+    // 7. Missing leading '('
+    let t3 = parse_sgf(";GM[1]FF[4]SZ[19];B[pd];W[dd])").unwrap();
+    assert_eq!(t3.nodes.len(), 3);
+
+    // 8. Positional Cyberoro NGF + Tygem GIB STO 0 <seq> <color> <x> <y>
+    let ngf = "Event\n19\nWhiteP\nBlackP\nSeoul\n0\n6.5\n20010512\nB+R\n2\nPM01BQD\nPM02WEE\n";
+    let t_ngf = crate::sgf::formats::parse_ngf(ngf).unwrap();
+    assert_eq!(t_ngf.nodes.len(), 3);
+    assert_eq!(t_ngf.node(t_ngf.root).get_property("PB"), Some("BlackP"));
+    let gib = "[GAMEBLACKNAME=BlackG]\n[GAMEWHITENAME=WhiteG]\n[GAMERESULT=W+R]\n[GAMEKOMI=6.5]\nSTO 0 1 1 15 3\nSTO 0 2 2 3 3\nSTO 0 3 1 15 15\n";
+    let t_gib = crate::sgf::formats::parse_gib(gib).unwrap();
+    assert_eq!(t_gib.nodes.len(), 4);
+    assert_eq!(t_gib.komi, 6.5);
+    assert_eq!(t_gib.node(t_gib.root).get_property("PB"), Some("BlackG"));
+    assert_eq!(t_gib.node(t_gib.root).get_property("RE"), Some("W+R"));
+
+    // 9. P1-5: short Western/Latin-1 SGF without CA[] must decode as Windows-1252, NOT GBK
+    let western = "(;GM[1]FF[4]SZ[19]PB[François]PW[Müller]C[très bien];B[pd])";
+    let (w_bytes, _, _) = encoding_rs::WINDOWS_1252.encode(western);
+    let (decoded, enc) = crate::sgf::decode_sgf_bytes_with_encoding(&w_bytes);
+    assert_eq!(enc, encoding_rs::WINDOWS_1252);
+    assert!(decoded.contains("François") && decoded.contains("Müller") && decoded.contains("très bien"));
+}
+
+#[test]
 fn parse_ngf_rejects_empty_and_garbage_input() {
     assert!(crate::sgf::formats::parse_ngf("").is_err());
     assert!(crate::sgf::formats::parse_ngf("   \n\n  \n").is_err());

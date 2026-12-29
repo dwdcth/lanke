@@ -247,6 +247,17 @@ pub fn node_property_first_value(text: &str, node_idx: usize, key: &str) -> Opti
 
 /// 统计顶层游戏树数量（zz 多题集把多个 `(;...)` 串在一个文件里）。
 /// 只数深度为 0 的 `(`；属性值里的括号被跳过。
+fn is_root_tree_open(bytes: &[u8], idx: usize) -> bool {
+    if bytes[idx] != b'(' {
+        return false;
+    }
+    let mut j = idx + 1;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    j < bytes.len() && bytes[j] == b';'
+}
+
 pub fn count_root_trees(text: &str) -> usize {
     let bytes = text.as_bytes();
     let mut depth = 0usize;
@@ -267,14 +278,18 @@ pub fn count_root_trees(text: &str) -> usize {
             continue;
         }
         match b {
-            b'[' => in_value = true,
+            b'[' if depth > 0 => in_value = true,
             b'(' => {
                 if depth == 0 {
-                    count += 1;
+                    if is_root_tree_open(bytes, i) {
+                        count += 1;
+                        depth = 1;
+                    }
+                } else {
+                    depth += 1;
                 }
-                depth += 1;
             }
-            b')' => depth = depth.saturating_sub(1),
+            b')' if depth > 0 => depth -= 1,
             _ => {}
         }
         i += 1;
@@ -283,7 +298,8 @@ pub fn count_root_trees(text: &str) -> usize {
 }
 
 /// 将包含一个或多个顶层 `(;...)` 博弈树的 SGF 文本拆分为切片列表。
-/// 跳过 `[...]` 属性值内的括号与转义符，保证 `C[(note)]` 不误切树。
+/// 跳过 `[...]` 属性值内的括号与转义符，并在顶层忽略前导说明文本中的
+/// 普通括号（如 `(see http://...)`），仅把 `(\s*;` 视为博弈树起点。
 pub fn split_root_trees(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut depth = 0usize;
@@ -305,12 +321,16 @@ pub fn split_root_trees(text: &str) -> Vec<&str> {
             continue;
         }
         match b {
-            b'[' => in_value = true,
+            b'[' if depth > 0 => in_value = true,
             b'(' => {
                 if depth == 0 {
-                    start = Some(i);
+                    if is_root_tree_open(bytes, i) {
+                        start = Some(i);
+                        depth = 1;
+                    }
+                } else {
+                    depth += 1;
                 }
-                depth += 1;
             }
             b')' if depth > 0 => {
                 depth -= 1;
@@ -327,42 +347,24 @@ pub fn split_root_trees(text: &str) -> Vec<&str> {
         }
         i += 1;
     }
+    if depth > 0
+        && let Some(s) = start.take()
+    {
+        let slice = text[s..].trim();
+        if !slice.is_empty() {
+            out.push(slice);
+        }
+    }
     out
 }
 
-/// 读取棋谱文件并按以下优先级选定编码：`CA[...]` 声明（仅当无错解码时
-/// 采用）> BOM > 合法 UTF-8 > chardetng 检测。返回解码文本与所用编码。
+/// 读取棋谱文件并复用 [`super::decode_sgf_bytes_with_encoding`] 的统一解码管线：
+/// `BOM > 严格 UTF-8（含双重乱码修复）> 根节点 CA[] > 残损 UTF-8 拯救 > chardetng/CJK 启发式`。
 pub fn read_sgf_with_encoding(
     path: &Path,
 ) -> Result<(String, &'static encoding_rs::Encoding), CoreError> {
     let bytes = std::fs::read(path)?;
-    let encoding = detect_encoding(&bytes);
-    let (text, _) = encoding.decode_with_bom_removal(&bytes);
-    Ok((text.into_owned(), encoding))
-}
-
-fn detect_encoding(bytes: &[u8]) -> &'static encoding_rs::Encoding {
-    // 1. CA[] 声明优先：解码无错才采信（声明错了会损伤内容）
-    if let Some(label) = super::ascii_header_ca_label(bytes)
-        && let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
-    {
-        let (_, had_errors) = encoding.decode_without_bom_handling(bytes);
-        if !had_errors {
-            return encoding;
-        }
-    }
-    // 2. BOM
-    if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(bytes) {
-        return encoding;
-    }
-    // 3. 合法 UTF-8
-    if std::str::from_utf8(bytes).is_ok() {
-        return encoding_rs::UTF_8;
-    }
-    // 4. chardetng 检测（无 TLD 提示，UTF-8 保持候选）
-    let mut detector = chardetng::EncodingDetector::new();
-    detector.feed(bytes, true);
-    detector.guess(None, true)
+    Ok(super::decode_sgf_bytes_with_encoding(&bytes))
 }
 
 /// 按指定编码编码一段 SGF 文本的结果：`bytes` 是写入文件的字节

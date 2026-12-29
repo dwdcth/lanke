@@ -348,4 +348,33 @@ pub enum UserAction {
     OnboardingPrev,
     OnboardingSkip,
     OnboardingFinish,
+    // --- Phase 1 `kata-db` (fjall 3.x) game database ---
+    RefreshDb,
+    OpenDbGame {
+        game_id: u64,
+        edition_id: u16,
+    },
+    SwitchDbEdition(u16),
+    SaveCurrentToDb {
+        collection_name: Option<String>,
+        label: Option<String>,
+    },
+    ImportPathsToDb(Vec<PathBuf>),
+    MigrateLegacyRecordsToDb,
+    TrashDbGame(u64),
+    RestoreDbGame(u64),
+    PurgeDbGame(u64),
+    EmptyDbTrash,
+    ExportDbGameSgf {
+        game_id: u64,
+        edition_id: u16,
+        path: PathBuf,
+    },
+    UpdateDbGameMeta {
+        game_id: u64,
+        game_name: String,
+        pb: String,
+        pw: String,
+        event: String,
+    },
 }

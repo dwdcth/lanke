@@ -41,7 +41,7 @@ pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
 pub use rating::{BattleCardSnapshot, RatingControllerState};
-pub use records::RecordsControllerState;
+pub use records::{DbImportJobKind, PendingDbImportJob, RecordsControllerState};
 
 /// Error report for the engine-recovery dialog.
 #[derive(Debug, Clone)]

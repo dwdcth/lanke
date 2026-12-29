@@ -14,7 +14,7 @@ use crate::sgf::patch::{
 };
 
 /// 棋谱库收录的扩展名（小写比较）。
-const GAME_EXTENSIONS: &[&str] = &["sgf", "ngf", "gib", "zgf"];
+const GAME_EXTENSIONS: &[&str] = &["sgf", "mgt", "ngf", "gib", "zgf"];
 
 fn is_game_extension(name: &str) -> bool {
     let ext = name
@@ -701,7 +701,31 @@ fn sniff_root_properties(path: &Path) -> (String, String, String) {
     if file.by_ref().take(CAP).read_to_end(&mut bytes).is_err() {
         return empty;
     }
-    let first = parse(&bytes);
+    fn safe_slice(buf: &[u8]) -> &[u8] {
+        if buf.len() == CAP as usize {
+            // Trim trailing incomplete UTF-8 continuation bytes so CAP never splits a codepoint
+            let mut end = buf.len();
+            let mut back = 0usize;
+            while end > 0 && back < 4 && (buf[end - 1] & 0b1100_0000) == 0b1000_0000 {
+                end -= 1;
+                back += 1;
+            }
+            if end > 0 && back < 4 && buf[end - 1] >= 0xC0 {
+                let expected = if buf[end - 1] >= 0xF0 {
+                    4
+                } else if buf[end - 1] >= 0xE0 {
+                    3
+                } else {
+                    2
+                };
+                if back + 1 < expected {
+                    return &buf[..end - 1];
+                }
+            }
+        }
+        buf
+    }
+    let first = parse(safe_slice(&bytes));
     if bytes.len() == CAP as usize
         && (first.0.is_empty() || first.1.is_empty() || first.2.is_empty())
         && file

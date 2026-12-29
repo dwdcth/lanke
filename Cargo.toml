@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/kata-core",
+    "crates/kata-db",
     "crates/kata-engine",
     "crates/kata-ai",
     "crates/kata-ui",
@@ -12,10 +13,11 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.89"
+rust-version = "1.90"
 
 [workspace.dependencies]
 kata-core = { path = "crates/kata-core" }
+kata-db = { path = "crates/kata-db" }
 kata-engine = { path = "crates/kata-engine" }
 kata-ai = { path = "crates/kata-ai" }
 
@@ -36,3 +38,7 @@ tungstenite = { version = "0.24", default-features = false, features = ["handsha
 cpui = "0.4.3"
 png = "0.17"
 rodio = { version = "0.20", default-features = false, features = ["wav"] }
+fjall = "3.1.13"
+postcard = { version = "1.2", features = ["use-std"] }
+blake3 = "1.8"
+rayon = "1.12"
