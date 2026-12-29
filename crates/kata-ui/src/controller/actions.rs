@@ -952,6 +952,25 @@ impl AppController {
                 self.records.translation_view_mode = mode;
             }
             UserAction::ExportTranslatedSgf(path) => self.export_translated_sgf(&path),
+            UserAction::SetDojoUseDb(use_db) => self.set_dojo_use_db(use_db),
+            UserAction::SetDojoDbFilter {
+                pack_id,
+                topic,
+                page,
+            } => self.set_dojo_db_filter(pack_id, topic, page),
+            UserAction::OpenDbDojoProblem(dojo_id) => self.open_db_dojo_problem(dojo_id),
+            UserAction::ImportPathsToDbDojo(paths) => self.import_paths_to_db_dojo(&paths),
+            UserAction::StartDueDbDojoReview => self.start_due_db_dojo_review(),
+            UserAction::SetDbFilterOpening(op) => {
+                self.records.db_filter_opening = op;
+                self.refresh_db();
+            }
+            UserAction::SetDbPlayerStyleFilters {
+                filter_white,
+                era,
+                std19_only,
+            } => self.set_db_player_style_filters(filter_white, era, std19_only),
+            UserAction::CalibrateDbStyleBaseline => self.calibrate_db_style_baseline(),
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());

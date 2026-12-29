@@ -45,6 +45,7 @@ pub const SYS_DOJO_ITEM: u8 = b'J';
 pub const SYS_DOJO_TOPIC_IDX: u8 = b'j';
 pub const SYS_DOJO_DEDUP: u8 = b'H';
 pub const SYS_DOJO_PACK: u8 = b'k';
+pub const SYS_DOJO_DUE_IDX: u8 = b'u';
 
 // `GameMeta::flags` bit constants.
 pub const FLAG_HAS_COMMENTS: u32 = 1 << 0;
@@ -309,6 +310,20 @@ pub fn dojo_pack_key(pack_id: u32) -> [u8; 5] {
     k[0] = SYS_DOJO_PACK;
     k[1..5].copy_from_slice(&pack_id.to_be_bytes());
     k
+}
+
+#[inline]
+pub fn dojo_due_key(next_due_ms: u64, dojo_id: u64) -> [u8; 17] {
+    let mut k = [0u8; 17];
+    k[0] = SYS_DOJO_DUE_IDX;
+    k[1..9].copy_from_slice(&next_due_ms.to_be_bytes());
+    k[9..17].copy_from_slice(&dojo_id.to_be_bytes());
+    k
+}
+
+#[inline]
+pub fn dojo_due_range(max_due_ms: u64) -> ([u8; 17], [u8; 17]) {
+    (dojo_due_key(0, 0), dojo_due_key(max_due_ms, u64::MAX))
 }
 
 #[inline]

@@ -111,6 +111,17 @@ pub struct DojoControllerState {
     pub after_analyses: HashMap<NodeId, AnalysisData>,
     pub last_verdict: Option<DojoVerdict>,
     pub last_error: Option<String>,
+    // --- Phase 5 `fjall`-backed DB Dojo browser state ---
+    pub use_db_source: bool,
+    pub db_packs: Vec<kata_db::DojoPackMeta>,
+    pub db_selected_pack: Option<u32>,
+    pub db_topic_filter: Option<kata_core::DojoTopic>,
+    pub db_page: usize,
+    pub db_total_matching: usize,
+    pub db_total_all: usize,
+    pub db_page_items: Vec<kata_db::StoredDojoProblem>,
+    pub active_db_dojo_id: Option<u64>,
+    pub active_db_ai_judge_only: bool,
 }
 
 impl Default for DojoControllerState {
@@ -133,6 +144,16 @@ impl Default for DojoControllerState {
             after_analyses: HashMap::new(),
             last_verdict: None,
             last_error: None,
+            use_db_source: false,
+            db_packs: Vec::new(),
+            db_selected_pack: None,
+            db_topic_filter: None,
+            db_page: 0,
+            db_total_matching: 0,
+            db_total_all: 0,
+            db_page_items: Vec::new(),
+            active_db_dojo_id: None,
+            active_db_ai_judge_only: false,
         }
     }
 }
@@ -176,6 +197,190 @@ impl AppController {
                     format!("读取死活道场失败: {e}"),
                     format!("Failed to load dojo library: {e}"),
                 );
+            }
+        }
+        if self.dojo.use_db_source {
+            self.refresh_dojo_db();
+        } else if let Ok(db) = self.records_db()
+            && let Ok(total_all) = db.count_dojo_problems(None, None)
+        {
+            self.dojo.db_total_all = total_all;
+        }
+    }
+
+    pub(crate) fn refresh_dojo_db(&mut self) {
+        const PAGE_SIZE: usize = 50;
+        let Ok(db) = self.records_db() else {
+            return;
+        };
+        if let Ok(packs) = db.list_dojo_packs() {
+            self.dojo.db_packs = packs;
+        }
+        let total_all = db.count_dojo_problems(None, None).unwrap_or(0);
+        self.dojo.db_total_all = total_all;
+        let topic = self.dojo.db_topic_filter;
+        let pack_id = self.dojo.db_selected_pack;
+        let total = if topic.is_none() && pack_id.is_none() {
+            total_all
+        } else {
+            db.count_dojo_problems(topic, pack_id).unwrap_or(0)
+        };
+        let max_page = total.saturating_sub(1) / PAGE_SIZE;
+        if self.dojo.db_page > max_page {
+            self.dojo.db_page = max_page;
+        }
+        self.dojo.db_total_matching = total;
+        match db.list_dojo_problems(topic, pack_id, self.dojo.db_page * PAGE_SIZE, PAGE_SIZE) {
+            Ok(items) => self.dojo.db_page_items = items,
+            Err(e) => self.dojo.last_error = Some(e.to_string()),
+        }
+    }
+
+    pub(crate) fn set_dojo_use_db(&mut self, use_db: bool) {
+        self.dojo.use_db_source = use_db;
+        if use_db {
+            self.refresh_dojo_db();
+        }
+    }
+
+    pub(crate) fn set_dojo_db_filter(
+        &mut self,
+        pack_id: Option<u32>,
+        topic: Option<kata_core::DojoTopic>,
+        page: usize,
+    ) {
+        self.dojo.db_selected_pack = pack_id;
+        self.dojo.db_topic_filter = topic;
+        self.dojo.db_page = page;
+        self.refresh_dojo_db();
+    }
+
+    pub(crate) fn import_paths_to_db_dojo(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let db = match self.records_db() {
+            Ok(d) => d,
+            Err(e) => {
+                self.dojo.last_error = Some(e);
+                return;
+            }
+        };
+        if self.records.db_async_import {
+            self.records.db_import_epoch = self.records.db_import_epoch.wrapping_add(1);
+            let epoch = self.records.db_import_epoch;
+            self.records.db_importing = true;
+            self.dojo.last_error = None;
+            self.records.pending_db_import_job = Some(crate::controller::PendingDbImportJob {
+                epoch,
+                db,
+                kind: crate::controller::DbImportJobKind::DojoPaths(paths.to_vec()),
+            });
+            self.set_status_bi("正在后台导入题库…", "Importing dojo pack in background…");
+            return;
+        }
+        let mut total = kata_db::ImportReport::default();
+        for p in paths {
+            let pack = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("imported_dojo");
+            match kata_db::import_dojo_pack(&db, p, pack) {
+                Ok(r) => total.merge(r),
+                Err(e) => {
+                    total.skipped_broken += 1;
+                    if total.errors.len() < 32 {
+                        total.errors.push(format!("{}: {e}", p.display()));
+                    }
+                }
+            }
+        }
+        let _ = db.persist();
+        self.on_db_import_finished(self.records.db_import_epoch, Some(total), false, true, None);
+    }
+
+    pub(crate) fn start_due_db_dojo_review(&mut self) {
+        let Ok(db) = self.records_db() else {
+            return;
+        };
+        let now = now_unix_ms();
+        let due = db
+            .list_due_dojo_problems(now, self.dojo.db_topic_filter, self.dojo.db_selected_pack, 5)
+            .unwrap_or_default();
+        if let Some(first) = due.first() {
+            self.open_db_dojo_problem(first.dojo_id);
+            self.set_dojo_board_mode(true);
+        } else {
+            self.set_status_bi(
+                "当前筛选暂无待复习题目",
+                "No due problems matching current filter",
+            );
+        }
+    }
+
+    fn activate_loaded_dojo_problem(
+        &mut self,
+        problem: DojoProblem,
+        db_dojo_id: Option<u64>,
+        ai_judge_only: bool,
+    ) {
+        let tree = match parse_sgf(&problem.solution_tree_sgf) {
+            Ok(t) => t,
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
+                return;
+            }
+        };
+        let mut board = BoardState::new(problem.board_size);
+        let mut setup_err: Option<String> = None;
+        for mv in &problem.setup_stones {
+            if mv.coords.is_some()
+                && let Err(e) = board.play_move(*mv, &Ruleset::Chinese, true)
+            {
+                setup_err = Some(e.to_string());
+            }
+        }
+        let root = tree.root;
+        self.dojo.problem_epoch = self.dojo.problem_epoch.wrapping_add(1);
+        if self.dojo.pending_queries.len() > 64 {
+            let cur_epoch = self.dojo.problem_epoch;
+            self.dojo
+                .pending_queries
+                .retain(|_, p| p.problem_epoch == cur_epoch);
+        }
+        self.dojo.before_analyses.clear();
+        self.dojo.after_analyses.clear();
+        self.dojo.judging = false;
+        self.dojo.last_move_coord = None;
+        self.dojo.solution_node_count = tree.nodes.len();
+        self.dojo.active_tree = Some(tree);
+        self.dojo.active_node = root;
+        self.dojo.active_board = Some(board);
+        self.dojo.last_verdict = None;
+        self.dojo.last_error = setup_err;
+        self.dojo.active_db_dojo_id = db_dojo_id;
+        self.dojo.active_db_ai_judge_only = ai_judge_only;
+        self.dojo.active_problem = Some(problem);
+        self.bump_board();
+    }
+
+    pub(crate) fn open_db_dojo_problem(&mut self, dojo_id: u64) {
+        let Ok(db) = self.records_db() else {
+            return;
+        };
+        match db.get_dojo_problem(dojo_id) {
+            Ok(Some(item)) => {
+                self.activate_loaded_dojo_problem(
+                    item.problem,
+                    Some(item.dojo_id),
+                    item.ai_judge_only,
+                );
+            }
+            Ok(None) => {
+                self.dojo.last_error = Some(format!("未找到题目 #{dojo_id}"));
+            }
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
             }
         }
     }
@@ -312,6 +517,34 @@ impl AppController {
             return;
         };
         self.rate_dojo_problem(ReviewRating::Good);
+        if let Some(cur_did) = self.dojo.active_db_dojo_id {
+            if let Some(pos) = self
+                .dojo
+                .db_page_items
+                .iter()
+                .position(|item| item.dojo_id == cur_did)
+            {
+                if pos + 1 < self.dojo.db_page_items.len() {
+                    let next_did = self.dojo.db_page_items[pos + 1].dojo_id;
+                    self.open_db_dojo_problem(next_did);
+                    self.set_dojo_board_mode(true);
+                    return;
+                }
+                let next_page = self.dojo.db_page + 1;
+                let total_pages = self.dojo.db_total_matching.div_ceil(50);
+                if next_page < total_pages {
+                    self.dojo.db_page = next_page;
+                    self.refresh_dojo_db();
+                    if let Some(first) = self.dojo.db_page_items.first().map(|i| i.dojo_id) {
+                        self.open_db_dojo_problem(first);
+                        self.set_dojo_board_mode(true);
+                        return;
+                    }
+                }
+            }
+            self.start_due_db_dojo_review();
+            return;
+        }
         let now = now_unix_ms();
         let next_id = if cur_prob.topic == kata_core::DojoTopic::Classroom {
             let mut lessons: Vec<&DojoProblem> = self
@@ -429,48 +662,13 @@ impl AppController {
                 return;
             }
         };
-        let tree = match parse_sgf(&problem.solution_tree_sgf) {
-            Ok(t) => t,
-            Err(e) => {
-                self.dojo.last_error = Some(e.to_string());
-                return;
-            }
-        };
-        let mut board = BoardState::new(problem.board_size);
-        let mut setup_err: Option<String> = None;
-        for mv in &problem.setup_stones {
-            if mv.coords.is_some()
-                && let Err(e) = board.play_move(*mv, &Ruleset::Chinese, true)
-            {
-                setup_err = Some(e.to_string());
-            }
-        }
-        let root = tree.root;
-        self.dojo.problem_epoch = self.dojo.problem_epoch.wrapping_add(1);
-        // Keep in-flight `pending_queries` entries so late responses are still intercepted
-        // and dropped by `problem_epoch` instead of leaking into `self.game` (P0-1).
-        if self.dojo.pending_queries.len() > 64 {
-            let cur_epoch = self.dojo.problem_epoch;
-            self.dojo
-                .pending_queries
-                .retain(|_, p| p.problem_epoch == cur_epoch);
-        }
-        self.dojo.before_analyses.clear();
-        self.dojo.after_analyses.clear();
-        self.dojo.judging = false;
-        self.dojo.last_move_coord = None;
-        self.dojo.solution_node_count = tree.nodes.len();
-        self.dojo.active_tree = Some(tree);
-        self.dojo.active_node = root;
-        self.dojo.active_board = Some(board);
-        self.dojo.last_verdict = None;
-        self.dojo.last_error = setup_err;
-        self.dojo.active_problem = Some(problem);
-        self.bump_board();
+        self.activate_loaded_dojo_problem(problem, None, false);
     }
 
     pub(crate) fn reset_dojo_problem(&mut self) {
-        if let Some(id) = self.dojo.active_problem.as_ref().map(|p| p.id.clone()) {
+        if let Some(did) = self.dojo.active_db_dojo_id {
+            self.open_db_dojo_problem(did);
+        } else if let Some(id) = self.dojo.active_problem.as_ref().map(|p| p.id.clone()) {
             self.open_dojo_problem(&id);
         }
     }
@@ -892,13 +1090,25 @@ impl AppController {
             return;
         };
         prob.srs.review(rating, now_unix_ms());
-        let lib = self.dojo_library();
-        if let Err(e) = lib.save(&prob) {
-            self.dojo.last_error = Some(e.to_string());
-            return;
+        if let Some(did) = self.dojo.active_db_dojo_id {
+            let Ok(db) = self.records_db() else {
+                return;
+            };
+            if let Err(e) = db.update_dojo_srs(did, prob.srs.clone()) {
+                self.dojo.last_error = Some(e.to_string());
+                return;
+            }
+            self.dojo.active_problem = Some(prob);
+            self.refresh_dojo_db();
+        } else {
+            let lib = self.dojo_library();
+            if let Err(e) = lib.save(&prob) {
+                self.dojo.last_error = Some(e.to_string());
+                return;
+            }
+            self.dojo.active_problem = Some(prob);
+            self.refresh_dojo();
         }
-        self.dojo.active_problem = Some(prob);
-        self.refresh_dojo();
         self.set_status_bi(
             format!("已记录复习评分：{}", rating.label_zh()),
             format!("Recorded SRS rating: {:?}", rating),

@@ -295,7 +295,7 @@ impl WeightedMean {
     }
 }
 
-fn damped_z(mean: f64, norm: MetricNorm, n: u32, kappa: f64) -> f64 {
+pub(crate) fn damped_z(mean: f64, norm: MetricNorm, n: u32, kappa: f64) -> f64 {
     let damp = f64::from(n) / (f64::from(n) + kappa.max(0.0));
     damp * ((mean - norm.mean) / norm.std_dev.max(1e-4))
 }

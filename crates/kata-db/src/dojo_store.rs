@@ -5,8 +5,9 @@ use kata_core::{DojoProblem, DojoTopic, SrsCard};
 use crate::dedup::canonical_dojo_hash;
 use crate::error::{DbError, DbResult};
 use crate::schema::{
-    DojoPackMeta, SYS_DOJO_PACK, SYS_DOJO_TOPIC_IDX, StoredDojoProblem, dojo_dedup_key,
-    dojo_item_key, dojo_pack_key, dojo_topic_key,
+    DojoPackMeta, SYS_DOJO_DUE_IDX, SYS_DOJO_ITEM, SYS_DOJO_PACK, SYS_DOJO_TOPIC_IDX,
+    StoredDojoProblem, dojo_dedup_key, dojo_due_key, dojo_due_range, dojo_item_key,
+    dojo_pack_key, dojo_topic_key,
 };
 use crate::store::GoDatabase;
 
@@ -92,6 +93,10 @@ impl GoDatabase {
             }
             let dojo_id = self.alloc_dojo_id();
             let topic = topic_to_code(problem.topic);
+            let next_due_ms = problem.srs.next_due_ms;
+            let mut due_val = [0u8; 5];
+            due_val[0] = topic;
+            due_val[1..5].copy_from_slice(&pack_id.to_be_bytes());
             let stored = StoredDojoProblem {
                 dojo_id,
                 pack_id,
@@ -106,6 +111,7 @@ impl GoDatabase {
                 postcard::to_allocvec(&stored)?,
             );
             batch.insert(&self.ks_sys, dojo_topic_key(topic, pack_id, dojo_id), []);
+            batch.insert(&self.ks_sys, dojo_due_key(next_due_ms, dojo_id), due_val);
             batch.insert(&self.ks_sys, dojo_dedup_key(&hash), dojo_id.to_be_bytes());
             pending_hashes.insert(hash);
             out.push(Some(dojo_id));
@@ -191,9 +197,155 @@ impl GoDatabase {
         let mut item = self
             .get_dojo_problem(dojo_id)?
             .ok_or_else(|| DbError::NotFound(format!("dojo problem {dojo_id}")))?;
+        let old_due = item.problem.srs.next_due_ms;
+        let new_due = srs.next_due_ms;
+        let mut due_val = [0u8; 5];
+        due_val[0] = item.topic;
+        due_val[1..5].copy_from_slice(&item.pack_id.to_be_bytes());
         item.problem.srs = srs;
-        self.ks_sys
-            .insert(dojo_item_key(dojo_id), postcard::to_allocvec(&item)?)?;
+        let mut batch = self.db.batch();
+        if old_due != new_due {
+            batch.remove(&self.ks_sys, dojo_due_key(old_due, dojo_id));
+        }
+        batch.insert(&self.ks_sys, dojo_due_key(new_due, dojo_id), due_val);
+        batch.insert(
+            &self.ks_sys,
+            dojo_item_key(dojo_id),
+            postcard::to_allocvec(&item)?,
+        );
+        batch.commit()?;
         Ok(())
+    }
+
+    /// Ensure the `SYS_DOJO_DUE_IDX` secondary index is populated for legacy DBs
+    /// created before Phase 5 review fixes.
+    pub fn ensure_dojo_due_index(&self) -> DbResult<()> {
+        use std::sync::atomic::Ordering;
+        if self.stat_total_dojo.load(Ordering::SeqCst) == 0
+            || self.ks_sys.prefix([SYS_DOJO_DUE_IDX]).next().is_some()
+        {
+            return Ok(());
+        }
+        let _g = self.lock_write();
+        if self.ks_sys.prefix([SYS_DOJO_DUE_IDX]).next().is_some() {
+            return Ok(());
+        }
+        let mut batch = self.db.batch();
+        let mut pending = 0usize;
+        for guard in self.ks_sys.prefix([SYS_DOJO_ITEM]) {
+            let (k, v) = guard.into_inner()?;
+            if k.len() != 9 {
+                continue;
+            }
+            let Ok(item) = postcard::from_bytes::<StoredDojoProblem>(&v) else {
+                continue;
+            };
+            let mut due_val = [0u8; 5];
+            due_val[0] = item.topic;
+            due_val[1..5].copy_from_slice(&item.pack_id.to_be_bytes());
+            batch.insert(
+                &self.ks_sys,
+                dojo_due_key(item.problem.srs.next_due_ms, item.dojo_id),
+                due_val,
+            );
+            pending += 1;
+            if pending >= 2_000 {
+                batch.commit()?;
+                batch = self.db.batch();
+                pending = 0;
+            }
+        }
+        if pending > 0 {
+            batch.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Count dojo problems matching optional topic and pack filters.
+    /// `(None, None)` and `(None, Some(pack))` are O(1) counter/meta reads.
+    pub fn count_dojo_problems(
+        &self,
+        topic: Option<DojoTopic>,
+        pack_id: Option<u32>,
+    ) -> DbResult<usize> {
+        use std::sync::atomic::Ordering;
+        match (topic, pack_id) {
+            (None, None) => return Ok(self.stat_total_dojo.load(Ordering::SeqCst) as usize),
+            (None, Some(pid)) => {
+                return match self.ks_sys.get(dojo_pack_key(pid))? {
+                    Some(v) => {
+                        let pm: DojoPackMeta = postcard::from_bytes(&v)?;
+                        Ok(pm.problem_count as usize)
+                    }
+                    None => Ok(0),
+                };
+            }
+            (Some(_), _) => {}
+        }
+        let prefix: Vec<u8> = match (topic, pack_id) {
+            (Some(t), Some(pid)) => {
+                let mut p = Vec::with_capacity(6);
+                p.push(SYS_DOJO_TOPIC_IDX);
+                p.push(topic_to_code(t));
+                p.extend_from_slice(&pid.to_be_bytes());
+                p
+            }
+            (Some(t), None) => vec![SYS_DOJO_TOPIC_IDX, topic_to_code(t)],
+            (None, _) => unreachable!(),
+        };
+        let mut count = 0usize;
+        for guard in self.ks_sys.prefix(&prefix) {
+            let (k, _) = guard.into_inner()?;
+            if k.len() != 14 {
+                continue;
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Return due SRS dojo problems matching optional filters using the
+    /// `SYS_DOJO_DUE_IDX` secondary index (no silent `10_000` scan truncation).
+    pub fn list_due_dojo_problems(
+        &self,
+        now_ms: u64,
+        topic: Option<DojoTopic>,
+        pack_id: Option<u32>,
+        limit: usize,
+    ) -> DbResult<Vec<StoredDojoProblem>> {
+        self.ensure_dojo_due_index()?;
+        let cap = if limit == 0 { 50 } else { limit };
+        let topic_filter = topic.map(topic_to_code);
+        let (start, end) = dojo_due_range(now_ms);
+        let mut out = Vec::new();
+        for guard in self.ks_sys.range(start..=end) {
+            let (k, v) = guard.into_inner()?;
+            if k.len() != 17 || v.len() != 5 {
+                continue;
+            }
+            if let Some(tc) = topic_filter
+                && v[0] != tc
+            {
+                continue;
+            }
+            if let Some(pid) = pack_id {
+                let mut pb = [0u8; 4];
+                pb.copy_from_slice(&v[1..5]);
+                if u32::from_be_bytes(pb) != pid {
+                    continue;
+                }
+            }
+            let mut db_id = [0u8; 8];
+            db_id.copy_from_slice(&k[9..17]);
+            if let Some(item) = self.get_dojo_problem(u64::from_be_bytes(db_id))?
+                && item.problem.srs.is_due(now_ms)
+            {
+                out.push(item);
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 }

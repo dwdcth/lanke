@@ -5,6 +5,7 @@
 
 use cpui::{IconName, Style, TableColumn, Ui};
 use kata_ai::DojoVerdict;
+use kata_core::i18n::{FmtArg, tr_format};
 use kata_core::{DojoTopic, Move, ReviewRating};
 
 use crate::actions::UserAction;
@@ -18,6 +19,7 @@ use super::DLG_DOJO;
 /// Unconditionally polled file-dialog keys for Dojo SGF import and library folder picker.
 pub const FD_DOJO_IMPORT: &str = "dojo-import";
 pub const FD_DOJO_DIR: &str = "dojo-dir";
+pub const FD_DOJO_DB_IMPORT: &str = "dojo-db-import";
 
 #[derive(Debug, Clone, Default)]
 pub struct DojoDraft {
@@ -36,6 +38,283 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+                    // Source switcher: Local / Built-in vs Database (37k+ problems).
+                    let mut src_idx = usize::from(ctrl.dojo.use_db_source);
+                    let db_tab_lbl = tr_format(
+                        lang,
+                        "dojo:source_db",
+                        &[("n", FmtArg::Int(ctrl.dojo.db_total_all as i64))],
+                    );
+                    if ui.segmented(&mut src_idx).small().w_fill().children(|g| {
+                        g.item(0, tr_ui(lang, "dojo:source_local"));
+                        g.item(1, db_tab_lbl);
+                    }) {
+                        state.modals.dojo.selected_row = None;
+                        ctrl.dispatch(UserAction::SetDojoUseDb(src_idx == 1));
+                    }
+
+                    if ctrl.dojo.use_db_source {
+                        let is_importing = ctrl.records.db_importing;
+                        // Database Dojo browser (paginated 50/page, pack pills, topic filter, AI judge badge).
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "dojo:db_import_zip"))
+                                .icon(IconName::FolderOpen)
+                                .small()
+                                .primary()
+                                .disabled(is_importing)
+                                .clicked()
+                            {
+                                state.file.dojo_db_import_request = true;
+                            }
+                            if ui
+                                .button(tr_ui(lang, "dojo:review_today"))
+                                .icon(IconName::Play)
+                                .small()
+                                .disabled(is_importing)
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::StartDueDbDojoReview);
+                                if ctrl.dojo.board_mode {
+                                    ui.close_dialog(DLG_DOJO);
+                                }
+                            }
+                            if ui
+                                .button(tr_ui(lang, "records:refresh"))
+                                .icon(IconName::Refresh)
+                                .small()
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::RefreshDojo);
+                            }
+                        });
+
+                        if is_importing {
+                            ui.row()
+                                .w_fill()
+                                .px(8)
+                                .py(6)
+                                .gap(8)
+                                .items_center()
+                                .bg(t.muted)
+                                .border(1, t.border)
+                                .rounded(t.radius_sm)
+                                .children(|ui| {
+                                    ui.spinner();
+                                    ui.text(tr_ui(lang, "records:db_importing"))
+                                        .text_sm()
+                                        .muted();
+                                });
+                        }
+
+                        // Pack pills.
+                        let cur_pack = ctrl.dojo.db_selected_pack;
+                        let cur_topic = ctrl.dojo.db_topic_filter;
+                        let packs = ctrl.dojo.db_packs.clone();
+                        let mut next_pack: Option<Option<u32>> = None;
+                        ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "dojo:db_packs_all"))
+                                .small()
+                                .variant(if cur_pack.is_none() {
+                                    cpui::ButtonVariant::Primary
+                                } else {
+                                    cpui::ButtonVariant::Ghost
+                                })
+                                .clicked()
+                            {
+                                next_pack = Some(None);
+                            }
+                            for pm in &packs {
+                                let is_on = cur_pack == Some(pm.id);
+                                ui.key(format!("dojo-db-pk-{}", pm.id), |ui| {
+                                    if ui
+                                        .button(format!("{} ({})", pm.name, pm.problem_count))
+                                        .small()
+                                        .variant(if is_on {
+                                            cpui::ButtonVariant::Primary
+                                        } else {
+                                            cpui::ButtonVariant::Ghost
+                                        })
+                                        .clicked()
+                                    {
+                                        next_pack = Some(Some(pm.id));
+                                    }
+                                });
+                            }
+                        });
+                        if let Some(pk) = next_pack {
+                            state.modals.dojo.selected_row = None;
+                            ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                pack_id: pk,
+                                topic: cur_topic,
+                                page: 0,
+                            });
+                        }
+
+                        // Topic filter.
+                        let mut topic_idx = match cur_topic {
+                            Some(DojoTopic::LifeDeath) => 1usize,
+                            Some(DojoTopic::Tesuji) => 2,
+                            Some(DojoTopic::Endgame) => 3,
+                            Some(DojoTopic::Ko) => 4,
+                            _ => 0,
+                        };
+                        if ui.segmented(&mut topic_idx).small().w_fill().children(|g| {
+                            g.item(0, tr_ui(lang, "dojo:filter_all"));
+                            g.item(1, DojoTopic::LifeDeath.label_zh());
+                            g.item(2, DojoTopic::Tesuji.label_zh());
+                            g.item(3, DojoTopic::Endgame.label_zh());
+                            g.item(4, DojoTopic::Ko.label_zh());
+                        }) {
+                            let next_topic = match topic_idx {
+                                1 => Some(DojoTopic::LifeDeath),
+                                2 => Some(DojoTopic::Tesuji),
+                                3 => Some(DojoTopic::Endgame),
+                                4 => Some(DojoTopic::Ko),
+                                _ => None,
+                            };
+                            state.modals.dojo.selected_row = None;
+                            ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                pack_id: cur_pack,
+                                topic: next_topic,
+                                page: 0,
+                            });
+                        }
+
+                        if let Some(err) = ctrl.dojo.last_error.clone() {
+                            ui.text(err).selectable().text_sm().text_color(t.danger);
+                        }
+
+                        let items = ctrl.dojo.db_page_items.clone();
+                        if items.is_empty() {
+                            ui.container(
+                                Style::column()
+                                    .w_fill()
+                                    .h(140)
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(t.muted)
+                                    .border(1, t.border)
+                                    .rounded(t.radius),
+                            )
+                            .children(|ui| {
+                                ui.text(tr_ui(lang, "dojo:db_empty")).text_sm().muted();
+                            });
+                        } else {
+                            let col_title = tr_ui(lang, "dojo:col_title");
+                            let col_topic = tr_ui(lang, "dojo:col_topic");
+                            let col_rank = tr_ui(lang, "dojo:col_rank");
+                            let col_status = tr_ui(lang, "dojo:col_status");
+                            let col_ops = tr_ui(lang, "records:col_ops");
+                            let mastered_label = tr_ui(lang, "dojo:status_mastered");
+                            let pending_label = tr_ui(lang, "dojo:status_due");
+                            let ai_badge = tr_ui(lang, "dojo:db_ai_judge");
+                            let open_label = tr_ui(lang, "records:open");
+                            let columns = [
+                                TableColumn::new(&col_title),
+                                TableColumn::new(&col_topic).w(84.0),
+                                TableColumn::new(&col_rank).w(50.0),
+                                TableColumn::new(&col_status).w(152.0),
+                                TableColumn::new(&col_ops).w(64.0),
+                            ];
+                            let row_h = 34.0;
+                            let table_h = ((items.len() as f32) * row_h + 36.0).clamp(150.0, 320.0);
+                            let active_did = ctrl.dojo.active_db_dojo_id;
+                            let mut pending_open_db: Option<u64> = None;
+                            let mut selected = state
+                                .modals
+                                .dojo
+                                .selected_row
+                                .filter(|&i| i < items.len());
+                            let table_resp = ui
+                                .table(&columns, items.len())
+                                .h(table_h)
+                                .row_height(row_h)
+                                .selected(&mut selected)
+                                .show(|row, idx| {
+                                    let it = &items[idx];
+                                    let p = &it.problem;
+                                    let is_active = active_did == Some(it.dojo_id);
+                                    row.cell(|ui| {
+                                        ui.key(format!("ddb-t-{}", it.dojo_id), |ui| {
+                                            let txt = ui.text(p.title.clone()).text_sm().truncate();
+                                            if is_active {
+                                                txt.text_color(t.accent).font_semibold();
+                                            }
+                                        });
+                                    });
+                                    row.cell(|ui| {
+                                        table_badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
+                                    });
+                                    row.text(p.rank_label.clone()).text_sm().mono();
+                                    row.cell(|ui| {
+                                        ui.row().gap(3).items_center().children(|ui| {
+                                            if p.srs.reps > 0 {
+                                                table_badge_pill(ui, &mastered_label, t.success, t.foreground);
+                                            } else {
+                                                table_badge_pill(ui, &pending_label, t.warning, t.foreground);
+                                            }
+                                            if it.ai_judge_only {
+                                                table_badge_pill(ui, &ai_badge, t.accent, t.foreground);
+                                            }
+                                        });
+                                    });
+                                    row.cell(|ui| {
+                                        ui.key(format!("ddb-o-{}", it.dojo_id), |ui| {
+                                            if ui.button(&open_label).small().clicked() {
+                                                pending_open_db = Some(it.dojo_id);
+                                            }
+                                        });
+                                    });
+                                });
+                            state.modals.dojo.selected_row = selected;
+                            if pending_open_db.is_none()
+                                && let Some(idx) = table_resp.activated()
+                                && let Some(it) = items.get(idx)
+                            {
+                                pending_open_db = Some(it.dojo_id);
+                            }
+                            if let Some(did) = pending_open_db {
+                                ctrl.dispatch(UserAction::OpenDbDojoProblem(did));
+                                ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+                                ui.close_dialog(DLG_DOJO);
+                            }
+
+                            // Pagination footer.
+                            let total = ctrl.dojo.db_total_matching;
+                            let pages = total.div_ceil(50).max(1);
+                            let page = ctrl.dojo.db_page.min(pages - 1);
+                            let info = tr_format(
+                                lang,
+                                "dojo:db_page_info",
+                                &[
+                                    ("page", FmtArg::Int((page + 1) as i64)),
+                                    ("pages", FmtArg::Int(pages as i64)),
+                                    ("total", FmtArg::Int(total as i64)),
+                                ],
+                            );
+                            ui.row().w_fill().gap(6).items_center().justify_center().children(|ui| {
+                                if ui.button("‹").small().ghost().disabled(page == 0).clicked() {
+                                    state.modals.dojo.selected_row = None;
+                                    ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                        pack_id: cur_pack,
+                                        topic: cur_topic,
+                                        page: page.saturating_sub(1),
+                                    });
+                                }
+                                ui.text(info).text_sm().mono().muted();
+                                if ui.button("›").small().ghost().disabled(page + 1 >= pages).clicked() {
+                                    state.modals.dojo.selected_row = None;
+                                    ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                        pack_id: cur_pack,
+                                        topic: cur_topic,
+                                        page: page + 1,
+                                    });
+                                }
+                            });
+                        }
+                    } else {
                     // Toolbar: badges + import / folder / board mode / extract / refresh (flows cleanly at 760px).
                     let lesson_total = ctrl
                         .dojo
@@ -331,6 +610,7 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         ctrl.dispatch(UserAction::OpenDojoProblem(id));
                         ctrl.dispatch(UserAction::SetDojoBoardMode(true));
                         ui.close_dialog(DLG_DOJO);
+                    }
                     }
 
                     // Active problem solver panel.

@@ -70,6 +70,7 @@ pub enum AppMsg {
         epoch: u64,
         report: Option<kata_db::ImportReport>,
         is_migration: bool,
+        is_dojo: bool,
         error: Option<String>,
     },
     TranslationFinished {

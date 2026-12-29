@@ -1,6 +1,7 @@
 //! Pure-Rust Go game-record & dojo database engine (`fjall` 3.1.13 + LZ4 + KV separation).
 
 pub mod aggregator;
+pub mod analytics;
 pub mod dedup;
 pub mod dojo_store;
 pub mod error;
@@ -17,6 +18,9 @@ pub mod translation;
 pub use aggregator::{
     MetricNorm, PlayerStyleProfile, StyleBaseline, StyleQueryConfig, StyleTag,
     aggregate_player_style, calibrate_baseline_from_keyspace, combine_z, z_to_percentile,
+};
+pub use analytics::{
+    CareerBucket, HeadToHeadReport, OpeningStat, PlayerAnalyticsBundle, PlayerGameProfileStats,
 };
 pub use dedup::{GameFingerprints, canonical_dojo_hash, compute_fingerprints, detect_lang_hint};
 pub use error::{DbError, DbResult};

@@ -82,6 +82,8 @@ pub struct FileUiState {
     /// P1-1: one-shot triggers for dojo SGF collection import & directory selection.
     pub dojo_import_request: bool,
     pub dojo_dir_request: bool,
+    /// Phase 5: one-shot trigger for bulk ZIP/folder import into `fjall` dojo store.
+    pub dojo_db_import_request: bool,
 }
 
 impl Default for AppUiState {
@@ -523,6 +525,14 @@ impl KataApp {
             self.controller
                 .dispatch(crate::actions::UserAction::SetDojoDir(dir.clone()));
         }
+        if let Some(paths) = ui.file_dialog_result(modals::dojo::FD_DOJO_DB_IMPORT)
+            && !paths.is_empty()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ImportPathsToDbDojo(
+                    paths.to_vec(),
+                ));
+        }
         // Phase C: unconditional polling for battle card PNG export.
         if let Some(paths) = ui.file_dialog_result(modals::battle_card::FD_EXPORT_BATTLE_CARD)
             && let Some(p) = paths.first()
@@ -659,6 +669,14 @@ impl KataApp {
                 modals::dojo::FD_DOJO_DIR,
                 cpui::FileDialog::open_folder()
                     .title(crate::i18n::tr_ui(lang, "dojo:dir_title")),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.dojo_db_import_request) {
+            ui.show_file_dialog(
+                modals::dojo::FD_DOJO_DB_IMPORT,
+                cpui::FileDialog::open_files()
+                    .title(crate::i18n::tr_ui(lang, "dojo:db_import_zip"))
+                    .filter("ZIP/SGF", &["zip", "sgf"]),
             );
         }
         if std::mem::take(&mut self.ui.file.export_battle_card_request) {
@@ -1495,6 +1513,10 @@ impl KataApp {
                 job.kind,
                 crate::controller::DbImportJobKind::MigrateLegacy { .. }
             );
+            let is_dojo = matches!(
+                job.kind,
+                crate::controller::DbImportJobKind::DojoPaths(_)
+            );
             let bus_err = bus.clone();
             let spawned = std::thread::Builder::new()
                 .name("db-import".into())
@@ -1516,6 +1538,26 @@ impl KataApp {
                                 }
                                 Ok(total)
                             }
+                            crate::controller::DbImportJobKind::DojoPaths(paths) => {
+                                let mut total = kata_db::ImportReport::default();
+                                for p in paths {
+                                    let pack = p
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("imported_dojo");
+                                    match kata_db::import_dojo_pack(&job.db, &p, pack) {
+                                        Ok(rep) => total.merge(rep),
+                                        Err(e) => {
+                                            total.skipped_broken += 1;
+                                            if total.errors.len() < 32 {
+                                                total.errors.push(format!("{}: {e}", p.display()));
+                                            }
+                                        }
+                                    }
+                                }
+                                let _ = job.db.persist();
+                                Ok(total)
+                            }
                             crate::controller::DbImportJobKind::MigrateLegacy {
                                 root,
                                 collection_name,
@@ -1532,18 +1574,21 @@ impl KataApp {
                             epoch,
                             report: Some(report),
                             is_migration,
+                            is_dojo,
                             error: None,
                         }),
                         Ok(Err(e)) => bus.send(AppMsg::DbImportFinished {
                             epoch,
                             report: None,
                             is_migration,
+                            is_dojo,
                             error: Some(e),
                         }),
                         Err(_) => bus.send(AppMsg::DbImportFinished {
                             epoch,
                             report: None,
                             is_migration,
+                            is_dojo,
                             error: Some("background import panicked".into()),
                         }),
                     }
@@ -1553,6 +1598,7 @@ impl KataApp {
                     epoch,
                     report: None,
                     is_migration,
+                    is_dojo,
                     error: Some(format!("failed to spawn import thread: {e}")),
                 });
             }
@@ -2189,10 +2235,11 @@ impl App for KataApp {
                     epoch,
                     report,
                     is_migration,
+                    is_dojo,
                     error,
                 } => {
                     self.controller
-                        .on_db_import_finished(epoch, report, is_migration, error);
+                        .on_db_import_finished(epoch, report, is_migration, is_dojo, error);
                 }
                 AppMsg::TranslationFinished {
                     epoch,

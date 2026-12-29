@@ -391,4 +391,21 @@ pub enum UserAction {
     CancelGameTranslation,
     SetTranslationViewMode(kata_db::TranslationViewMode),
     ExportTranslatedSgf(PathBuf),
+    // --- Phase 5 DB Dojo browser & expanded player analytics ---
+    SetDojoUseDb(bool),
+    SetDojoDbFilter {
+        pack_id: Option<u32>,
+        topic: Option<kata_core::DojoTopic>,
+        page: usize,
+    },
+    OpenDbDojoProblem(u64),
+    ImportPathsToDbDojo(Vec<PathBuf>),
+    StartDueDbDojoReview,
+    SetDbFilterOpening(Option<u16>),
+    SetDbPlayerStyleFilters {
+        filter_white: Option<bool>,
+        era: u8,
+        std19_only: bool,
+    },
+    CalibrateDbStyleBaseline,
 }

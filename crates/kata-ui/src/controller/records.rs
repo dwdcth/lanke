@@ -26,6 +26,7 @@ pub struct PendingTranslationJob {
 #[derive(Debug)]
 pub enum DbImportJobKind {
     Paths(Vec<PathBuf>),
+    DojoPaths(Vec<PathBuf>),
     MigrateLegacy {
         root: PathBuf,
         collection_name: String,
@@ -39,7 +40,7 @@ pub struct PendingDbImportJob {
     pub kind: DbImportJobKind,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RecordsControllerState {
     /// Override directory injected by headless tests; falls back to
     /// `config.records.dir` or `<data_dir>/records`.
@@ -91,6 +92,69 @@ pub struct RecordsControllerState {
     /// Canonical `mainline_sig` of the currently opened/saved DB edition (P1-1: prevents
     /// trial moves or branch edits from polluting DB L2 stats).
     pub db_edition_sig: Option<String>,
+    // --- Phase 5 opening filter & expanded player analytics ---
+    pub db_filter_opening: Option<u16>,
+    pub db_player_filter_white: Option<bool>,
+    /// `0=All, 1=2020+, 2=2010s, 3=2000s, 4=<2000`
+    pub db_player_era: u8,
+    pub db_player_std19_only: bool,
+    pub db_player_h2h: Option<kata_db::HeadToHeadReport>,
+    pub db_player_openings: Vec<kata_db::OpeningStat>,
+    pub db_player_trend: Vec<kata_db::CareerBucket>,
+    pub db_player_game_stats: Option<kata_db::PlayerGameProfileStats>,
+}
+
+impl Default for RecordsControllerState {
+    fn default() -> Self {
+        Self {
+            dir_override: None,
+            entries: Vec::new(),
+            trash_entries: Vec::new(),
+            active_name: None,
+            loaded_sig: None,
+            last_error: None,
+            db: None,
+            db_items: Vec::new(),
+            db_trash: Vec::new(),
+            db_collections: Vec::new(),
+            db_stats: kata_db::DbStats::default(),
+            active_db_game: None,
+            active_editions: Vec::new(),
+            last_import_report: None,
+            db_query_text: String::new(),
+            db_filter_collection: None,
+            db_filter_player: None,
+            db_filter_commented: false,
+            db_filter_board: None,
+            db_importing: false,
+            db_import_epoch: 0,
+            pending_db_import_job: None,
+            db_async_import: false,
+            legacy_migrated_done: false,
+            db_player_query: String::new(),
+            db_players: Vec::new(),
+            db_selected_player: None,
+            db_compare_player: None,
+            db_selected_profile: None,
+            db_compare_profile: None,
+            active_translation: None,
+            translation_view_mode: kata_db::TranslationViewMode::default(),
+            translating: false,
+            translation_epoch: 0,
+            translation_cancel: Arc::new(AtomicBool::new(false)),
+            pending_translation_job: None,
+            last_l2_backfilled: None,
+            db_edition_sig: None,
+            db_filter_opening: None,
+            db_player_filter_white: None,
+            db_player_era: 0,
+            db_player_std19_only: true,
+            db_player_h2h: None,
+            db_player_openings: Vec::new(),
+            db_player_trend: Vec::new(),
+            db_player_game_stats: None,
+        }
+    }
 }
 
 impl AppController {
@@ -137,6 +201,7 @@ impl AppController {
             text: self.records.db_query_text.clone(),
             collection_id: self.records.db_filter_collection,
             player_id: self.records.db_filter_player,
+            opening_code: self.records.db_filter_opening,
             only_commented: self.records.db_filter_commented,
             board_size: self.records.db_filter_board,
             limit: 500,
@@ -160,54 +225,111 @@ impl AppController {
             self.records.db_stats = stats;
         }
         self.records.db_players = db.list_players(&self.records.db_player_query, 150);
-        let cfg = kata_db::StyleQueryConfig::default();
-        self.records.db_selected_profile = self
-            .records
-            .db_selected_player
-            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
-        self.records.db_compare_profile = self
-            .records
-            .db_compare_player
-            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.refresh_player_analytics();
+    }
+
+    pub fn active_style_query_config(&self) -> kata_db::StyleQueryConfig {
+        let date_range = match self.records.db_player_era {
+            1 => Some((20_200_101, 20_991_231)),
+            2 => Some((20_100_101, 20_191_231)),
+            3 => Some((20_000_101, 20_091_231)),
+            4 => Some((1, 19_991_231)),
+            _ => None,
+        };
+        kata_db::StyleQueryConfig {
+            filter_white: self.records.db_player_filter_white,
+            std19_only: self.records.db_player_std19_only,
+            date_range,
+            ..kata_db::StyleQueryConfig::default()
+        }
+    }
+
+    pub(crate) fn refresh_player_analytics(&mut self) {
+        let Ok(db) = self.records_db() else {
+            self.records.db_selected_profile = None;
+            self.records.db_compare_profile = None;
+            self.records.db_player_h2h = None;
+            self.records.db_player_openings.clear();
+            self.records.db_player_trend.clear();
+            self.records.db_player_game_stats = None;
+            return;
+        };
+        let cfg = self.active_style_query_config();
+        let sel = self.records.db_selected_player;
+        let cmp = self.records.db_compare_player;
+        self.records.db_selected_profile =
+            sel.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.records.db_compare_profile =
+            cmp.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        if let Some(pid) = sel
+            && let Ok(bundle) = db.player_analytics_bundle(pid, cmp, &cfg)
+        {
+            self.records.db_player_h2h = bundle.h2h;
+            self.records.db_player_openings = bundle.openings;
+            self.records.db_player_trend = bundle.trend;
+            self.records.db_player_game_stats = Some(bundle.game_stats);
+        } else {
+            self.records.db_player_h2h = None;
+            self.records.db_player_openings.clear();
+            self.records.db_player_trend.clear();
+            self.records.db_player_game_stats = None;
+        }
     }
 
     pub(crate) fn refresh_db_players(&mut self) {
         let Ok(db) = self.records_db() else { return };
         self.records.db_players = db.list_players(&self.records.db_player_query, 150);
-        let cfg = kata_db::StyleQueryConfig::default();
-        self.records.db_selected_profile = self
-            .records
-            .db_selected_player
-            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
-        self.records.db_compare_profile = self
-            .records
-            .db_compare_player
-            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+    }
+
+    pub(crate) fn set_db_player_style_filters(
+        &mut self,
+        filter_white: Option<bool>,
+        era: u8,
+        std19_only: bool,
+    ) {
+        self.records.db_player_filter_white = filter_white;
+        self.records.db_player_era = era;
+        self.records.db_player_std19_only = std19_only;
+        self.refresh_player_analytics();
+    }
+
+    pub(crate) fn calibrate_db_style_baseline(&mut self) {
+        let Ok(db) = self.records_db() else { return };
+        match db.calibrate_style_baseline() {
+            Ok(_) => {
+                if let Err(e) = db.persist() {
+                    self.records.last_error = Some(e.to_string());
+                }
+                self.refresh_player_analytics();
+                self.set_status_bi(
+                    "已根据当前棋库校准风格百分位基准",
+                    "Calibrated style percentile baseline from database",
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(
+                    "校准基准失败，请查看日志",
+                    "Failed to calibrate baseline; check logs",
+                );
+            }
+        }
     }
 
     pub(crate) fn select_db_player(&mut self, player_id: Option<u32>) {
         self.records.db_selected_player = player_id;
-        let Ok(db) = self.records_db() else {
-            self.records.db_selected_profile = None;
-            return;
-        };
-        let cfg = kata_db::StyleQueryConfig::default();
-        self.records.db_selected_profile =
-            player_id.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.refresh_player_analytics();
     }
 
     pub(crate) fn compare_db_player(&mut self, player_id: Option<u32>) {
         self.records.db_compare_player = player_id;
-        let Ok(db) = self.records_db() else {
-            self.records.db_compare_profile = None;
-            return;
-        };
-        let cfg = kata_db::StyleQueryConfig::default();
-        self.records.db_compare_profile =
-            player_id.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.refresh_player_analytics();
     }
 
     pub(crate) fn filter_db_by_player(&mut self, player_id: Option<u32>) {
+        if self.records.db_filter_player != player_id {
+            self.records.db_filter_opening = None;
+        }
         self.records.db_filter_player = player_id;
         self.refresh_db();
     }
@@ -682,7 +804,7 @@ impl AppController {
                 }
             }
         }
-        self.on_db_import_finished(self.records.db_import_epoch, Some(total), false, None);
+        self.on_db_import_finished(self.records.db_import_epoch, Some(total), false, false, None);
     }
 
     pub(crate) fn migrate_legacy_records_to_db(&mut self) {
@@ -714,13 +836,20 @@ impl AppController {
         }
         match kata_db::migrate_legacy_records_into(&db, &legacy_root, &coll_name) {
             Ok(rep) => {
-                self.on_db_import_finished(self.records.db_import_epoch, Some(rep), true, None);
+                self.on_db_import_finished(
+                    self.records.db_import_epoch,
+                    Some(rep),
+                    true,
+                    false,
+                    None,
+                );
             }
             Err(e) => {
                 self.on_db_import_finished(
                     self.records.db_import_epoch,
                     None,
                     true,
+                    false,
                     Some(e.to_string()),
                 );
             }
@@ -732,12 +861,45 @@ impl AppController {
         epoch: u64,
         report: Option<kata_db::ImportReport>,
         is_migration: bool,
+        is_dojo: bool,
         error: Option<String>,
     ) {
         if epoch != self.records.db_import_epoch {
             return;
         }
         self.records.db_importing = false;
+        if is_dojo {
+            self.dojo.use_db_source = true;
+            if let Some(err) = error {
+                self.dojo.last_error = Some(err.clone());
+                self.set_status_bi(
+                    format!("题库导入失败: {err}"),
+                    format!("Dojo DB import failed: {err}"),
+                );
+                return;
+            }
+            if let Some(total) = report {
+                if let Some(first_err) = total.errors.first() {
+                    self.dojo.last_error = Some(first_err.clone());
+                } else {
+                    self.dojo.last_error = None;
+                }
+                self.refresh_dojo_db();
+                self.set_status_bi(
+                    format!(
+                        "题库导入完成：新增 {} · 去重 {} · 跳过 {}",
+                        total.inserted, total.dedup_raw, total.skipped_broken
+                    ),
+                    format!(
+                        "Dojo DB import done: +{} · {} dedup · {} skipped",
+                        total.inserted, total.dedup_raw, total.skipped_broken
+                    ),
+                );
+            } else {
+                self.refresh_dojo_db();
+            }
+            return;
+        }
         if let Some(err) = error {
             self.records.last_error = Some(err.clone());
             self.set_status_bi(
@@ -1798,6 +1960,121 @@ mod db_tests {
         ctrl.dispatch(UserAction::TrashDbGame(gid));
         assert!(ctrl.records.last_l2_backfilled.is_none());
         assert!(ctrl.records.db_edition_sig.is_none());
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_db_dojo_and_player_analytics_controller() {
+        let dir = temp_dir("p5_ui");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+        let db = ctrl.records_db().unwrap();
+
+        // Seed 2 DB dojo problems and exercise filter + open + SRS rate.
+        let pid = db.create_or_get_dojo_pack("Classic", true).unwrap();
+        let d1 = db
+            .ingest_dojo_problem(
+                pid,
+                kata_core::DojoProblem {
+                    id: "p1".into(),
+                    title: "Corner Tsumego".into(),
+                    topic: kata_core::DojoTopic::LifeDeath,
+                    rank_label: "3d".into(),
+                    board_size: kata_core::BoardSize::square(9),
+                    first_player: kata_core::Color::Black,
+                    komi: 0.0,
+                    roi: None,
+                    setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, 2, 2)],
+                    solution_tree_sgf: "(;GM[1]SZ[9];B[cd]C[【正解】])".into(),
+                    source_note: String::new(),
+                    source_game_gen: None,
+                    lesson_brief: None,
+                    srs: kata_core::SrsCard::default(),
+                },
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        ctrl.dispatch(UserAction::SetDojoUseDb(true));
+        assert!(ctrl.dojo.use_db_source);
+        assert_eq!(ctrl.dojo.db_total_all, 1);
+        assert_eq!(ctrl.dojo.db_page_items.len(), 1);
+        ctrl.dispatch(UserAction::OpenDbDojoProblem(d1));
+        assert_eq!(ctrl.dojo.active_db_dojo_id, Some(d1));
+        assert!(ctrl.dojo.active_db_ai_judge_only);
+        ctrl.dispatch(UserAction::RateDojoProblem(kata_core::ReviewRating::Good));
+        assert_eq!(
+            db.get_dojo_problem(d1).unwrap().unwrap().problem.srs.reps,
+            1
+        );
+
+        // Seed games for Shin (1) vs Ke (28) and verify H2H, openings, trend, profile, calibrate.
+        for (date, re, ds) in [
+            ("2019-01-10", "B+R", ";B[pd];W[dp];B[pp];W[dd]"),
+            ("2024-02-20", "W+1.5", ";B[pd];W[dp];B[qp];W[dd]"),
+        ] {
+            let s = format!("(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[{date}]RE[{re}]{ds})");
+            let t = kata_core::parse_sgf(&s).unwrap();
+            db.ingest_game(
+                kata_db::PreparedGame::from_tree(&t, s.as_bytes(), s.clone(), kata_db::GameSource::ImportFile, "g".into()),
+                None,
+            )
+            .unwrap();
+        }
+        ctrl.dispatch(UserAction::SelectDbPlayer(Some(1)));
+        ctrl.dispatch(UserAction::CompareDbPlayer(Some(28)));
+        assert_eq!(ctrl.records.db_player_h2h.as_ref().unwrap().total_games, 2);
+        assert!(!ctrl.records.db_player_openings.is_empty());
+        assert_eq!(ctrl.records.db_player_trend.len(), 2);
+        assert_eq!(ctrl.records.db_player_game_stats.as_ref().unwrap().games, 2);
+
+        // Era filter narrows to 2020+ (only 2024 game).
+        ctrl.dispatch(UserAction::SetDbPlayerStyleFilters {
+            filter_white: None,
+            era: 1,
+            std19_only: true,
+        });
+        assert_eq!(ctrl.records.db_player_h2h.as_ref().unwrap().total_games, 1);
+        ctrl.dispatch(UserAction::CalibrateDbStyleBaseline);
+
+        // Opening filter narrows DB game list; switching player clears it (P1-5).
+        let op = ctrl.records.db_player_openings[0].opening_code;
+        ctrl.dispatch(UserAction::SetDbFilterOpening(Some(op)));
+        assert!(ctrl.records.db_items.iter().all(|it| it.meta.opening_code == op));
+        ctrl.dispatch(UserAction::FilterDbByPlayer(Some(28)));
+        assert_eq!(ctrl.records.db_filter_opening, None);
+
+        // Empty due review path sets status cleanly without opening a problem.
+        ctrl.dojo.active_db_dojo_id = None;
+        ctrl.dispatch(UserAction::StartDueDbDojoReview);
+        assert_eq!(ctrl.dojo.active_db_dojo_id, None);
+        assert!(
+            ctrl.status_message.contains("待复习") || ctrl.status_message.contains("No due"),
+            "unexpected empty-due status: {:?}",
+            ctrl.status_message
+        );
+
+        // Async dojo DB import queues DojoPaths job instead of blocking UI thread (P0-1).
+        ctrl.records.db_async_import = true;
+        ctrl.dispatch(UserAction::ImportPathsToDbDojo(vec![dir.join("dummy.zip")]));
+        assert!(ctrl.records.db_importing);
+        let job = ctrl.records.pending_db_import_job.take().expect("dojo job queued");
+        assert!(matches!(job.kind, DbImportJobKind::DojoPaths(_)));
+        ctrl.on_db_import_finished(
+            job.epoch,
+            Some(kata_db::ImportReport {
+                inserted: 5,
+                dedup_raw: 1,
+                ..kata_db::ImportReport::default()
+            }),
+            false,
+            true,
+            None,
+        );
+        assert!(!ctrl.records.db_importing);
+        assert!(ctrl.dojo.use_db_source);
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);

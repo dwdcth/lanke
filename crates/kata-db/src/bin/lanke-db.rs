@@ -18,6 +18,9 @@ fn usage() -> ! {
          \x20 lanke-db players <db_dir> [query]\n\
          \x20 lanke-db profile <db_dir> <player_id>\n\
          \x20 lanke-db calibrate <db_dir>\n\
+         \x20 lanke-db h2h <db_dir> <player_a> <player_b>\n\
+         \x20 lanke-db openings <db_dir> <player_id>\n\
+         \x20 lanke-db trend <db_dir> <player_id>\n\
          \x20 lanke-db export <db_dir> <game_id> <out.sgf> [--edition <id>]"
     );
     std::process::exit(2);
@@ -198,6 +201,89 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        "h2h" => {
+            if args.len() != 4 {
+                usage();
+            }
+            let a: u32 = args[2].parse().unwrap_or_else(|_| usage());
+            let b: u32 = args[3].parse().unwrap_or_else(|_| usage());
+            let fmt_date = |d: u32| -> String {
+                if d == 0 {
+                    "-".into()
+                } else {
+                    format!("{:04}-{:02}-{:02}", d / 10_000, (d / 100) % 100, d % 100)
+                }
+            };
+            match db.head_to_head(a, b, &StyleQueryConfig::default()) {
+                Ok(r) => println!(
+                    "h2h #{a} vs #{b}: total={} {}-{} (draws={}) B:{}-{} W:{}-{} avg_moves={:.1} dates={}..{} top_openings={:?}",
+                    r.total_games,
+                    r.a_wins,
+                    r.b_wins,
+                    r.draws,
+                    r.a_as_black_wins,
+                    r.a_as_black_losses,
+                    r.a_as_white_wins,
+                    r.a_as_white_losses,
+                    r.avg_moves,
+                    fmt_date(r.first_date),
+                    fmt_date(r.last_date),
+                    r.top_openings
+                ),
+                Err(e) => {
+                    eprintln!("h2h failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "openings" => {
+            if args.len() != 3 {
+                usage();
+            }
+            let pid: u32 = args[2].parse().unwrap_or_else(|_| usage());
+            if db.get_player(pid).is_none() {
+                eprintln!("player #{pid} not found in registry");
+            }
+            match db.player_opening_report(pid, &StyleQueryConfig::default()) {
+                Ok(list) => {
+                    for o in list {
+                        println!(
+                            "op={}\tgames={}\tW={}\tL={}\tD={}\tB={}/{}\tW={}/{}",
+                            o.opening_code, o.games, o.wins, o.losses, o.draws,
+                            o.black_wins, o.as_black, o.white_wins, o.as_white
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("openings failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "trend" => {
+            if args.len() != 3 {
+                usage();
+            }
+            let pid: u32 = args[2].parse().unwrap_or_else(|_| usage());
+            if db.get_player(pid).is_none() {
+                eprintln!("player #{pid} not found in registry");
+            }
+            match db.player_career_trend(pid, None, &StyleQueryConfig::default()) {
+                Ok(list) => {
+                    for b in list {
+                        println!(
+                            "{}-{}:\tgames={}\tWR={:.1}%\tterr={:.1}\taggr={:.1}\tmod={:.1}\tflex={:.1}\tavg_mv={:.1}",
+                            b.start_year, b.end_year, b.games, b.winrate_pct,
+                            b.territory, b.aggression, b.modern_opening, b.flexibility, b.avg_moves
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("trend failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "export" => {
             if args.len() < 4 {
                 usage();

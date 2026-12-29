@@ -2181,3 +2181,208 @@ fn visual_45_db_badges() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn visual_46_dojo_db_browser() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis46-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let p1 = db.create_or_get_dojo_pack("101books_22k_cn", false).unwrap();
+    let p2 = db.create_or_get_dojo_pack("lee_changho_selected", true).unwrap();
+    for i in 0..8u8 {
+        let topic = match i % 4 {
+            0 => kata_core::DojoTopic::LifeDeath,
+            1 => kata_core::DojoTopic::Tesuji,
+            2 => kata_core::DojoTopic::Endgame,
+            _ => kata_core::DojoTopic::Ko,
+        };
+        let pk = if i < 5 { p1 } else { p2 };
+        db.ingest_dojo_problem(
+            pk,
+            kata_core::DojoProblem {
+                id: format!("db-{i}"),
+                title: format!("Classic Problem #{i:03} — Corner Life & Death"),
+                topic,
+                rank_label: if i < 5 { "3k" } else { "5d" }.into(),
+                board_size: kata_core::BoardSize::square(9),
+                first_player: kata_core::Color::Black,
+                komi: 0.0,
+                roi: None,
+                setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, i % 7, i / 2 + 1)],
+                solution_tree_sgf: "(;GM[1]SZ[9];B[cd]C[【正解】])".into(),
+                source_note: String::new(),
+                source_game_gen: None,
+                lesson_brief: None,
+                srs: kata_core::SrsCard {
+                    reps: if i % 3 == 0 { 1 } else { 0 },
+                    ..kata_core::SrsCard::default()
+                },
+            },
+            i >= 5,
+        )
+        .unwrap();
+    }
+    ctrl.dispatch(crate::actions::UserAction::SetDojoUseDb(true));
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Dojo);
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("46_dojo_db_browser.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn visual_47_players_h2h_and_trend() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis47-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    for (idx, (date, re, ds)) in [
+        ("2016-04-01", "B+R", ";B[pd];W[dp];B[pp];W[dd]"),
+        ("2018-08-15", "W+2.5", ";B[pd];W[dp];B[qp];W[dd]"),
+        ("2020-11-02", "B+5.5", ";B[pd];W[dp];B[pp];W[dd]"),
+        ("2022-05-19", "B+R", ";B[pd];W[dp];B[qp];W[dd]"),
+        ("2024-09-10", "W+R", ";B[pd];W[dp];B[pp];W[dd]"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut s = format!("(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[{date}]RE[{re}]{ds}");
+        let cols = b"abcdefghjklmnopqrst";
+        for k in 0..32usize {
+            let c = cols[(k + idx) % 15] as char;
+            let r = (b'a' + ((k / 15) * 3 + 1) as u8) as char;
+            let col = if k % 2 == 0 { "B" } else { "W" };
+            let mv = format!("{c}{r}");
+            if !["pd", "dp", "pp", "qp", "dd"].contains(&mv.as_str()) {
+                s.push_str(&format!(";{col}[{mv}]"));
+            }
+        }
+        s.push(')');
+        let t = kata_core::parse_sgf(&s).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(&t, s.as_bytes(), s.clone(), kata_db::GameSource::ImportFile, format!("g{idx}")),
+            None,
+        )
+        .unwrap();
+    }
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(Some(1)));
+    ctrl.dispatch(crate::actions::UserAction::CompareDbPlayer(Some(28)));
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("47_players_h2h_and_trend.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Full-height Players tab snapshot confirming the Career Trend sparkline renders
+/// cleanly (not clipped below the fold) with colored curves (P1-4).
+#[test]
+fn visual_47b_players_full_analytics() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis47b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    for (idx, (date, re, ds)) in [
+        ("2016-04-01", "B+R", ";B[pd];W[dp];B[pp];W[dd]"),
+        ("2018-08-15", "W+2.5", ";B[pd];W[dp];B[qp];W[dd]"),
+        ("2020-11-02", "B+5.5", ";B[pd];W[dp];B[pp];W[dd]"),
+        ("2022-05-19", "B+R", ";B[pd];W[dp];B[qp];W[dd]"),
+        ("2024-09-10", "W+R", ";B[pd];W[dp];B[pp];W[dd]"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut s = format!("(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[{date}]RE[{re}]{ds}");
+        let cols = b"abcdefghjklmnopqrst";
+        for k in 0..32usize {
+            let c = cols[(k + idx) % 15] as char;
+            let r = (b'a' + ((k / 15) * 3 + 1) as u8) as char;
+            let col = if k % 2 == 0 { "B" } else { "W" };
+            let mv = format!("{c}{r}");
+            if !["pd", "dp", "pp", "qp", "dd"].contains(&mv.as_str()) {
+                s.push_str(&format!(";{col}[{mv}]"));
+            }
+        }
+        s.push(')');
+        let t = kata_core::parse_sgf(&s).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(&t, s.as_bytes(), s.clone(), kata_db::GameSource::ImportFile, format!("g{idx}")),
+            None,
+        )
+        .unwrap();
+    }
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(Some(1)));
+    ctrl.dispatch(crate::actions::UserAction::CompareDbPlayer(Some(28)));
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 1040.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snap = target.snapshot();
+    // Verify colored trend curve pixels exist inside the right-sheet sparkline band.
+    let mut teal_or_amber = 0usize;
+    for y in 740..920usize {
+        for x in 650..1300usize {
+            let px = snap.pixels[y * 1360 + x];
+            let r = (px >> 16) & 0xFF;
+            let g = (px >> 8) & 0xFF;
+            let b = px & 0xFF;
+            if (g > r + 40 && b > r + 30) || (r > b + 60 && g > b + 30) {
+                teal_or_amber += 1;
+            }
+        }
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("47b_players_full_analytics.png"),
+        1360,
+        1040,
+        &snap.pixels,
+    );
+    assert!(
+        teal_or_amber > 120,
+        "expected Career Trend sparkline curves in 47b PNG, got only {teal_or_amber} colored pixels"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

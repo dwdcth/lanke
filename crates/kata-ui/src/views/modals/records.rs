@@ -479,6 +479,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 // Filter pills & stats bar for GoDatabase
                 let db_filter_active = ctrl.records.db_filter_collection.is_some()
                     || ctrl.records.db_filter_player.is_some()
+                    || ctrl.records.db_filter_opening.is_some()
                     || ctrl.records.db_filter_commented
                     || ctrl.records.db_filter_board.is_some();
                 let show_db_table = !ctrl.records.db_items.is_empty()
@@ -524,7 +525,8 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         let all_active = !ctrl.records.db_filter_commented
                             && ctrl.records.db_filter_board.is_none()
                             && ctrl.records.db_filter_collection.is_none()
-                            && ctrl.records.db_filter_player.is_none();
+                            && ctrl.records.db_filter_player.is_none()
+                            && ctrl.records.db_filter_opening.is_none();
                         if ui
                             .button(tr_ui(lang, "records:db_filter_all"))
                             .small()
@@ -535,7 +537,23 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ctrl.records.db_filter_board = None;
                             ctrl.records.db_filter_collection = None;
                             ctrl.records.db_filter_player = None;
+                            ctrl.records.db_filter_opening = None;
                             filter_changed = true;
+                        }
+                        if let Some(op) = ctrl.records.db_filter_opening {
+                            let op_name = kata_db::opening_i18n_key(op)
+                                .map(|k| tr_ui(lang, k))
+                                .unwrap_or_else(|| format!("#{op}"));
+                            if ui
+                                .button(format!("{op_name} ×"))
+                                .small()
+                                .variant(ButtonVariant::Primary)
+                                .tooltip(tr_ui(lang, "records:db_filter_opening_clear"))
+                                .clicked()
+                            {
+                                ctrl.records.db_filter_opening = None;
+                                filter_changed = true;
+                            }
                         }
                         if let Some(pid) = ctrl.records.db_filter_player {
                             let pname = ctrl
@@ -1219,6 +1237,55 @@ fn db_players_tab(
         }
     });
 
+    // Style filters (Color, Era) + one-click Welford baseline calibration.
+    ui.flow().w_fill().gap(6).items_center().children(|ui| {
+        let mut color_idx = match ctrl.records.db_player_filter_white {
+            Some(false) => 1usize,
+            Some(true) => 2,
+            None => 0,
+        };
+        if ui.segmented(&mut color_idx).small().children(|g| {
+            g.item(0, tr_ui(lang, "style:filter_all"));
+            g.item(1, tr_ui(lang, "style:filter_black"));
+            g.item(2, tr_ui(lang, "style:filter_white"));
+        }) {
+            let next_w = match color_idx {
+                1 => Some(false),
+                2 => Some(true),
+                _ => None,
+            };
+            ctrl.dispatch(UserAction::SetDbPlayerStyleFilters {
+                filter_white: next_w,
+                era: ctrl.records.db_player_era,
+                std19_only: ctrl.records.db_player_std19_only,
+            });
+        }
+        let mut era_idx = usize::from(ctrl.records.db_player_era);
+        if ui.segmented(&mut era_idx).small().children(|g| {
+            g.item(0, tr_ui(lang, "style:era_all"));
+            g.item(1, tr_ui(lang, "style:era_2020"));
+            g.item(2, tr_ui(lang, "style:era_2010s"));
+            g.item(3, tr_ui(lang, "style:era_2000s"));
+            g.item(4, tr_ui(lang, "style:era_pre2000"));
+        }) {
+            ctrl.dispatch(UserAction::SetDbPlayerStyleFilters {
+                filter_white: ctrl.records.db_player_filter_white,
+                era: era_idx as u8,
+                std19_only: ctrl.records.db_player_std19_only,
+            });
+        }
+        ui.spacer();
+        if ui
+            .button(tr_ui(lang, "style:calibrate_btn"))
+            .icon(IconName::Refresh)
+            .small()
+            .ghost()
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::CalibrateDbStyleBaseline);
+        }
+    });
+
     let players = ctrl.records.db_players.clone();
     let sel_pid = ctrl.records.db_selected_player;
     let cmp_pid = ctrl.records.db_compare_player;
@@ -1255,7 +1322,7 @@ fn db_players_tab(
             TableColumn::new(&col_ops).w(170.0),
         ];
         let row_h = 34.0;
-        let table_h = ((players.len() as f32) * row_h + 36.0).clamp(150.0, 260.0);
+        let table_h = ((players.len() as f32) * row_h + 36.0).clamp(108.0, 148.0);
         let mut selected = state
             .modals
             .records
@@ -1510,6 +1577,206 @@ fn db_players_tab(
                     });
                 });
             });
+
+            // Phase 5: L2 3-stage ACPL strip (shown once KataGo data exists).
+            if prof.opening_acpl.is_some()
+                || prof.middlegame_acpl.is_some()
+                || prof.endgame_acpl.is_some()
+            {
+                let fmt_acpl = |v: Option<f32>| {
+                    v.map_or("-".to_string(), |x| format!("{x:.2}"))
+                };
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "style:acpl_title"))
+                        .text_sm()
+                        .font_semibold();
+                    ui.text(format!(
+                        "{}: {} · {}: {} · {}: {}",
+                        tr_ui(lang, "style:acpl_open"),
+                        fmt_acpl(prof.opening_acpl),
+                        tr_ui(lang, "style:acpl_mid"),
+                        fmt_acpl(prof.middlegame_acpl),
+                        tr_ui(lang, "style:acpl_end"),
+                        fmt_acpl(prof.endgame_acpl),
+                    ))
+                    .selectable()
+                    .text_sm()
+                    .mono();
+                });
+            }
+
+            // Phase 5: Game-length & win-method profile strip.
+            if let Some(gs) = ctrl.records.db_player_game_stats.as_ref()
+                && gs.games > 0
+            {
+                ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(format!(
+                        "{} {}/{}",
+                        tr_ui(lang, "style:profile_resign"),
+                        gs.resign_wins,
+                        gs.resign_losses
+                    ))
+                    .selectable()
+                    .text_sm()
+                    .mono()
+                    .muted();
+                    ui.text(format!(
+                        "{} {}/{}",
+                        tr_ui(lang, "style:profile_counted"),
+                        gs.counted_wins,
+                        gs.counted_losses
+                    ))
+                    .selectable()
+                    .text_sm()
+                    .mono()
+                    .muted();
+                    ui.text(format!(
+                        "{} {}/{}",
+                        tr_ui(lang, "style:profile_close"),
+                        gs.close_wins,
+                        gs.close_losses
+                    ))
+                    .selectable()
+                    .text_sm()
+                    .mono()
+                    .muted();
+                    if gs.avg_moves > 0.0 {
+                        ui.text(format!(
+                            "{} {:.0}",
+                            tr_ui(lang, "style:profile_avg_moves"),
+                            gs.avg_moves
+                        ))
+                        .selectable()
+                        .text_sm()
+                        .mono()
+                        .muted();
+                    }
+                });
+            }
+
+            // Phase 5: Head-to-Head matchup card when comparing two players.
+            if let Some(h2h) = ctrl.records.db_player_h2h.clone()
+                && h2h.total_games > 0
+            {
+                let rec_str = tr_format(
+                    lang,
+                    "style:h2h_record",
+                    &[
+                        ("a", FmtArg::Int(i64::from(h2h.a_wins))),
+                        ("b", FmtArg::Int(i64::from(h2h.b_wins))),
+                        ("d", FmtArg::Int(i64::from(h2h.draws))),
+                    ],
+                );
+                let split_str = tr_format(
+                    lang,
+                    "style:h2h_splits",
+                    &[
+                        ("bw", FmtArg::Int(i64::from(h2h.a_as_black_wins))),
+                        ("bl", FmtArg::Int(i64::from(h2h.a_as_black_losses))),
+                        ("ww", FmtArg::Int(i64::from(h2h.a_as_white_wins))),
+                        ("wl", FmtArg::Int(i64::from(h2h.a_as_white_losses))),
+                    ],
+                );
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(8)
+                        .gap(4)
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(t.radius_sm),
+                )
+                .children(|ui| {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "style:h2h_title"))
+                            .text_sm()
+                            .font_semibold();
+                        badge_pill(ui, &rec_str, t.accent, t.foreground);
+                        ui.text(split_str).selectable().text_sm().mono().muted();
+                        ui.spacer();
+                        // Recent form pills (latest first).
+                        ui.row().gap(2).items_center().children(|ui| {
+                            for (i, &(_, _, res)) in h2h.recent_results.iter().take(10).enumerate() {
+                                let (ch, col) = match res {
+                                    1 => ("W", t.success),
+                                    -1 => ("L", t.danger),
+                                    0 => ("D", t.muted_foreground),
+                                    _ => ("?", t.muted_foreground),
+                                };
+                                ui.key(format!("h2h-r-{i}"), |ui| {
+                                    table_badge_pill(ui, ch, col, t.foreground);
+                                });
+                            }
+                        });
+                    });
+                });
+            }
+
+            // Phase 5: Top 5 openings with click-to-jump into Tab 0 filtered by player + opening.
+            let ops = ctrl.records.db_player_openings.clone();
+            if !ops.is_empty() {
+                let mut jump_opening: Option<u16> = None;
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "style:openings_title"))
+                        .text_sm()
+                        .font_semibold();
+                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                        for st in ops.iter().take(5) {
+                            let label = kata_db::opening_i18n_key(st.opening_code)
+                                .map(|k| tr_ui(lang, k))
+                                .unwrap_or_else(|| format!("#{}", st.opening_code));
+                            let decided = st.wins + st.losses;
+                            let btn_lbl = if decided > 0 {
+                                let wr = ((st.wins as f32 / decided as f32) * 100.0).round() as i32;
+                                format!("{label} {} ({wr}%)", st.games)
+                            } else {
+                                format!("{label} {} (—)", st.games)
+                            };
+                            ui.key(format!("op-chip-{}", st.opening_code), |ui| {
+                                if ui.button(btn_lbl).small().ghost().clicked() {
+                                    jump_opening = Some(st.opening_code);
+                                }
+                            });
+                        }
+                    });
+                });
+                if let Some(op_code) = jump_opening {
+                    state.modals.records.tab = 0;
+                    state.modals.records.selected_library = None;
+                    ctrl.records.db_filter_player = Some(prof.player_id);
+                    ctrl.dispatch(UserAction::SetDbFilterOpening(Some(op_code)));
+                }
+            }
+
+            // Phase 5: Career trend sparkline (requires >= 2 era buckets).
+            if ctrl.records.db_player_trend.len() >= 2 {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "style:trend_title"))
+                            .text_sm()
+                            .font_semibold();
+                        ui.text(format!("■ {}", tr_ui(lang, "stats:winrate")))
+                            .text_size(10.0)
+                            .text_color(t.accent);
+                        ui.text(format!("■ {}", tr_ui(lang, "style:axis_modern")))
+                            .text_size(10.0)
+                            .text_color(t.warning);
+                        ui.text(format!("■ {}", tr_ui(lang, "style:axis_aggression")))
+                            .text_size(10.0)
+                            .text_color(t.danger);
+                    });
+                    super::style_radar::paint_career_trend_chart(
+                        ui,
+                        ctrl.records.db_player_trend.clone(),
+                        t.accent,
+                        t.warning,
+                        t.danger,
+                        t.muted_foreground.alpha(0.45),
+                        t.foreground,
+                        t.surface,
+                    );
+                });
+            }
         });
     }
 }
