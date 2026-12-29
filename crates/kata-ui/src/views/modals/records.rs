@@ -5,6 +5,7 @@
 //! clearing note fields (no `!draft.is_empty()` guard).
 
 use cpui::{ButtonVariant, IconName, Style, TableColumn, Ui};
+use kata_core::i18n::{FmtArg, tr_format};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -33,7 +34,7 @@ pub struct RecordsDraft {
     pub note_draft: String,
     pub black_draft: String,
     pub white_draft: String,
-    /// 0 = local library (`GoDatabase` / legacy fallback), 1 = trash, 2 = FoxWQ, 3 = collections.
+    /// 0 = local library (`GoDatabase` / legacy fallback), 1 = trash, 2 = FoxWQ, 3 = collections, 4 = players.
     pub tab: usize,
     pub fox_query: String,
     pub fox_opponent: String,
@@ -46,6 +47,10 @@ pub struct RecordsDraft {
     pub search_dirty_since: Option<std::time::Instant>,
     pub confirm_purge_db_id: Option<u64>,
     pub confirm_empty_db_trash: bool,
+    pub player_search: String,
+    pub bind_alias_draft: String,
+    pub selected_player_row: Option<usize>,
+    pub player_search_dirty_since: Option<std::time::Instant>,
 }
 
 impl RecordsDraft {
@@ -61,6 +66,10 @@ impl RecordsDraft {
         self.search_dirty_since = None;
         self.confirm_purge_db_id = None;
         self.confirm_empty_db_trash = false;
+        self.player_search.clear();
+        self.bind_alias_draft.clear();
+        self.selected_player_row = None;
+        self.player_search_dirty_since = None;
         self.tab = 0;
     }
 }
@@ -251,9 +260,15 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     tr_ui(lang, "records:db_tab_collections"),
                     ctrl.records.db_collections.len()
                 );
+                let players_label = format!(
+                    "{} ({})",
+                    tr_ui(lang, "records:db_tab_players"),
+                    ctrl.records.db_stats.total_players
+                );
                 let switched = ui.segmented(&mut tab).small().w_fill().children(|g| {
                     g.item(0, lib_label);
                     g.item(3, coll_label);
+                    g.item(4, players_label);
                     g.item(1, trash_label);
                     g.item(2, fox_label);
                 });
@@ -262,6 +277,9 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     state.modals.records.selected_library = None;
                     state.modals.records.confirm_purge_db_id = None;
                     state.modals.records.confirm_empty_db_trash = false;
+                    if tab == 4 && ctrl.records.db_players.is_empty() {
+                        ctrl.dispatch(UserAction::RefreshDbPlayers);
+                    }
                 }
 
                 // Inline edition switcher when the active DB game has multiple editions.
@@ -290,7 +308,9 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 }
 
-                if state.modals.records.tab == 3 {
+                if state.modals.records.tab == 4 {
+                    db_players_tab(ui, ctrl, state, lang);
+                } else if state.modals.records.tab == 3 {
                     db_collections_tab(ui, ctrl, state, lang);
                 } else if state.modals.records.tab == 2 {
                     fox_records_tab(ui, ctrl, state, lang);
@@ -458,6 +478,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
 
                 // Filter pills & stats bar for GoDatabase
                 let db_filter_active = ctrl.records.db_filter_collection.is_some()
+                    || ctrl.records.db_filter_player.is_some()
                     || ctrl.records.db_filter_commented
                     || ctrl.records.db_filter_board.is_some();
                 let show_db_table = !ctrl.records.db_items.is_empty()
@@ -498,10 +519,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
 
                 if show_db_table {
                     let mut filter_changed = false;
+                    let mut clear_player_filter = false;
                     ui.flow().w_fill().gap(4).items_center().children(|ui| {
                         let all_active = !ctrl.records.db_filter_commented
                             && ctrl.records.db_filter_board.is_none()
-                            && ctrl.records.db_filter_collection.is_none();
+                            && ctrl.records.db_filter_collection.is_none()
+                            && ctrl.records.db_filter_player.is_none();
                         if ui
                             .button(tr_ui(lang, "records:db_filter_all"))
                             .small()
@@ -511,7 +534,25 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ctrl.records.db_filter_commented = false;
                             ctrl.records.db_filter_board = None;
                             ctrl.records.db_filter_collection = None;
+                            ctrl.records.db_filter_player = None;
                             filter_changed = true;
+                        }
+                        if let Some(pid) = ctrl.records.db_filter_player {
+                            let pname = ctrl
+                                .records
+                                .db
+                                .as_ref()
+                                .and_then(|db| db.get_player(pid))
+                                .map(|e| e.resolve_name(lang).to_string())
+                                .unwrap_or_else(|| format!("#{pid}"));
+                            if ui
+                                .button(format!("{pname} ×"))
+                                .small()
+                                .variant(ButtonVariant::Primary)
+                                .clicked()
+                            {
+                                clear_player_filter = true;
+                            }
                         }
                         if ui
                             .button(tr_ui(lang, "records:db_filter_commented"))
@@ -546,6 +587,10 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .mono()
                         .muted();
                     });
+                    if clear_player_filter {
+                        ctrl.records.db_filter_player = None;
+                        filter_changed = true;
+                    }
                     if filter_changed {
                         state.modals.records.selected_library = None;
                         ctrl.dispatch(UserAction::RefreshDb);
@@ -876,11 +921,11 @@ fn db_games_table(
     let col_tags = tr_ui(lang, "records:col_tags");
     let col_ops = tr_ui(lang, "records:col_ops");
     let columns = [
-        TableColumn::new(&col_players).w(170.0),
+        TableColumn::new(&col_players).w(158.0),
         TableColumn::new(&col_note),
         TableColumn::new(&col_date).w(86.0),
-        TableColumn::new(&col_tags).w(156.0),
-        TableColumn::new(&col_ops).w(116.0),
+        TableColumn::new(&col_tags).w(148.0),
+        TableColumn::new(&col_ops).w(144.0),
     ];
     let row_h = 34.0;
     let table_h = ((items.len() as f32) * row_h + 36.0).clamp(180.0, 420.0);
@@ -915,12 +960,17 @@ fn db_games_table(
                 ("", "") => format!("#{}", m.game_id),
                 (b, w) => format!("{b} / {w}"),
             };
-            let title = if !m.event.is_empty() {
+            let base_title = if !m.event.is_empty() {
                 m.event.clone()
             } else if !m.game_name.is_empty() {
                 m.game_name.clone()
             } else {
                 format!("{}×{} · {}", m.board_x, m.board_y, m.move_count)
+            };
+            let title = if let Some(op_key) = kata_db::opening_i18n_key(m.opening_code) {
+                format!("[{}] {base_title}", tr_ui(lang, op_key))
+            } else {
+                base_title
             };
             let date_str = if m.played_date > 0 {
                 let y = m.played_date / 10_000;
@@ -1111,6 +1161,341 @@ fn db_collections_tab(
         state.modals.records.tab = 0;
         state.modals.records.selected_library = None;
         ctrl.dispatch(UserAction::RefreshDb);
+    }
+}
+
+fn db_players_tab(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: kata_core::Lang,
+) {
+    let t = ui.theme();
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        let prev = state.modals.records.player_search.clone();
+        let submitted = ui
+            .text_input(&mut state.modals.records.player_search)
+            .w_fill()
+            .placeholder(tr_ui(lang, "records:db_player_search"))
+            .submitted();
+        if state.modals.records.player_search != prev {
+            state.modals.records.player_search_dirty_since = Some(std::time::Instant::now());
+            state.modals.records.selected_player_row = None;
+        }
+        let search_btn = ui.button("").icon(IconName::Search).small().ghost().clicked();
+        let elapsed = state
+            .modals
+            .records
+            .player_search_dirty_since
+            .is_some_and(|t0| t0.elapsed() >= std::time::Duration::from_millis(250));
+        if submitted || search_btn || elapsed {
+            state.modals.records.player_search_dirty_since = None;
+            ctrl.records.db_player_query = state.modals.records.player_search.clone();
+            ctrl.dispatch(UserAction::RefreshDbPlayers);
+        }
+        if ctrl.records.db_compare_player.is_some()
+            && ui
+                .button(tr_ui(lang, "records:db_player_clear_compare"))
+                .small()
+                .ghost()
+                .clicked()
+        {
+            ctrl.dispatch(UserAction::CompareDbPlayer(None));
+        }
+    });
+
+    let players = ctrl.records.db_players.clone();
+    let sel_pid = ctrl.records.db_selected_player;
+    let cmp_pid = ctrl.records.db_compare_player;
+    let mut pending_select: Option<u32> = None;
+    let mut pending_compare: Option<u32> = None;
+    let mut pending_filter: Option<u32> = None;
+
+    if players.is_empty() {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .h(140)
+                .items_center()
+                .justify_center()
+                .gap(6)
+                .bg(t.muted)
+                .border(1, t.border)
+                .rounded(t.radius),
+        )
+        .children(|ui| {
+            ui.text(tr_ui(lang, "records:empty")).text_sm().muted();
+        });
+    } else {
+        let col_name = tr_ui(lang, "records:db_tab_players");
+        let col_country = tr_ui(lang, "records:db_col_country");
+        let col_games = tr_ui(lang, "records:db_col_games");
+        let col_ops = tr_ui(lang, "records:col_ops");
+        let cmp_lbl = tr_ui(lang, "records:db_player_compare");
+        let games_lbl = tr_ui(lang, "records:db_player_filter_games");
+        let columns = [
+            TableColumn::new(&col_name),
+            TableColumn::new(&col_country).w(72.0),
+            TableColumn::new(&col_games).w(60.0),
+            TableColumn::new(&col_ops).w(170.0),
+        ];
+        let row_h = 34.0;
+        let table_h = ((players.len() as f32) * row_h + 36.0).clamp(150.0, 260.0);
+        let mut selected = state
+            .modals
+            .records
+            .selected_player_row
+            .filter(|&i| i < players.len());
+        let table_resp = ui
+            .table(&columns, players.len())
+            .h(table_h)
+            .row_height(row_h)
+            .selected(&mut selected)
+            .show(|row, idx| {
+                let entry = &players[idx];
+                let pid = entry.entity.player_id;
+                let is_sel = sel_pid == Some(pid);
+                let is_cmp = cmp_pid == Some(pid);
+                row.cell(|ui| {
+                    ui.key(format!("pl-name-{pid}"), |ui| {
+                        let lbl = ui.text(entry.entity.resolve_name(lang)).text_sm().truncate();
+                        if is_sel {
+                            lbl.text_color(t.accent).font_semibold();
+                        }
+                    });
+                });
+                row.text(if entry.entity.country.is_empty() {
+                    "-"
+                } else {
+                    entry.entity.country.as_str()
+                })
+                .text_sm()
+                .mono()
+                .muted();
+                row.text(entry.game_count.to_string()).text_sm().mono();
+                row.cell(|ui| {
+                    ui.key(format!("pl-op-{pid}"), |ui| {
+                        ui.row().gap(4).items_center().children(|ui| {
+                            let cbtn = ui.button(&cmp_lbl).small();
+                            let c_clicked = if is_cmp {
+                                cbtn.primary().clicked()
+                            } else {
+                                cbtn.ghost().clicked()
+                            };
+                            if c_clicked {
+                                pending_compare = Some(pid);
+                            }
+                            if ui.button(&games_lbl).small().ghost().clicked() {
+                                pending_filter = Some(pid);
+                            }
+                        });
+                    });
+                });
+            });
+        state.modals.records.selected_player_row = selected;
+        if pending_compare.is_none()
+            && pending_filter.is_none()
+            && let Some(idx) = table_resp.activated().or(selected)
+            && let Some(entry) = players.get(idx)
+            && sel_pid != Some(entry.entity.player_id)
+        {
+            pending_select = Some(entry.entity.player_id);
+        }
+    }
+
+    if let Some(pid) = pending_select {
+        ctrl.dispatch(UserAction::SelectDbPlayer(Some(pid)));
+    }
+    if let Some(pid) = pending_compare {
+        let next = if cmp_pid == Some(pid) { None } else { Some(pid) };
+        ctrl.dispatch(UserAction::CompareDbPlayer(next));
+    }
+    if let Some(pid) = pending_filter {
+        state.modals.records.tab = 0;
+        state.modals.records.selected_library = None;
+        ctrl.dispatch(UserAction::FilterDbByPlayer(Some(pid)));
+    }
+
+    // Selected player 6-axis style radar card + alias binding.
+    if let Some(prof) = ctrl.records.db_selected_profile.clone() {
+        let name = ctrl
+            .records
+            .db
+            .as_ref()
+            .and_then(|db| db.get_player(prof.player_id))
+            .map(|e| e.resolve_name(lang).to_string())
+            .unwrap_or_else(|| format!("#{}", prof.player_id));
+        let cmp_name = ctrl.records.db_compare_player.and_then(|cid| {
+            ctrl.records
+                .db
+                .as_ref()
+                .and_then(|db| db.get_player(cid))
+                .map(|e| e.resolve_name(lang).to_string())
+        });
+        // Frozen design-contract axis order: territory, aggression, sharpness, modern, flexibility, ko.
+        let primary_vals = [
+            prof.territory,
+            prof.aggression,
+            prof.sharpness.unwrap_or(50.0),
+            prof.modern_opening,
+            prof.flexibility,
+            prof.ko_tenacity,
+        ];
+        let cmp_profile = ctrl.records.db_compare_profile.as_ref();
+        let cmp_vals = cmp_profile.map(|c| {
+            [
+                c.territory,
+                c.aggression,
+                c.sharpness.unwrap_or(50.0),
+                c.modern_opening,
+                c.flexibility,
+                c.ko_tenacity,
+            ]
+        });
+        let sim_text = cmp_profile.map(|c| {
+            let mut sum_diff = 0.0_f32;
+            let mut axes = 0usize;
+            let both_sharp = prof.sharpness.is_some() && c.sharpness.is_some();
+            for (i, (a, b)) in primary_vals
+                .iter()
+                .zip([
+                    c.territory,
+                    c.aggression,
+                    c.sharpness.unwrap_or(50.0),
+                    c.modern_opening,
+                    c.flexibility,
+                    c.ko_tenacity,
+                ])
+                .enumerate()
+            {
+                if i == super::style_radar::AXIS_SHARPNESS && !both_sharp {
+                    continue;
+                }
+                sum_diff += (a - b).abs();
+                axes += 1;
+            }
+            let pct = if axes > 0 {
+                (100.0 - sum_diff / axes as f32).clamp(0.0, 100.0).round() as i64
+            } else {
+                100
+            };
+            tr_format(
+                lang,
+                "style:compare_similarity",
+                &[
+                    ("pct", FmtArg::Int(pct)),
+                    ("axes", FmtArg::Int(axes as i64)),
+                ],
+            )
+        });
+        let labels = [
+            tr_ui(lang, "style:axis_territory"),
+            tr_ui(lang, "style:axis_aggression"),
+            tr_ui(lang, "style:axis_sharpness"),
+            tr_ui(lang, "style:axis_modern"),
+            tr_ui(lang, "style:axis_flexibility"),
+            tr_ui(lang, "style:axis_ko"),
+        ];
+        let summary = tr_format(
+            lang,
+            "style:games_summary",
+            &[
+                ("games", FmtArg::Int(i64::from(prof.games_scanned))),
+                ("valid", FmtArg::Int(i64::from(prof.valid_games))),
+                ("w", FmtArg::Int(i64::from(prof.wins))),
+                ("l", FmtArg::Int(i64::from(prof.losses))),
+                ("d", FmtArg::Int(i64::from(prof.draws))),
+            ],
+        );
+
+        ui.container(
+            Style::column()
+                .w_fill()
+                .p(10)
+                .gap(8)
+                .bg(t.muted)
+                .border(1, t.border)
+                .rounded(t.radius),
+        )
+        .children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let header = match cmp_name {
+                    Some(cn) => tr_format(
+                        lang,
+                        "style:radar_title_vs",
+                        &[
+                            ("a", FmtArg::Text(name.clone())),
+                            ("b", FmtArg::Text(cn)),
+                        ],
+                    ),
+                    None => format!("{} — {name}", tr_ui(lang, "style:radar_title")),
+                };
+                ui.text(header).selectable().text_sm().font_semibold().truncate();
+                ui.spacer();
+                if prof.sharpness.is_none() {
+                    badge_pill(ui, &tr_ui(lang, "style:l2_pending"), t.warning, t.foreground);
+                }
+            });
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                super::style_radar::paint_style_radar_hexagon(
+                    ui,
+                    labels,
+                    primary_vals,
+                    cmp_vals,
+                    t.accent,
+                    t.warning,
+                    t.muted_foreground.alpha(0.45),
+                    t.foreground,
+                    t.muted,
+                    prof.sharpness.is_none(),
+                );
+                ui.column().w_fill().gap(6).children(|ui| {
+                    ui.text(summary).selectable().text_sm().mono();
+                    if let Some(st) = sim_text {
+                        ui.text(st).selectable().text_sm().muted();
+                    }
+                    if !prof.tags.is_empty() {
+                        ui.flow().w_fill().gap(4).children(|ui| {
+                            for tag in &prof.tags {
+                                ui.key(format!("style-tag-{tag:?}"), |ui| {
+                                    badge_pill(
+                                        ui,
+                                        &tr_ui(lang, tag.i18n_key()),
+                                        t.accent,
+                                        t.foreground,
+                                    );
+                                });
+                            }
+                        });
+                    } else if prof.valid_games < 5 {
+                        ui.text(tr_ui(lang, "style:low_confidence"))
+                            .selectable()
+                            .text_sm()
+                            .muted();
+                    }
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        ui.text_input(&mut state.modals.records.bind_alias_draft)
+                            .w_fill()
+                            .placeholder(tr_ui(lang, "records:db_bind_alias_hint"));
+                        if ui
+                            .button(tr_ui(lang, "records:db_bind_alias"))
+                            .small()
+                            .primary()
+                            .clicked()
+                        {
+                            let alias = state.modals.records.bind_alias_draft.trim().to_string();
+                            if !alias.is_empty() {
+                                state.modals.records.bind_alias_draft.clear();
+                                ctrl.dispatch(UserAction::BindDbPlayerAlias {
+                                    alias,
+                                    player_id: prof.player_id,
+                                });
+                            }
+                        }
+                    });
+                });
+            });
+        });
     }
 }
 

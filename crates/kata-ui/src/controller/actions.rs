@@ -935,6 +935,13 @@ impl AppController {
                 pw,
                 event,
             } => self.update_db_game_meta(game_id, game_name, pb, pw, event),
+            UserAction::RefreshDbPlayers => self.refresh_db_players(),
+            UserAction::SelectDbPlayer(pid) => self.select_db_player(pid),
+            UserAction::CompareDbPlayer(pid) => self.compare_db_player(pid),
+            UserAction::FilterDbByPlayer(pid) => self.filter_db_by_player(pid),
+            UserAction::BindDbPlayerAlias { alias, player_id } => {
+                self.bind_db_player_alias(&alias, player_id);
+            }
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());

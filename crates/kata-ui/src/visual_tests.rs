@@ -1857,3 +1857,100 @@ fn visual_41_narrow_1024_playback() {
         &target.snapshot().pixels,
     );
 }
+
+#[test]
+fn visual_42_records_players_style_radar() {
+    let dir = std::env::temp_dir().join(format!(
+        "lanke_visual_players_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    // Seed 2 realistic games into isolated temp DB so Shin Jinseo vs Ke Jie overlay renders.
+    let db = ctrl.records_db().expect("open temp db");
+    let make_sgf = |pb: &str, pw: &str, dt: &str, re: &str, off: u8| {
+        let mut s = format!("(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[{pb}]PW[{pw}]DT[{dt}]RE[{re}]");
+        for i in 0..32u8 {
+            let color = if i % 2 == 0 {
+                kata_core::Color::Black
+            } else {
+                kata_core::Color::White
+            };
+            let idx = i + off * 3;
+            let x = 2 + (idx % 15);
+            let y = 2 + (idx / 15) * 3 + usize::from(i % 2 == 1) as u8;
+            let m = kata_core::Move::to_sgf(
+                kata_core::Move::play(color, x.min(18), y.min(18)),
+                kata_core::BoardSize::square(19),
+            );
+            s.push_str(&format!(";{}[{m}]", if i % 2 == 0 { 'B' } else { 'W' }));
+        }
+        s.push(')');
+        s
+    };
+    let sgf1 = make_sgf("申真谞", "柯洁", "2024-05-01", "B+R", 0);
+    let sgf2 = make_sgf("柯洁", "申真谞", "2025-02-10", "W+R", 1);
+    let t1 = kata_core::parse_sgf(&sgf1).unwrap();
+    let t2 = kata_core::parse_sgf(&sgf2).unwrap();
+    db.ingest_game(
+        kata_db::PreparedGame::from_tree(&t1, sgf1.as_bytes(), sgf1.clone(), kata_db::GameSource::ImportFile, "g1".into()),
+        None,
+    ).unwrap();
+    db.ingest_game(
+        kata_db::PreparedGame::from_tree(&t2, sgf2.as_bytes(), sgf2.clone(), kata_db::GameSource::ImportFile, "g2".into()),
+        None,
+    ).unwrap();
+    // Add a 3rd game with Chinese opening + comment + 2 editions to verify Tab 0 badges never clip!
+    let ch1 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]DT[2025-03-01]EV[春兰杯]RE[B+R]C[开局解说];B[pd];W[dp];B[qp];W[dd];B[qn];W[nq];B[pj])";
+    let ch2 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]DT[2025-03-01]EV[春兰杯]RE[B+R]C[第二注本解说];B[pd];W[dp];B[qp];W[dd];B[qn];W[nq];B[pj])";
+    let tc1 = kata_core::parse_sgf(ch1).unwrap();
+    let tc2 = kata_core::parse_sgf(ch2).unwrap();
+    db.ingest_game(
+        kata_db::PreparedGame::from_tree(&tc1, ch1.as_bytes(), ch1.into(), kata_db::GameSource::ImportFile, "ch1".into()),
+        None,
+    ).unwrap();
+    db.ingest_game(
+        kata_db::PreparedGame::from_tree(&tc2, ch2.as_bytes(), ch2.into(), kata_db::GameSource::ImportFile, "ch2".into()),
+        None,
+    ).unwrap();
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(Some(1)));
+    ctrl.dispatch(crate::actions::UserAction::CompareDbPlayer(Some(28)));
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen target + system fonts");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snapshot = target.snapshot();
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("42_records_players_style_radar.png"),
+        1360,
+        860,
+        &snapshot.pixels,
+    );
+
+    // Also capture Tab 0 (db_games_table) with opening prefix + Ed×2 + C badges + player filter pill.
+    app.controller.dispatch(crate::actions::UserAction::FilterDbByPlayer(Some(1)));
+    app.ui.modals.records.tab = 0;
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("42b_records_db_games_table.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

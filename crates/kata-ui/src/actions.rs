@@ -377,4 +377,13 @@ pub enum UserAction {
         pw: String,
         event: String,
     },
+    // --- Phase 2 players, aliases & 6-axis style radar ---
+    RefreshDbPlayers,
+    SelectDbPlayer(Option<u32>),
+    CompareDbPlayer(Option<u32>),
+    FilterDbByPlayer(Option<u32>),
+    BindDbPlayerAlias {
+        alias: String,
+        player_id: u32,
+    },
 }

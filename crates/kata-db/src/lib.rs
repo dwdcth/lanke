@@ -1,13 +1,21 @@
 //! Pure-Rust Go game-record & dojo database engine (`fjall` 3.1.13 + LZ4 + KV separation).
 
+pub mod aggregator;
 pub mod dedup;
 pub mod dojo_store;
 pub mod error;
 pub mod export;
 pub mod importer;
+pub mod players;
 pub mod schema;
+pub mod seed_players;
 pub mod store;
+pub mod style;
 
+pub use aggregator::{
+    MetricNorm, PlayerStyleProfile, StyleBaseline, StyleQueryConfig, StyleTag,
+    aggregate_player_style, calibrate_baseline_from_keyspace, combine_z, z_to_percentile,
+};
 pub use dedup::{GameFingerprints, canonical_dojo_hash, compute_fingerprints, detect_lang_hint};
 pub use error::{DbError, DbResult};
 pub use export::{export_collection_zip, export_game_sgf};
@@ -16,11 +24,22 @@ pub use importer::{
     import_dojo_pack, import_path, is_junk_archive_path, migrate_legacy_records,
     migrate_legacy_records_into,
 };
+pub use players::{
+    MatchContext, PlayerRegistry, RankHint, canonical_dynamic_key, damerau_levenshtein_bounded,
+    fold_cjk_variant, jaro_winkler_ascii, normalize_alias_key, parse_rank_hint,
+    phonetic_skeleton, year_from_date,
+};
 pub use schema::{
     CollectionKind, CollectionMeta, DB_SCHEMA_VERSION, DbStats, DojoPackMeta, EditionSummary,
     EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, FLAG_AI_ANALYZED, FLAG_HAS_COACH, FLAG_HAS_COMMENTS,
     FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP, FLAG_TRASHED, GameEdition, GameListItem,
-    GameMeta, GameQuery, GameResultCode, GameSource, ImportReport, PerGameStyleVec, PlayerEntity,
-    StoredDojoProblem,
+    GameMeta, GameQuery, GameResultCode, GameSource, ImportReport, OPENING_CHINESE,
+    OPENING_CROSS_FUSEKI, OPENING_DOUBLE_STAR, OPENING_KOBAYASHI, OPENING_MINI_CHINESE,
+    OPENING_MIRROR_GO, OPENING_SAN_SAN, OPENING_SANRENSEI, OPENING_SHUSAKU, OPENING_STAR_KOMOKU,
+    OPENING_TAKAMOKU_MOKUHAZUSHI, OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity, PlayerListEntry,
+    STYLE_FLAG_DRAW, STYLE_FLAG_HANDICAP, STYLE_FLAG_LOSS, STYLE_FLAG_STD19, STYLE_FLAG_TRASHED,
+    STYLE_FLAG_WIN, StoredDojoProblem, VALID_CONTACT, VALID_CORNER_PREF, VALID_GAME_SAMPLE,
+    VALID_OPENING_LOW, VALID_TENUKI, opening_i18n_key,
 };
 pub use store::{GoDatabase, IngestOutcome, PreparedGame};
+pub use style::{classify_opening, extract_l1_style_and_opening};

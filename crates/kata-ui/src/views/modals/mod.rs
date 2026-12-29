@@ -27,6 +27,7 @@ pub mod records;
 pub mod report;
 pub mod settings;
 pub mod shortcuts;
+pub mod style_radar;
 pub mod tree_zoom;
 
 use cpui::Ui;

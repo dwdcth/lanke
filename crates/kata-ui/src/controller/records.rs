@@ -49,6 +49,7 @@ pub struct RecordsControllerState {
     pub last_import_report: Option<kata_db::ImportReport>,
     pub db_query_text: String,
     pub db_filter_collection: Option<u32>,
+    pub db_filter_player: Option<u32>,
     pub db_filter_commented: bool,
     pub db_filter_board: Option<u8>,
     pub db_importing: bool,
@@ -57,6 +58,13 @@ pub struct RecordsControllerState {
     /// Enabled by `LanKeApp::new`; defaults `false` so headless controller tests run synchronously.
     pub db_async_import: bool,
     pub legacy_migrated_done: bool,
+    // --- Phase 2 players & 6-axis style radar ---
+    pub db_player_query: String,
+    pub db_players: Vec<kata_db::PlayerListEntry>,
+    pub db_selected_player: Option<u32>,
+    pub db_compare_player: Option<u32>,
+    pub db_selected_profile: Option<kata_db::PlayerStyleProfile>,
+    pub db_compare_profile: Option<kata_db::PlayerStyleProfile>,
 }
 
 impl AppController {
@@ -102,6 +110,7 @@ impl AppController {
         let query = kata_db::GameQuery {
             text: self.records.db_query_text.clone(),
             collection_id: self.records.db_filter_collection,
+            player_id: self.records.db_filter_player,
             only_commented: self.records.db_filter_commented,
             board_size: self.records.db_filter_board,
             limit: 500,
@@ -123,6 +132,82 @@ impl AppController {
         self.records.legacy_migrated_done = db.is_legacy_migrated();
         if let Ok(stats) = db.stats() {
             self.records.db_stats = stats;
+        }
+        self.records.db_players = db.list_players(&self.records.db_player_query, 150);
+        let cfg = kata_db::StyleQueryConfig::default();
+        self.records.db_selected_profile = self
+            .records
+            .db_selected_player
+            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.records.db_compare_profile = self
+            .records
+            .db_compare_player
+            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+    }
+
+    pub(crate) fn refresh_db_players(&mut self) {
+        let Ok(db) = self.records_db() else { return };
+        self.records.db_players = db.list_players(&self.records.db_player_query, 150);
+        let cfg = kata_db::StyleQueryConfig::default();
+        self.records.db_selected_profile = self
+            .records
+            .db_selected_player
+            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+        self.records.db_compare_profile = self
+            .records
+            .db_compare_player
+            .and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+    }
+
+    pub(crate) fn select_db_player(&mut self, player_id: Option<u32>) {
+        self.records.db_selected_player = player_id;
+        let Ok(db) = self.records_db() else {
+            self.records.db_selected_profile = None;
+            return;
+        };
+        let cfg = kata_db::StyleQueryConfig::default();
+        self.records.db_selected_profile =
+            player_id.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+    }
+
+    pub(crate) fn compare_db_player(&mut self, player_id: Option<u32>) {
+        self.records.db_compare_player = player_id;
+        let Ok(db) = self.records_db() else {
+            self.records.db_compare_profile = None;
+            return;
+        };
+        let cfg = kata_db::StyleQueryConfig::default();
+        self.records.db_compare_profile =
+            player_id.and_then(|pid| db.player_style_profile(pid, &cfg).ok());
+    }
+
+    pub(crate) fn filter_db_by_player(&mut self, player_id: Option<u32>) {
+        self.records.db_filter_player = player_id;
+        self.refresh_db();
+    }
+
+    pub(crate) fn bind_db_player_alias(&mut self, alias: &str, player_id: u32) {
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let migrated = match db.bind_player_alias(trimmed, player_id) {
+            Ok(n) => n,
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+                return;
+            }
+        };
+        let _ = db.persist();
+        self.refresh_db();
+        let lang = self.config.general.parsed_lang();
+        let msg = crate::i18n::tr_ui(lang, "records:db_alias_bound");
+        if migrated > 0 {
+            self.set_status(format!("{msg}: {trimmed} -> #{player_id} ({migrated})"));
+        } else {
+            self.set_status(format!("{msg}: {trimmed} -> #{player_id}"));
         }
     }
 

@@ -62,6 +62,45 @@ pub const VALID_CONTACT: u8 = 1 << 2;
 pub const VALID_TENUKI: u8 = 1 << 3;
 pub const VALID_CORNER_PREF: u8 = 1 << 4;
 
+// `PerGameStyleVec::flags` bits (O(1) W/L/D & trash filtering without reading `games_meta`).
+pub const STYLE_FLAG_HANDICAP: u8 = 1 << 0;
+pub const STYLE_FLAG_STD19: u8 = 1 << 1;
+pub const STYLE_FLAG_WIN: u8 = 1 << 2;
+pub const STYLE_FLAG_LOSS: u8 = 1 << 3;
+pub const STYLE_FLAG_DRAW: u8 = 1 << 4;
+pub const STYLE_FLAG_TRASHED: u8 = 1 << 7;
+
+// `GameMeta::opening_code` values (Phase 2 D4-invariant opening classifier).
+pub const OPENING_UNKNOWN: u16 = 0;
+pub const OPENING_DOUBLE_STAR: u16 = 1;
+pub const OPENING_SANRENSEI: u16 = 2;
+pub const OPENING_CHINESE: u16 = 3;
+pub const OPENING_MINI_CHINESE: u16 = 4;
+pub const OPENING_KOBAYASHI: u16 = 5;
+pub const OPENING_SHUSAKU: u16 = 6;
+pub const OPENING_STAR_KOMOKU: u16 = 7;
+pub const OPENING_CROSS_FUSEKI: u16 = 8;
+pub const OPENING_SAN_SAN: u16 = 9;
+pub const OPENING_TAKAMOKU_MOKUHAZUSHI: u16 = 10;
+pub const OPENING_MIRROR_GO: u16 = 11;
+
+pub fn opening_i18n_key(code: u16) -> Option<&'static str> {
+    match code {
+        OPENING_DOUBLE_STAR => Some("opening:code_double_star"),
+        OPENING_SANRENSEI => Some("opening:code_sanrensei"),
+        OPENING_CHINESE => Some("opening:code_chinese"),
+        OPENING_MINI_CHINESE => Some("opening:code_mini_chinese"),
+        OPENING_KOBAYASHI => Some("opening:code_kobayashi"),
+        OPENING_SHUSAKU => Some("opening:code_shusaku"),
+        OPENING_STAR_KOMOKU => Some("opening:code_star_komoku"),
+        OPENING_CROSS_FUSEKI => Some("opening:code_cross_fuseki"),
+        OPENING_SAN_SAN => Some("opening:code_san_san"),
+        OPENING_TAKAMOKU_MOKUHAZUSHI => Some("opening:code_takamoku"),
+        OPENING_MIRROR_GO => Some("opening:code_mirror_go"),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Big-endian key encoders
 // ---------------------------------------------------------------------------
@@ -112,6 +151,35 @@ pub fn player_game_key(player_id: u32, yyyymmdd: u32, is_white: bool, game_id: u
     k[4..8].copy_from_slice(&yyyymmdd.to_be_bytes());
     k[8] = u8::from(is_white);
     k[9..17].copy_from_slice(&game_id.to_be_bytes());
+    k
+}
+
+#[inline]
+pub fn player_game_prefix(player_id: u32) -> [u8; 4] {
+    player_id.to_be_bytes()
+}
+
+#[inline]
+pub fn player_game_range(player_id: u32, min_date: u32, max_date: u32) -> ([u8; 17], [u8; 17]) {
+    let mut start = [0u8; 17];
+    start[0..4].copy_from_slice(&player_id.to_be_bytes());
+    start[4..8].copy_from_slice(&min_date.to_be_bytes());
+    let mut end = [0xFFu8; 17];
+    end[0..4].copy_from_slice(&player_id.to_be_bytes());
+    end[4..8].copy_from_slice(&max_date.to_be_bytes());
+    (start, end)
+}
+
+#[inline]
+pub fn player_key(player_id: u32) -> [u8; 4] {
+    player_id.to_be_bytes()
+}
+
+#[inline]
+pub fn player_alias_key(norm_alias: &str) -> Vec<u8> {
+    let mut k = Vec::with_capacity(1 + norm_alias.len());
+    k.push(SYS_PLAYER_ALIAS);
+    k.extend_from_slice(norm_alias.as_bytes());
     k
 }
 
@@ -416,6 +484,8 @@ pub struct EditionSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PerGameStyleVec {
     pub move_count: u16,
+    pub player_plies: u16,
+    pub corners_occupied: u8,
     pub valid_mask: u8,
     pub flags: u8,
     // L1 geometric features (populated in Phase 2)
@@ -436,7 +506,7 @@ pub struct PerGameStyleVec {
     pub top1_match_ratio: f32,
 }
 
-/// Placeholder player entity schema (populated by Phase 2 entity dictionary).
+/// Multi-language player entity record persisted in `players`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlayerEntity {
     pub player_id: u32,
@@ -446,8 +516,37 @@ pub struct PlayerEntity {
     pub ja: Option<String>,
     pub ko: Option<String>,
     pub en: Option<String>,
+    pub country: String,
     pub active_from: Option<u16>,
     pub active_to: Option<u16>,
+    pub custom_aliases: Vec<String>,
+}
+
+impl PlayerEntity {
+    /// Resolve the best display name for the active UI locale following the
+    /// East-Asian cultural affinity fallback chain.
+    pub fn resolve_name(&self, lang: kata_core::Lang) -> &str {
+        fn pick<'a>(chain: &[&'a Option<String>]) -> Option<&'a str> {
+            chain
+                .iter()
+                .filter_map(|o| o.as_deref())
+                .find(|s| !s.is_empty())
+        }
+        let chosen = match lang {
+            kata_core::Lang::ZhCn => pick(&[&self.zh_hans, &self.zh_hant, &self.ja, &self.en]),
+            kata_core::Lang::ZhTw => pick(&[&self.zh_hant, &self.ja, &self.zh_hans, &self.en]),
+            kata_core::Lang::Jp => pick(&[&self.ja, &self.zh_hant, &self.zh_hans, &self.en]),
+            kata_core::Lang::Ko => pick(&[&self.ko, &self.en, &self.zh_hans, &self.ja]),
+            _ => pick(&[&self.en, &self.zh_hans, &self.ja, &self.ko]),
+        };
+        chosen.unwrap_or(&self.canonical_name)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerListEntry {
+    pub entity: PlayerEntity,
+    pub game_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +601,8 @@ impl ImportReport {
 pub struct GameQuery {
     pub text: String,
     pub collection_id: Option<u32>,
+    pub player_id: Option<u32>,
+    pub opening_code: Option<u16>,
     pub include_trashed: bool,
     pub only_trashed: bool,
     pub only_commented: bool,

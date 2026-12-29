@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use kata_db::{GoDatabase, export_game_sgf, import_dojo_pack, import_path, migrate_legacy_records};
+use kata_db::{
+    GoDatabase, StyleQueryConfig, export_game_sgf, import_dojo_pack, import_path,
+    migrate_legacy_records,
+};
 
 fn usage() -> ! {
     eprintln!(
@@ -10,7 +13,11 @@ fn usage() -> ! {
          \x20 lanke-db import <db_dir> <file_or_dir_or_zip> [--collection <name>]\n\
          \x20 lanke-db import-dojo <db_dir> <dir_or_zip> [--pack <name>]\n\
          \x20 lanke-db migrate-records <db_dir> <records_dir>\n\
+         \x20 lanke-db migrate-players <db_dir>\n\
          \x20 lanke-db stats <db_dir>\n\
+         \x20 lanke-db players <db_dir> [query]\n\
+         \x20 lanke-db profile <db_dir> <player_id>\n\
+         \x20 lanke-db calibrate <db_dir>\n\
          \x20 lanke-db export <db_dir> <game_id> <out.sgf> [--edition <id>]"
     );
     std::process::exit(2);
@@ -98,6 +105,13 @@ fn main() {
                 }
             }
         }
+        "migrate-players" => match db.backfill_players_and_styles() {
+            Ok(n) => println!("migrate-players done: updated={n}"),
+            Err(e) => {
+                eprintln!("migrate-players failed: {e}");
+                std::process::exit(1);
+            }
+        },
         "stats" => match db.stats() {
             Ok(s) => {
                 println!(
@@ -114,6 +128,73 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("stats failed: {e}");
+                std::process::exit(1);
+            }
+        },
+        "players" => {
+            let query = args.get(2).map(String::as_str).unwrap_or("");
+            for p in db.list_players(query, 50) {
+                println!(
+                    "#{}\t{}\t{}\tgames={}",
+                    p.entity.player_id,
+                    p.entity.canonical_name,
+                    if p.entity.country.is_empty() { "-" } else { &p.entity.country },
+                    p.game_count
+                );
+            }
+        }
+        "profile" => {
+            if args.len() < 3 {
+                usage();
+            }
+            let pid: u32 = args[2].parse().unwrap_or_else(|_| usage());
+            match db.player_style_profile(pid, &StyleQueryConfig::default()) {
+                Ok(prof) => {
+                    let name = db
+                        .get_player(pid)
+                        .map(|e| e.canonical_name)
+                        .unwrap_or_else(|| format!("#{pid}"));
+                    println!(
+                        "player #{pid} ({name}): scanned={} valid={} ai={} W/L/D={}/{}/{}\n\
+                         \x20 territory={:.1} aggression={:.1} flexibility={:.1} modern={:.1} ko={:.1} sharpness={:?}\n\
+                         \x20 tags={:?}",
+                        prof.games_scanned,
+                        prof.valid_games,
+                        prof.ai_games,
+                        prof.wins,
+                        prof.losses,
+                        prof.draws,
+                        prof.territory,
+                        prof.aggression,
+                        prof.flexibility,
+                        prof.modern_opening,
+                        prof.ko_tenacity,
+                        prof.sharpness,
+                        prof.tags
+                    );
+                }
+                Err(e) => {
+                    eprintln!("profile failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "calibrate" => match db.calibrate_style_baseline() {
+            Ok(b) => println!(
+                "calibrated baseline: low_line={:.3}±{:.3} contact={:.3}±{:.3} tenuki={:.3}±{:.3} star={:.3}±{:.3} ko={:.3}±{:.3}",
+                b.opening_low_line.mean,
+                b.opening_low_line.std_dev,
+                b.contact_rate.mean,
+                b.contact_rate.std_dev,
+                b.tenuki_rate.mean,
+                b.tenuki_rate.std_dev,
+                b.star_rate.mean,
+                b.star_rate.std_dev,
+                b.ko_move_rate.mean,
+                b.ko_move_rate.std_dev
+            ),
+            Err(e) => {
+                eprintln!("calibrate failed: {e}");
                 std::process::exit(1);
             }
         },
