@@ -294,6 +294,8 @@ jobs:
       - name: Generate checksums and publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
           KATAGO_VERSION: ${{ inputs.katago_version }}
         run: |
           set -euo pipefail
@@ -308,7 +310,7 @@ jobs:
 
           TAG="katago-${KATAGO_VERSION}-macos"
           NOTES="$(cat <<EOF
-          Standalone zero-Homebrew macOS builds of [KataGo ${KATAGO_VERSION}](https://github.com/lightvector/KataGo/releases/tag/${KATAGO_VERSION}) (MIT License), built natively/cross-compiled on Apple Silicon (\`macos-14\`) with static \`libzip\`, \`OpenSSL 3.5.0\`, and (\`arm64\` only) \`abseil\`/\`protobuf\`.
+          Standalone zero-Homebrew macOS builds of [KataGo ${KATAGO_VERSION}](https://github.com/lightvector/KataGo/releases/tag/${KATAGO_VERSION}) (MIT License), built natively/cross-compiled on Apple Silicon (\`macos-latest\`) with static \`libzip\`, \`OpenSSL 3.5.0\`, and (\`arm64\` only) \`abseil\`/\`protobuf\`.
 
           - **\`${ARM_BIN}\`**: Apple Silicon (M1–M4), Metal + CoreML backend, distributed training enabled
           - **\`${X64_BIN}\`**: Intel Mac, OpenCL backend, distributed training enabled
@@ -322,11 +324,14 @@ jobs:
           EOF
           )"
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE --clobber
-            gh release edit "$TAG" --title "KataGo ${KATAGO_VERSION} for macOS (Standalone)" --notes "$NOTES"
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GH_REPO" --clobber "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE
+            gh release edit "$TAG" -R "$GH_REPO" --title "KataGo ${KATAGO_VERSION} for macOS (Standalone)" --notes "$NOTES"
           else
-            gh release create "$TAG" "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE \
+            gh release create "$TAG" \
+              -R "$GH_REPO" \
+              --target "$TARGET_SHA" \
               --title "KataGo ${KATAGO_VERSION} for macOS (Standalone)" \
-              --notes "$NOTES"
+              --notes "$NOTES" \
+              "$ARM_BIN" "$X64_BIN" SHA256SUMS.txt KATAGO_LICENSE
           fi
