@@ -332,6 +332,7 @@ impl AppController {
                 let node = self.game.current;
                 self.game.tree.node_mut(node).note = note;
                 self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+                self.clear_stale_active_translation();
             }
             UserAction::NewGame(params) => {
                 if self.is_ogs_analysis_blocked() {
@@ -942,6 +943,15 @@ impl AppController {
             UserAction::BindDbPlayerAlias { alias, player_id } => {
                 self.bind_db_player_alias(&alias, player_id);
             }
+            UserAction::TranslateCurrentGame => self.start_game_translation(),
+            UserAction::CancelGameTranslation => {
+                self.cancel_game_translation();
+                self.set_status_bi("已取消翻译", "Translation cancelled");
+            }
+            UserAction::SetTranslationViewMode(mode) => {
+                self.records.translation_view_mode = mode;
+            }
+            UserAction::ExportTranslatedSgf(path) => self.export_translated_sgf(&path),
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());
@@ -1279,6 +1289,11 @@ impl AppController {
         self.persist_config();
         self.start_game(game, None, AppMode::Play);
         self.records.active_name = None;
+        self.records.active_db_game = None;
+        self.records.active_editions.clear();
+        self.records.active_translation = None;
+        self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        self.cancel_game_translation();
         self.records.loaded_sig = None;
         self.maybe_trigger_ai_turn();
     }
@@ -1329,6 +1344,11 @@ impl AppController {
         self.edit.clear_history();
         self.edit.history_rev = self.edit.history_rev.wrapping_add(1);
         self.records.active_name = None;
+        self.records.active_db_game = None;
+        self.records.active_editions.clear();
+        self.records.active_translation = None;
+        self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        self.cancel_game_translation();
         self.records.loaded_sig = None;
         self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
         self.game = game;
@@ -1389,6 +1409,11 @@ impl AppController {
         let game = Game::from_tree(tree, Some(path.to_path_buf()))?;
         self.start_game(game, Some(path.to_path_buf()), AppMode::Analyze);
         self.records.active_name = None;
+        self.records.active_db_game = None;
+        self.records.active_editions.clear();
+        self.records.active_translation = None;
+        self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        self.cancel_game_translation();
         self.records.loaded_sig = None;
         self.after_sgf_load_impl(fast, rewind);
         let cur_move = self.game.tree.node(self.game.current).depth;
@@ -1418,6 +1443,11 @@ impl AppController {
         let game = Game::from_tree(tree, None)?;
         self.start_game(game, None, AppMode::Analyze);
         self.records.active_name = None;
+        self.records.active_db_game = None;
+        self.records.active_editions.clear();
+        self.records.active_translation = None;
+        self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        self.cancel_game_translation();
         self.records.loaded_sig = None;
         self.after_sgf_load();
         Ok(())

@@ -1109,5 +1109,17 @@
   "records:db_col_games": "局數",
   "style:radar_title_vs": "棋風雷達 — {a} 對 {b}",
   "style:low_confidence": "有效對局較少（不足 5 局），繼續匯入或對弈後解鎖棋風標籤。",
-  "style:compare_similarity": "風格相似度：{pct}%（{axes} 軸）"
+  "style:compare_similarity": "風格相似度：{pct}%（{axes} 軸）",
+  "tr:translate_btn": "翻譯解說",
+  "tr:translating": "正在翻譯…",
+  "tr:mode_original": "原文",
+  "tr:mode_translated": "譯文",
+  "tr:mode_bilingual": "對照",
+  "tr:export_sgf": "匯出譯譜 SGF",
+  "tr:need_llm_config": "請先在「講棋與診斷設定」中設定雲端或本地大模型。",
+  "tr:no_comments": "目前棋譜沒有可翻譯的評註或標題。",
+  "tr:done_status": "翻譯完成：新譯 {llm} 條（短語快取命中 {cache}，座標校驗回退 {fallback}）。",
+  "tr:cancel": "取消",
+  "records:db_badge_tr": "譯",
+  "tr:failed": "翻譯失敗，請檢查模型設定或日誌。"
 }

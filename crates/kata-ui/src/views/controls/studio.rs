@@ -2829,28 +2829,115 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
 }
 
 fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     // Sync the draft when the current node, game_gen, or edit history changes.
     sync_note_drafts(ctrl, state);
+    let translated_text = ctrl.current_node_translated_comment().map(str::to_string);
+    let has_tr = ctrl.active_translation_is_fresh();
+    let view_mode = ctrl.records.translation_view_mode;
+    let is_translating = ctrl.records.translating;
+
     ui.column().w_fill().gap(4).children(|ui| {
-        ui.textarea(&mut state.note_draft)
-            .h(96.0)
-            .placeholder(tr_key(lang, "SGF Notes Hint"));
-        if ctrl.records.active_name.is_some() {
-            ui.row().w_fill().justify_end().children(|ui| {
+        // Translation toolbar: on-demand LLM translate / cancel + Original/Translated/Bilingual toggle + export.
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            if is_translating {
+                ui.spinner();
+                ui.text(tr_ui(lang, "tr:translating")).text_sm().muted().truncate();
+                ui.spacer();
+                if ui.button(tr_ui(lang, "tr:cancel")).small().ghost().clicked() {
+                    ctrl.dispatch(UserAction::CancelGameTranslation);
+                }
+            } else {
                 if ui
-                    .button(tr_ui(lang, "note:save_inplace"))
-                    .icon(IconName::Save)
+                    .button(tr_ui(lang, "tr:translate_btn"))
+                    .icon(IconName::Globe)
                     .small()
+                    .ghost()
                     .clicked()
                 {
-                    ctrl.dispatch(UserAction::SaveCommentAtCurrent(state.note_draft.clone()));
+                    ctrl.dispatch(UserAction::TranslateCurrentGame);
                 }
+                if has_tr {
+                    let mut mode_idx = match view_mode {
+                        kata_db::TranslationViewMode::Original => 0usize,
+                        kata_db::TranslationViewMode::Translated => 1usize,
+                        kata_db::TranslationViewMode::Bilingual => 2usize,
+                    };
+                    let changed = ui.segmented(&mut mode_idx).small().children(|g| {
+                        g.item(0, tr_ui(lang, "tr:mode_original"));
+                        g.item(1, tr_ui(lang, "tr:mode_translated"));
+                        g.item(2, tr_ui(lang, "tr:mode_bilingual"));
+                    });
+                    if changed {
+                        let next = match mode_idx {
+                            1 => kata_db::TranslationViewMode::Translated,
+                            2 => kata_db::TranslationViewMode::Bilingual,
+                            _ => kata_db::TranslationViewMode::Original,
+                        };
+                        ctrl.dispatch(UserAction::SetTranslationViewMode(next));
+                    }
+                    ui.spacer();
+                    if ui
+                        .button("")
+                        .icon(IconName::Download)
+                        .small()
+                        .ghost()
+                        .tooltip(tr_ui(lang, "tr:export_sgf"))
+                        .clicked()
+                    {
+                        state.file.export_translated_sgf_request = true;
+                    }
+                }
+            }
+        });
+
+        let show_tr_box = has_tr
+            && matches!(
+                view_mode,
+                kata_db::TranslationViewMode::Translated | kata_db::TranslationViewMode::Bilingual
+            )
+            && translated_text.is_some();
+        if let Some(tr_txt) = translated_text.as_deref()
+            && show_tr_box
+        {
+            ui.container(
+                cpui::Style::column()
+                    .w_fill()
+                    .p(6)
+                    .bg(t.muted)
+                    .border(1, t.accent.alpha(0.35))
+                    .rounded(t.radius_sm),
+            )
+            .children(|ui| {
+                ui.scroll().w_fill().max_h(140.0).children(|ui| {
+                    ui.text(tr_txt).selectable().text_sm();
+                });
             });
+        }
+
+        let hide_original = show_tr_box && view_mode == kata_db::TranslationViewMode::Translated;
+        if !hide_original {
+            ui.textarea(&mut state.note_draft)
+                .h(if show_tr_box { 72.0 } else { 96.0 })
+                .placeholder(tr_key(lang, "SGF Notes Hint"));
+            if ctrl.records.active_name.is_some() {
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui
+                        .button(tr_ui(lang, "note:save_inplace"))
+                        .icon(IconName::Save)
+                        .small()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SaveCommentAtCurrent(state.note_draft.clone()));
+                    }
+                });
+            }
         }
     });
     // Auto-save on change (P1-10 ⑤). Clearing the note is a change too —
     // without the emptiness guard an emptied draft could never save.
+    // Note: `state.note_draft` NEVER holds translated text.
     if state.note_draft != ctrl.current_note() {
         ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
     }

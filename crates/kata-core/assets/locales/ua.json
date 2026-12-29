@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Партії",
   "style:radar_title_vs": "Радар стилю — {a} проти {b}",
   "style:low_confidence": "Мало даних (<5 валідних партій) — додайте партії для тегів стилю.",
-  "style:compare_similarity": "Схожість: {pct}% ({axes} осей)"
+  "style:compare_similarity": "Схожість: {pct}% ({axes} осей)",
+  "tr:translate_btn": "Перекласти",
+  "tr:translating": "Переклад…",
+  "tr:mode_original": "Ориг",
+  "tr:mode_translated": "Перекл.",
+  "tr:mode_bilingual": "Двомов.",
+  "tr:export_sgf": "Експорт перекладеного SGF",
+  "tr:need_llm_config": "Спочатку налаштуйте LLM у параметрах тренера.",
+  "tr:no_comments": "Немає коментарів для перекладу.",
+  "tr:done_status": "Перекладено: {llm} (з кешу {cache}, відкат коорд. {fallback}).",
+  "tr:cancel": "Скасувати",
+  "records:db_badge_tr": "П",
+  "tr:failed": "Помилка перекладу. Перевірте налаштування або журнал."
 }

@@ -183,6 +183,56 @@ pub fn player_alias_key(norm_alias: &str) -> Vec<u8> {
     k
 }
 
+/// Stable persisted language IDs for `games_ext[EXT_TRANSLATION]` and `SYS_PHRASE_CACHE`.
+/// Never rely on enum discriminant order.
+pub fn lang_to_id(lang: kata_core::Lang) -> u8 {
+    match lang {
+        kata_core::Lang::ZhCn => 1,
+        kata_core::Lang::ZhTw => 2,
+        kata_core::Lang::En => 3,
+        kata_core::Lang::Jp => 4,
+        kata_core::Lang::Ko => 5,
+        kata_core::Lang::De => 6,
+        kata_core::Lang::Fr => 7,
+        kata_core::Lang::Ru => 8,
+        kata_core::Lang::Ua => 9,
+        kata_core::Lang::Tr => 10,
+    }
+}
+
+#[inline]
+pub fn phrase_cache_key(lang_id: u8, phrase_hash: &[u8; 32]) -> [u8; 34] {
+    let mut k = [0u8; 34];
+    k[0] = SYS_PHRASE_CACHE;
+    k[1] = lang_id;
+    k[2..34].copy_from_slice(phrase_hash);
+    k
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TranslationViewMode {
+    #[default]
+    Original,
+    Translated,
+    Bilingual,
+}
+
+/// Cached on-demand LLM translation for one game edition & target language.
+/// Keyed in `games_ext` under `ext_lang_key(EXT_TRANSLATION, game_id, target_lang_id)`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GameTranslation {
+    pub edition_id: u16,
+    pub target_lang_id: u8,
+    pub source_content_hash: [u8; 32],
+    pub model_name: String,
+    pub event: Option<String>,
+    pub game_name: Option<String>,
+    pub game_comment: Option<String>,
+    /// Deterministic DFS child-index paths (`""` = root, `"0"` = first child, `"0.1"` = second child of first child).
+    pub node_comments: std::collections::BTreeMap<String, String>,
+    pub updated_ms: u64,
+}
+
 #[inline]
 pub fn date_idx_key(yyyymmdd: u32, game_id: u64) -> [u8; 13] {
     let mut k = [0u8; 13];

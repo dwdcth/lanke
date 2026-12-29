@@ -1954,3 +1954,90 @@ fn visual_42_records_players_style_radar() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn visual_43_notes_bilingual_translation() {
+    let mut ctrl = build_midgame_controller();
+    let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]EV[三星杯];B[pd]C[黑Q16星位开局，思路宽广。];W[dd]C[白D16应以星位。])";
+    ctrl.dispatch(crate::actions::UserAction::LoadSgfContent(sgf.into()));
+    let n1 = ctrl.game.tree.node(ctrl.game.tree.root).children[0];
+    ctrl.dispatch(crate::actions::UserAction::JumpToNode(n1));
+    let (_, cur_hash) = kata_db::collect_translatable_units(&ctrl.game.tree);
+    let mut node_comments = std::collections::BTreeMap::new();
+    node_comments.insert(
+        "0".to_string(),
+        "Black opens at the Q16 star point with a broad, flexible framework.".to_string(),
+    );
+    ctrl.records.active_translation = Some(kata_db::GameTranslation {
+        edition_id: 0,
+        target_lang_id: kata_db::lang_to_id(kata_core::Lang::En),
+        source_content_hash: cur_hash,
+        model_name: "mock".into(),
+        event: Some("Samsung Cup".into()),
+        game_name: None,
+        game_comment: None,
+        node_comments,
+        updated_ms: 0,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetTranslationViewMode(
+        kata_db::TranslationViewMode::Bilingual,
+    ));
+    let mut app = studio_app(ctrl, false);
+    app.ui.set_info_tab_index(4); // Notes tab
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("43_notes_bilingual_translation.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+}
+
+#[test]
+fn visual_43b_notes_translated_only() {
+    let mut ctrl = build_midgame_controller();
+    let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[申真谞]PW[柯洁]EV[三星杯];B[pd]C[黑Q16星位开局，思路宽广。];W[dd]C[白D16应以星位。])";
+    ctrl.dispatch(crate::actions::UserAction::LoadSgfContent(sgf.into()));
+    let n1 = ctrl.game.tree.node(ctrl.game.tree.root).children[0];
+    ctrl.dispatch(crate::actions::UserAction::JumpToNode(n1));
+    let (_, cur_hash) = kata_db::collect_translatable_units(&ctrl.game.tree);
+    let long_comment = (1..=14)
+        .map(|i| format!("Line {i}: Black maintains a balanced framework around Q16 and prepares follow-up play."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut node_comments = std::collections::BTreeMap::new();
+    node_comments.insert("0".to_string(), long_comment);
+    ctrl.records.active_translation = Some(kata_db::GameTranslation {
+        edition_id: 0,
+        target_lang_id: kata_db::lang_to_id(kata_core::Lang::En),
+        source_content_hash: cur_hash,
+        model_name: "mock".into(),
+        event: Some("Samsung Cup".into()),
+        game_name: None,
+        game_comment: None,
+        node_comments,
+        updated_ms: 0,
+    });
+    ctrl.dispatch(crate::actions::UserAction::SetTranslationViewMode(
+        kata_db::TranslationViewMode::Translated,
+    ));
+    let mut app = studio_app(ctrl, false);
+    app.ui.set_info_tab_index(4); // Notes tab
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("43b_notes_translated_only.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+}

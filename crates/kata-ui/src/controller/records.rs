@@ -6,8 +6,22 @@ use kata_core::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::controller::AppController;
+
+#[derive(Debug)]
+pub struct PendingTranslationJob {
+    pub epoch: u64,
+    pub game_gen: u64,
+    pub game_id: Option<u64>,
+    pub edition_id: u16,
+    pub target_lang: kata_core::Lang,
+    pub tree: kata_core::GameTree,
+    pub db: Option<Arc<kata_db::GoDatabase>>,
+    pub coach_config: kata_core::CoachConfig,
+    pub cancel: Arc<AtomicBool>,
+}
 
 #[derive(Debug)]
 pub enum DbImportJobKind {
@@ -65,6 +79,13 @@ pub struct RecordsControllerState {
     pub db_compare_player: Option<u32>,
     pub db_selected_profile: Option<kata_db::PlayerStyleProfile>,
     pub db_compare_profile: Option<kata_db::PlayerStyleProfile>,
+    // --- Phase 3 on-demand LLM SGF translation ---
+    pub active_translation: Option<kata_db::GameTranslation>,
+    pub translation_view_mode: kata_db::TranslationViewMode,
+    pub translating: bool,
+    pub translation_epoch: u64,
+    pub translation_cancel: Arc<AtomicBool>,
+    pub pending_translation_job: Option<PendingTranslationJob>,
 }
 
 impl AppController {
@@ -211,6 +232,176 @@ impl AppController {
         }
     }
 
+    // --- Phase 3 on-demand LLM SGF translation ---
+
+    pub fn cancel_game_translation(&mut self) {
+        self.records
+            .translation_cancel
+            .store(true, Ordering::Release);
+        self.records.translation_epoch = self.records.translation_epoch.wrapping_add(1);
+        self.records.translating = false;
+        self.records.pending_translation_job = None;
+    }
+
+    pub(crate) fn start_game_translation(&mut self) {
+        let lang = self.config.general.parsed_lang();
+        let (units, cur_hash) = kata_db::collect_translatable_units(&self.game.tree);
+        if units.is_empty() {
+            self.set_status(crate::i18n::tr_ui(lang, "tr:no_comments"));
+            return;
+        }
+        if let Some((gid, ed_id)) = self.records.active_db_game
+            && let Some(db) = self.records.db.as_ref()
+            && let Ok(Some(cached)) = db.get_game_translation(gid, lang)
+            && cached.edition_id == ed_id
+            && cached.source_content_hash == cur_hash
+        {
+            self.records.active_translation = Some(cached);
+            if self.records.translation_view_mode == kata_db::TranslationViewMode::Original {
+                self.records.translation_view_mode = kata_db::TranslationViewMode::Bilingual;
+            }
+            return;
+        }
+        if self.config.coach.backend == kata_core::CoachBackend::Disabled {
+            self.set_status(crate::i18n::tr_ui(lang, "tr:need_llm_config"));
+            return;
+        }
+        self.cancel_game_translation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let epoch = self.records.translation_epoch;
+        let (game_id, edition_id) = match self.records.active_db_game {
+            Some((g, e)) => (Some(g), e),
+            None => (None, 0),
+        };
+        self.records.translation_cancel = Arc::clone(&cancel);
+        self.records.translating = true;
+        self.records.pending_translation_job = Some(PendingTranslationJob {
+            epoch,
+            game_gen: self.game.game_gen,
+            game_id,
+            edition_id,
+            target_lang: lang,
+            tree: self.game.tree.clone(),
+            db: self.records.db.clone(),
+            coach_config: self.config.coach.clone(),
+            cancel,
+        });
+        self.set_status(crate::i18n::tr_ui(lang, "tr:translating"));
+    }
+
+    pub fn on_translation_finished(
+        &mut self,
+        epoch: u64,
+        game_gen: u64,
+        game_id: Option<u64>,
+        target_lang: kata_core::Lang,
+        result: Result<(kata_db::GameTranslation, kata_db::TranslationStats), String>,
+    ) {
+        if epoch != self.records.translation_epoch || game_gen != self.game.game_gen {
+            return;
+        }
+        self.records.translating = false;
+        let lang = self.config.general.parsed_lang();
+        match result {
+            Ok((tr, stats)) => {
+                let hash_ok = kata_db::tree_translation_content_hash(&self.game.tree)
+                    == tr.source_content_hash;
+                if target_lang == lang
+                    && hash_ok
+                    && (game_id.is_none()
+                        || self.records.active_db_game.map(|(g, _)| g) == game_id)
+                {
+                    self.records.active_translation = Some(tr);
+                    if self.records.translation_view_mode == kata_db::TranslationViewMode::Original
+                    {
+                        self.records.translation_view_mode =
+                            kata_db::TranslationViewMode::Bilingual;
+                    }
+                }
+                if !hash_ok {
+                    return;
+                }
+                if game_id.is_some() {
+                    self.refresh_db();
+                }
+                let msg = kata_core::i18n::tr_format(
+                    lang,
+                    "tr:done_status",
+                    &[
+                        ("llm", kata_core::i18n::FmtArg::Int(stats.llm_translated as i64)),
+                        ("cache", kata_core::i18n::FmtArg::Int(stats.phrase_cache_hits as i64)),
+                        ("fallback", kata_core::i18n::FmtArg::Int(stats.coord_fallbacks as i64)),
+                    ],
+                );
+                self.set_status(msg);
+            }
+            Err(e) => {
+                self.records.last_error = Some(e);
+                self.set_status(crate::i18n::tr_ui(lang, "tr:failed"));
+            }
+        }
+    }
+
+    /// True when an in-memory translation exists and still matches the current game tree hash.
+    pub fn active_translation_is_fresh(&self) -> bool {
+        self.records.active_translation.as_ref().is_some_and(|tr| {
+            kata_db::tree_translation_content_hash(&self.game.tree) == tr.source_content_hash
+        })
+    }
+
+    /// Drop the active translation if the current game tree no longer matches its source hash.
+    pub(crate) fn clear_stale_active_translation(&mut self) {
+        if self.records.active_translation.is_some() && !self.active_translation_is_fresh() {
+            self.records.active_translation = None;
+            self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        }
+    }
+
+    pub fn current_node_translated_comment(&self) -> Option<&str> {
+        let tr = self.records.active_translation.as_ref()?;
+        if kata_db::tree_translation_content_hash(&self.game.tree) != tr.source_content_hash {
+            return None;
+        }
+        let path = kata_db::node_path_for(&self.game.tree, self.game.current)?;
+        tr.node_comments.get(&path).map(String::as_str)
+    }
+
+    pub(crate) fn export_translated_sgf(&mut self, path: &std::path::Path) {
+        let Some(tr) = self.records.active_translation.as_ref() else {
+            return;
+        };
+        if kata_db::tree_translation_content_hash(&self.game.tree) != tr.source_content_hash {
+            let lang = self.config.general.parsed_lang();
+            self.records.active_translation = None;
+            self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+            self.set_status(crate::i18n::tr_ui(lang, "tr:failed"));
+            return;
+        }
+        let mode = match self.records.translation_view_mode {
+            kata_db::TranslationViewMode::Original => kata_db::TranslationViewMode::Bilingual,
+            other => other,
+        };
+        match kata_db::export_tree_with_translation(&self.game.tree, tr, mode, path) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("translated.sgf");
+                self.set_status_bi(
+                    format!("已导出译谱：{name}"),
+                    format!("Exported translated SGF: {name}"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(
+                    "导出译谱失败，请检查路径或权限。",
+                    "Failed to export translated SGF. Check path or permissions.",
+                );
+            }
+        }
+    }
+
     pub(crate) fn open_db_game(&mut self, game_id: u64, edition_id: u16) -> bool {
         let rewind = self.config.general.load_sgf_rewind;
         self.open_db_game_with_rewind(game_id, edition_id, rewind)
@@ -264,6 +455,17 @@ impl AppController {
                 self.records.active_editions = editions;
                 self.records.loaded_sig = Some(sig);
                 self.records.last_error = None;
+                // Auto-load cached translation for active UI locale if hash still matches.
+                let ui_lang = self.config.general.parsed_lang();
+                let (_, cur_hash) = kata_db::collect_translatable_units(&self.game.tree);
+                if let Ok(Some(tr)) = db.get_game_translation(game_id, ui_lang)
+                    && tr.edition_id == edition_id
+                    && tr.source_content_hash == cur_hash
+                {
+                    self.records.active_translation = Some(tr);
+                } else {
+                    self.records.active_translation = None;
+                }
                 let fast = self.config.general.load_fast_analysis;
                 self.after_sgf_load_impl_pub(fast, rewind);
                 let title = meta
@@ -532,6 +734,9 @@ impl AppController {
         if self.records.active_db_game.is_some_and(|(id, _)| id == game_id) {
             self.records.active_db_game = None;
             self.records.active_editions.clear();
+            self.cancel_game_translation();
+            self.records.active_translation = None;
+            self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         }
         self.refresh_db();
         self.set_status_bi(format!("已移入回收站：#{game_id}"), format!("Moved to trash: #{game_id}"));
@@ -555,6 +760,13 @@ impl AppController {
             return;
         }
         let _ = db.persist();
+        if self.records.active_db_game.is_some_and(|(id, _)| id == game_id) {
+            self.records.active_db_game = None;
+            self.records.active_editions.clear();
+            self.cancel_game_translation();
+            self.records.active_translation = None;
+            self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+        }
         self.refresh_db();
         self.set_status_bi(format!("已彻底删除：#{game_id}"), format!("Purged: #{game_id}"));
     }
@@ -563,6 +775,15 @@ impl AppController {
         let Ok(db) = self.records_db() else { return };
         match db.empty_trash() {
             Ok(n) => {
+                if let Some((gid, _)) = self.records.active_db_game
+                    && db.get_game_meta(gid).ok().flatten().is_none()
+                {
+                    self.records.active_db_game = None;
+                    self.records.active_editions.clear();
+                    self.cancel_game_translation();
+                    self.records.active_translation = None;
+                    self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+                }
                 self.refresh_db();
                 self.set_status_bi(
                     format!("已清空棋库回收站（{n} 局）"),
@@ -976,6 +1197,7 @@ impl AppController {
         let node = self.game.current;
         self.game.tree.node_mut(node).note = comment.clone();
         self.tree_analysis_rev = self.tree_analysis_rev.wrapping_add(1);
+        self.clear_stale_active_translation();
         if let Some(active) = self.records.active_name.clone() {
             if !active.to_ascii_lowercase().ends_with(".sgf") {
                 self.set_status_bi(
@@ -1138,6 +1360,270 @@ mod db_tests {
         assert_eq!(ctrl.records.db_trash.len(), 0);
         ctrl.dispatch(UserAction::PurgeDbGame(gid));
         assert_eq!(ctrl.records.db_stats.total_games, 0);
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase3_translation_controller_lifecycle() {
+        let dir = temp_dir("p3_tr");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+        let lang = ctrl.config.general.parsed_lang();
+
+        // Import a commented SGF and open it.
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]EV[TestCup]C[Root comment];B[pd]C[Opening move])";
+        let sgf_path = dir.join("commented.sgf");
+        std::fs::write(&sgf_path, sgf).unwrap();
+        ctrl.dispatch(UserAction::ImportPathsToDb(vec![sgf_path]));
+        assert_eq!(ctrl.records.db_items.len(), 1);
+        let gid = ctrl.records.db_items[0].meta.game_id;
+
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+        assert_eq!(ctrl.records.active_db_game, Some((gid, 0)));
+        assert!(ctrl.records.active_translation.is_none());
+        assert_eq!(
+            ctrl.records.translation_view_mode,
+            kata_db::TranslationViewMode::Original
+        );
+
+        // Save a cached translation into the DB for active UI locale.
+        let (_, cur_hash) = kata_db::collect_translatable_units(&ctrl.game.tree);
+        let mut comments = std::collections::BTreeMap::new();
+        comments.insert(String::new(), "根评注译文".to_string());
+        comments.insert("0".to_string(), "开局一手译文".to_string());
+        let cached = kata_db::GameTranslation {
+            edition_id: 0,
+            target_lang_id: kata_db::lang_to_id(lang),
+            source_content_hash: cur_hash,
+            model_name: "mock-llm".to_string(),
+            updated_ms: 1,
+            game_name: None,
+            event: Some("测试杯".to_string()),
+            game_comment: None,
+            node_comments: comments,
+        };
+        ctrl.records
+            .db
+            .as_ref()
+            .unwrap()
+            .put_game_translation(gid, &cached)
+            .unwrap();
+
+        // Re-opening auto-loads the cached translation without LLM calls.
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+        assert!(ctrl.records.active_translation.is_some());
+        assert_eq!(
+            ctrl.current_node_translated_comment(),
+            Some("开局一手译文")
+        );
+        ctrl.dispatch(UserAction::JumpToNode(ctrl.game.tree.root));
+        assert_eq!(
+            ctrl.current_node_translated_comment(),
+            Some("根评注译文")
+        );
+
+        // View mode toggle works.
+        ctrl.dispatch(UserAction::SetTranslationViewMode(
+            kata_db::TranslationViewMode::Translated,
+        ));
+        assert_eq!(
+            ctrl.records.translation_view_mode,
+            kata_db::TranslationViewMode::Translated
+        );
+
+        // Export translated SGF preserves moves and includes translation.
+        let out_tr = dir.join("translated.sgf");
+        ctrl.dispatch(UserAction::ExportTranslatedSgf(out_tr.clone()));
+        let exported = std::fs::read_to_string(&out_tr).unwrap();
+        assert!(exported.contains("根评注译文"));
+        assert!(exported.contains("开局一手译文"));
+        assert!(exported.contains("测试杯"));
+
+        // TranslateCurrentGame with cached hit preserves explicit Translated mode (P2-26) without queuing a job.
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        assert!(ctrl.records.pending_translation_job.is_none());
+        assert!(!ctrl.records.translating);
+        assert_eq!(
+            ctrl.records.translation_view_mode,
+            kata_db::TranslationViewMode::Translated
+        );
+
+        // Simulate uncached translation job (delete cached entry first, enable backend).
+        ctrl.records.active_translation = None;
+        ctrl.records.db.as_ref().unwrap().overwrite_edition_sgf(
+            gid,
+            0,
+            "(;GM[1]FF[4]CA[UTF-8]SZ[19]C[New note];B[pd])".to_string(),
+        ).unwrap();
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+        assert!(ctrl.records.active_translation.is_none());
+        ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        assert!(ctrl.records.translating);
+        let job = ctrl.records.pending_translation_job.take().unwrap();
+        let stale_epoch = job.epoch.wrapping_sub(1);
+        let stale_gen = job.game_gen.wrapping_sub(1);
+        let dummy_tr = cached.clone();
+        // Stale epoch & stale game_gen must be ignored.
+        ctrl.on_translation_finished(
+            stale_epoch,
+            job.game_gen,
+            Some(gid),
+            lang,
+            Ok((dummy_tr.clone(), kata_db::TranslationStats::default())),
+        );
+        assert!(ctrl.records.translating);
+        assert!(ctrl.records.active_translation.is_none());
+        ctrl.on_translation_finished(
+            job.epoch,
+            stale_gen,
+            Some(gid),
+            lang,
+            Ok((dummy_tr, kata_db::TranslationStats::default())),
+        );
+        assert!(ctrl.records.translating);
+        assert!(ctrl.records.active_translation.is_none());
+
+        // NewGame cancels in-flight translation and clears state.
+        let cancel_flag = std::sync::Arc::clone(&job.cancel);
+        let epoch_before_new = ctrl.records.translation_epoch;
+        ctrl.dispatch(UserAction::NewGame(crate::actions::NewGameParams {
+            board_size: kata_core::BoardSize::square(19),
+            komi: 6.5,
+            handicap: 0,
+            ruleset: kata_core::Ruleset::Japanese,
+            black_type: kata_core::PlayerType::Human,
+            black_subtype: String::new(),
+            white_type: kata_core::PlayerType::Human,
+            white_subtype: String::new(),
+            black_name: None,
+            white_name: None,
+        }));
+        assert!(cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert!(ctrl.records.translation_epoch != epoch_before_new);
+        assert!(!ctrl.records.translating);
+        assert!(ctrl.records.active_translation.is_none());
+        assert_eq!(
+            ctrl.records.translation_view_mode,
+            kata_db::TranslationViewMode::Original
+        );
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase3_review_regressions_p0_1_p1_2_p1_3_p2_26() {
+        let dir = temp_dir("p3_rev_regs");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+        let lang = ctrl.config.general.parsed_lang();
+
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]C[Root];B[pd]C[Move one])";
+        let sgf_path = dir.join("reg.sgf");
+        std::fs::write(&sgf_path, sgf).unwrap();
+        ctrl.dispatch(UserAction::ImportPathsToDb(vec![sgf_path]));
+        let gid = ctrl.records.db_items[0].meta.game_id;
+        ctrl.dispatch(UserAction::OpenDbGame {
+            game_id: gid,
+            edition_id: 0,
+        });
+
+        let (_, cur_hash) = kata_db::collect_translatable_units(&ctrl.game.tree);
+        let mut comments = std::collections::BTreeMap::new();
+        comments.insert(String::new(), "根译".to_string());
+        comments.insert("0".to_string(), "一手译".to_string());
+        let tr = kata_db::GameTranslation {
+            edition_id: 0,
+            target_lang_id: kata_db::lang_to_id(lang),
+            source_content_hash: cur_hash,
+            model_name: "mock".to_string(),
+            updated_ms: 1,
+            game_name: None,
+            event: None,
+            game_comment: None,
+            node_comments: comments,
+        };
+        ctrl.records
+            .db
+            .as_ref()
+            .unwrap()
+            .put_game_translation(gid, &tr)
+            .unwrap();
+
+        // P2-26: preserve explicit Translated view mode on cache hit and completion.
+        ctrl.dispatch(UserAction::SetTranslationViewMode(
+            kata_db::TranslationViewMode::Translated,
+        ));
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        assert_eq!(
+            ctrl.records.translation_view_mode,
+            kata_db::TranslationViewMode::Translated
+        );
+
+        // P0-1: SetNote invalidates stale translation immediately.
+        ctrl.dispatch(UserAction::SetNote("Edited comment".into()));
+        assert!(!ctrl.active_translation_is_fresh());
+        assert!(ctrl.records.active_translation.is_none());
+        assert!(ctrl.current_node_translated_comment().is_none());
+
+        // P0-1: stale translation injected directly is blocked from display and export.
+        ctrl.records.active_translation = Some(tr.clone());
+        assert!(ctrl.current_node_translated_comment().is_none());
+        let stale_out = dir.join("stale.sgf");
+        ctrl.dispatch(UserAction::ExportTranslatedSgf(stale_out.clone()));
+        assert!(!stale_out.exists());
+        assert!(ctrl.records.active_translation.is_none());
+
+        // P0-1: in-flight completion with stale source_content_hash is rejected.
+        ctrl.config.coach.backend = kata_core::CoachBackend::OpenAiCompat;
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        let job = ctrl.records.pending_translation_job.take().unwrap();
+        ctrl.on_translation_finished(
+            job.epoch,
+            job.game_gen,
+            Some(gid),
+            lang,
+            Ok((tr.clone(), kata_db::TranslationStats::default())),
+        );
+        assert!(!ctrl.records.translating);
+        assert!(ctrl.records.active_translation.is_none());
+
+        // P1-3: error status uses localized tr:failed instead of raw error string.
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        let job2 = ctrl.records.pending_translation_job.take().unwrap();
+        ctrl.on_translation_finished(
+            job2.epoch,
+            job2.game_gen,
+            Some(gid),
+            lang,
+            Err("raw English HTTP 500 secret".into()),
+        );
+        assert_eq!(ctrl.status_message, crate::i18n::tr_ui(lang, "tr:failed"));
+        assert_eq!(
+            ctrl.records.last_error.as_deref(),
+            Some("raw English HTTP 500 secret")
+        );
+
+        // P1-2: TrashDbGame cancels in-flight translation and clears state.
+        ctrl.dispatch(UserAction::TranslateCurrentGame);
+        let job3 = ctrl.records.pending_translation_job.take().unwrap();
+        let cancel3 = std::sync::Arc::clone(&job3.cancel);
+        ctrl.dispatch(UserAction::TrashDbGame(gid));
+        assert!(cancel3.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!ctrl.records.translating);
+        assert!(ctrl.records.active_translation.is_none());
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);

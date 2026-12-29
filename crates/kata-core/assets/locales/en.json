@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Games",
   "style:radar_title_vs": "Style Radar — {a} vs {b}",
   "style:low_confidence": "Low sample (<5 valid games) — import or play more to unlock style tags.",
-  "style:compare_similarity": "Similarity: {pct}% ({axes} axes)"
+  "style:compare_similarity": "Similarity: {pct}% ({axes} axes)",
+  "tr:translate_btn": "Translate",
+  "tr:translating": "Translating...",
+  "tr:mode_original": "Orig",
+  "tr:mode_translated": "Trans",
+  "tr:mode_bilingual": "Dual",
+  "tr:export_sgf": "Export translated SGF",
+  "tr:need_llm_config": "Please configure an LLM backend in Coach Settings first.",
+  "tr:no_comments": "No translatable comments found in this game.",
+  "tr:done_status": "Translated {llm} items ({cache} cached, {fallback} coord fallbacks).",
+  "tr:cancel": "Cancel",
+  "records:db_badge_tr": "TR",
+  "tr:failed": "Translation failed. Check settings or logs."
 }

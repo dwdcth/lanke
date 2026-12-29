@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Parties",
   "style:radar_title_vs": "Radar de style — {a} contre {b}",
   "style:low_confidence": "Échantillon faible (<5 parties valides) — importez davantage pour débloquer les tags.",
-  "style:compare_similarity": "Similarité : {pct}% ({axes} axes)"
+  "style:compare_similarity": "Similarité : {pct}% ({axes} axes)",
+  "tr:translate_btn": "Traduire",
+  "tr:translating": "Traduction…",
+  "tr:mode_original": "Orig",
+  "tr:mode_translated": "Trad.",
+  "tr:mode_bilingual": "Bilingue",
+  "tr:export_sgf": "Exporter SGF traduit",
+  "tr:need_llm_config": "Veuillez d'abord configurer un LLM dans les réglages Coach.",
+  "tr:no_comments": "Aucun commentaire traduisible trouvé.",
+  "tr:done_status": "Traduit : {llm} ({cache} en cache, {fallback} repli coord.).",
+  "tr:cancel": "Annuler",
+  "records:db_badge_tr": "TR",
+  "tr:failed": "Échec de la traduction. Vérifiez les paramètres ou les journaux."
 }

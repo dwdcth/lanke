@@ -11,6 +11,7 @@ pub mod schema;
 pub mod seed_players;
 pub mod store;
 pub mod style;
+pub mod translation;
 
 pub use aggregator::{
     MetricNorm, PlayerStyleProfile, StyleBaseline, StyleQueryConfig, StyleTag,
@@ -33,13 +34,20 @@ pub use schema::{
     CollectionKind, CollectionMeta, DB_SCHEMA_VERSION, DbStats, DojoPackMeta, EditionSummary,
     EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, FLAG_AI_ANALYZED, FLAG_HAS_COACH, FLAG_HAS_COMMENTS,
     FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP, FLAG_TRASHED, GameEdition, GameListItem,
-    GameMeta, GameQuery, GameResultCode, GameSource, ImportReport, OPENING_CHINESE,
-    OPENING_CROSS_FUSEKI, OPENING_DOUBLE_STAR, OPENING_KOBAYASHI, OPENING_MINI_CHINESE,
-    OPENING_MIRROR_GO, OPENING_SAN_SAN, OPENING_SANRENSEI, OPENING_SHUSAKU, OPENING_STAR_KOMOKU,
-    OPENING_TAKAMOKU_MOKUHAZUSHI, OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity, PlayerListEntry,
-    STYLE_FLAG_DRAW, STYLE_FLAG_HANDICAP, STYLE_FLAG_LOSS, STYLE_FLAG_STD19, STYLE_FLAG_TRASHED,
-    STYLE_FLAG_WIN, StoredDojoProblem, VALID_CONTACT, VALID_CORNER_PREF, VALID_GAME_SAMPLE,
-    VALID_OPENING_LOW, VALID_TENUKI, opening_i18n_key,
+    GameMeta, GameQuery, GameResultCode, GameSource, GameTranslation, ImportReport,
+    OPENING_CHINESE, OPENING_CROSS_FUSEKI, OPENING_DOUBLE_STAR, OPENING_KOBAYASHI,
+    OPENING_MINI_CHINESE, OPENING_MIRROR_GO, OPENING_SAN_SAN, OPENING_SANRENSEI, OPENING_SHUSAKU,
+    OPENING_STAR_KOMOKU, OPENING_TAKAMOKU_MOKUHAZUSHI, OPENING_UNKNOWN, PerGameStyleVec,
+    PlayerEntity, PlayerListEntry, STYLE_FLAG_DRAW, STYLE_FLAG_HANDICAP, STYLE_FLAG_LOSS,
+    STYLE_FLAG_STD19, STYLE_FLAG_TRASHED, STYLE_FLAG_WIN, StoredDojoProblem, TranslationViewMode,
+    VALID_CONTACT, VALID_CORNER_PREF, VALID_GAME_SAMPLE, VALID_OPENING_LOW, VALID_TENUKI,
+    lang_to_id, opening_i18n_key, phrase_cache_key,
 };
 pub use store::{GoDatabase, IngestOutcome, PreparedGame};
 pub use style::{classify_opening, extract_l1_style_and_opening};
+pub use translation::{
+    TranslatableUnit, TranslationStats, UnitSlot, apply_translation_to_tree,
+    collect_translatable_units, export_translated_sgf, export_tree_with_translation,
+    extract_gtp_coords, lang_prompt_label, node_path_for, translate_tree_with,
+    tree_translation_content_hash, validate_coord_integrity,
+};

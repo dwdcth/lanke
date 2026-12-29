@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Партии",
   "style:radar_title_vs": "Радар стиля — {a} против {b}",
   "style:low_confidence": "Мало данных (<5 валидных партий) — добавьте партии для тегов стиля.",
-  "style:compare_similarity": "Сходство: {pct}% ({axes} осей)"
+  "style:compare_similarity": "Сходство: {pct}% ({axes} осей)",
+  "tr:translate_btn": "Перевести",
+  "tr:translating": "Перевод…",
+  "tr:mode_original": "Ориг",
+  "tr:mode_translated": "Перев.",
+  "tr:mode_bilingual": "Двуяз.",
+  "tr:export_sgf": "Экспорт переведённого SGF",
+  "tr:need_llm_config": "Сначала настройте LLM в параметрах тренера.",
+  "tr:no_comments": "Нет комментариев для перевода.",
+  "tr:done_status": "Переведено: {llm} (из кэша {cache}, откат коорд. {fallback}).",
+  "tr:cancel": "Отмена",
+  "records:db_badge_tr": "П",
+  "tr:failed": "Ошибка перевода. Проверьте настройки или журнал."
 }

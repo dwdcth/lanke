@@ -1109,5 +1109,17 @@
   "records:db_col_games": "局数",
   "style:radar_title_vs": "棋风雷达 — {a} 对 {b}",
   "style:low_confidence": "有效对局较少（不足 5 局），继续导入或对弈后解锁棋风标签。",
-  "style:compare_similarity": "风格相似度：{pct}%（{axes} 轴）"
+  "style:compare_similarity": "风格相似度：{pct}%（{axes} 轴）",
+  "tr:translate_btn": "翻译解说",
+  "tr:translating": "正在翻译…",
+  "tr:mode_original": "原文",
+  "tr:mode_translated": "译文",
+  "tr:mode_bilingual": "对照",
+  "tr:export_sgf": "导出译谱 SGF",
+  "tr:need_llm_config": "请先在「讲棋与诊断设置」中配置云端或本地大模型。",
+  "tr:no_comments": "当前棋谱没有可翻译的评注或标题。",
+  "tr:done_status": "翻译完成：新译 {llm} 条（短语缓存命中 {cache}，坐标校验回退 {fallback}）。",
+  "tr:cancel": "取消",
+  "records:db_badge_tr": "译",
+  "tr:failed": "翻译失败，请检查模型配置或日志。"
 }

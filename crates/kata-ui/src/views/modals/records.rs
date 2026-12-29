@@ -1003,6 +1003,9 @@ fn db_games_table(
                     if m.has_comments() {
                         table_badge_pill(ui, &badge_comment, t.success, t.foreground);
                     }
+                    if m.has_i18n() {
+                        table_badge_pill(ui, &tr_ui(lang, "records:db_badge_tr"), t.accent, t.foreground);
+                    }
                     if m.is_ai_analyzed() {
                         table_badge_pill(ui, "AI", t.warning, t.foreground);
                     }

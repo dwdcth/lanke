@@ -386,4 +386,9 @@ pub enum UserAction {
         alias: String,
         player_id: u32,
     },
+    // --- Phase 3 on-demand LLM SGF translation ---
+    TranslateCurrentGame,
+    CancelGameTranslation,
+    SetTranslationViewMode(kata_db::TranslationViewMode),
+    ExportTranslatedSgf(PathBuf),
 }

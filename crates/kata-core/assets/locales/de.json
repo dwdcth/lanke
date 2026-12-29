@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Partien",
   "style:radar_title_vs": "Stil-Radar — {a} gegen {b}",
   "style:low_confidence": "Wenig Stichproben (<5 gültige Partien) — mehr Partien importieren für Stil-Tags.",
-  "style:compare_similarity": "Ähnlichkeit: {pct}% ({axes} Achsen)"
+  "style:compare_similarity": "Ähnlichkeit: {pct}% ({axes} Achsen)",
+  "tr:translate_btn": "Übersetzen",
+  "tr:translating": "Übersetze…",
+  "tr:mode_original": "Orig",
+  "tr:mode_translated": "Übers.",
+  "tr:mode_bilingual": "Zweispr.",
+  "tr:export_sgf": "Übersetzte SGF exportieren",
+  "tr:need_llm_config": "Bitte zuerst ein LLM-Backend in den Coach-Einstellungen konfigurieren.",
+  "tr:no_comments": "Keine übersetzbaren Kommentare gefunden.",
+  "tr:done_status": "Übersetzt: {llm} ({cache} aus Cache, {fallback} Koordinaten-Fallback).",
+  "tr:cancel": "Abbrechen",
+  "records:db_badge_tr": "Ü",
+  "tr:failed": "Übersetzung fehlgeschlagen. Einstellungen oder Protokoll prüfen."
 }

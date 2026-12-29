@@ -70,6 +70,7 @@ pub struct FileUiState {
     pub migrate_records_request: bool,
     pub db_import_request: bool,
     pub db_export_request: Option<(u64, u16)>,
+    pub export_translated_sgf_request: bool,
     pub llama_server_request: bool,
     pub coach_model_request: bool,
     /// Phase B: one-shot trigger for joseki SGF import.
@@ -475,6 +476,13 @@ impl KataApp {
                 path: path.clone(),
             });
         }
+        // Phase 3: unconditional polling for translated SGF export.
+        if let Some(paths) = ui.file_dialog_result("export-translated-sgf")
+            && let Some(path) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ExportTranslatedSgf(path.clone()));
+        }
         if let Some(paths) = ui.file_dialog_result(modals::coach::FD_LLAMA_SERVER)
             && let Some(p) = paths.first()
         {
@@ -599,6 +607,19 @@ impl KataApp {
                 cpui::FileDialog::save_file()
                     .title(crate::i18n::tr_ui(lang, "records:db_export_title"))
                     .file_name(format!("lanke_{gid}_ed{ed}.sgf"))
+                    .filter("SGF", &["sgf"]),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.export_translated_sgf_request) {
+            let fname = match self.controller.records.active_db_game {
+                Some((gid, ed)) => format!("lanke_{gid}_ed{ed}_{}.sgf", lang.code()),
+                None => format!("lanke_translated_{}.sgf", lang.code()),
+            };
+            ui.show_file_dialog(
+                "export-translated-sgf",
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_ui(lang, "tr:export_sgf"))
+                    .file_name(fname)
                     .filter("SGF", &["sgf"]),
             );
         }
@@ -1537,6 +1558,131 @@ impl KataApp {
             }
         }
 
+        if let Some(job) = self.controller.records.pending_translation_job.take() {
+            if let Some(bus) = self.bus.clone() {
+                let epoch = job.epoch;
+                let game_gen = job.game_gen;
+                let game_id = job.game_id;
+                let target_lang = job.target_lang;
+                let cached_llama = Arc::clone(&self.coach_llama);
+                let coach_shutdown = self.coach_shutdown.clone();
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("sgf-translate".into())
+                    .spawn(move || {
+                        use kata_engine::CoachTransport;
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let model_name = match job.coach_config.backend {
+                                kata_core::CoachBackend::OpenAiCompat => {
+                                    job.coach_config.api_model.clone()
+                                }
+                                kata_core::CoachBackend::LocalLlama => {
+                                    std::path::Path::new(&job.coach_config.model_path)
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("local-llama")
+                                        .to_string()
+                                }
+                                kata_core::CoachBackend::Disabled => {
+                                    return Err("LLM backend disabled".to_string());
+                                }
+                            };
+                            let openai_client = match job.coach_config.backend {
+                                kata_core::CoachBackend::OpenAiCompat => Some(
+                                    kata_engine::OpenAiCompatClient::new(&job.coach_config)
+                                        .map_err(|e| kata_engine::redact_secrets(&e.to_string()))?,
+                                ),
+                                _ => None,
+                            };
+                            let call_res = kata_db::translate_tree_with(
+                                job.db.as_deref(),
+                                &job.tree,
+                                job.edition_id,
+                                target_lang,
+                                &model_name,
+                                &job.cancel,
+                                |sys_prompt, usr_prompt| {
+                                    let mut req =
+                                        kata_engine::CoachRequest::new(sys_prompt, usr_prompt);
+                                    req.temperature = 0.2;
+                                    req.max_tokens = 2048;
+                                    req.cache_prompt = true;
+                                    match job.coach_config.backend {
+                                        kata_core::CoachBackend::OpenAiCompat => {
+                                            let client = openai_client.as_ref().ok_or_else(
+                                                || "OpenAI client missing".to_string(),
+                                            )?;
+                                            client
+                                                .stream_completion(&req, &job.cancel, &mut |_| {})
+                                                .map_err(|e| {
+                                                    kata_engine::redact_secrets(&e.to_string())
+                                                })
+                                        }
+                                        kata_core::CoachBackend::LocalLlama => {
+                                            let proc = acquire_cached_llama(
+                                                &cached_llama,
+                                                &coach_shutdown,
+                                                &job.coach_config,
+                                                Some(&job.cancel),
+                                            )
+                                            .map_err(|e| {
+                                                kata_engine::redact_secrets(&e.to_string())
+                                            })?;
+                                            proc.stream_completion(&req, &job.cancel, &mut |_| {})
+                                                .map_err(|e| {
+                                                    kata_engine::redact_secrets(&e.to_string())
+                                                })
+                                        }
+                                        kata_core::CoachBackend::Disabled => {
+                                            Err("LLM backend disabled".to_string())
+                                        }
+                                    }
+                                },
+                            );
+                            match call_res {
+                                Ok((tr, stats)) => {
+                                    if !job.cancel.load(std::sync::atomic::Ordering::Acquire)
+                                        && let Some(gid) = game_id
+                                        && let Some(db) = job.db.as_ref()
+                                    {
+                                        db.put_game_translation(gid, &tr).map_err(|e| {
+                                            kata_engine::redact_secrets(&e.to_string())
+                                        })?;
+                                        db.persist().map_err(|e| {
+                                            kata_engine::redact_secrets(&e.to_string())
+                                        })?;
+                                    }
+                                    Ok((tr, stats))
+                                }
+                                Err(e) => Err(kata_engine::redact_secrets(&e.to_string())),
+                            }
+                        }));
+                        let final_res = match res {
+                            Ok(r) => r,
+                            Err(_) => Err("translation worker panicked".into()),
+                        };
+                        bus.send(AppMsg::TranslationFinished {
+                            epoch,
+                            game_gen,
+                            game_id,
+                            target_lang,
+                            result: final_res,
+                        });
+                    });
+                if let Err(e) = spawned {
+                    bus_err.send(AppMsg::TranslationFinished {
+                        epoch,
+                        game_gen,
+                        game_id,
+                        target_lang,
+                        result: Err(format!("failed to spawn translation thread: {e}")),
+                    });
+                }
+            } else {
+                self.controller.records.translating = false;
+            }
+        }
+
         if let Some(job) = self.controller.fox.pending_download_job.take() {
             if let Some(bus) = self.bus.clone() {
                 let epoch = job.epoch;
@@ -2047,6 +2193,21 @@ impl App for KataApp {
                 } => {
                     self.controller
                         .on_db_import_finished(epoch, report, is_migration, error);
+                }
+                AppMsg::TranslationFinished {
+                    epoch,
+                    game_gen,
+                    game_id,
+                    target_lang,
+                    result,
+                } => {
+                    self.controller.on_translation_finished(
+                        epoch,
+                        game_gen,
+                        game_id,
+                        target_lang,
+                        result,
+                    );
                 }
             }
         }

@@ -1109,5 +1109,17 @@
   "records:db_col_games": "局数",
   "style:radar_title_vs": "棋風レーダー — {a} 対 {b}",
   "style:low_confidence": "有効対局が少ないため（5局未満）、追加すると棋風タグが表示されます。",
-  "style:compare_similarity": "棋風類似度：{pct}%（{axes} 軸）"
+  "style:compare_similarity": "棋風類似度：{pct}%（{axes} 軸）",
+  "tr:translate_btn": "解説翻訳",
+  "tr:translating": "翻訳中…",
+  "tr:mode_original": "原文",
+  "tr:mode_translated": "訳文",
+  "tr:mode_bilingual": "対訳",
+  "tr:export_sgf": "翻訳棋譜を出力",
+  "tr:need_llm_config": "先に解説設定で LLM バックエンドを設定してください。",
+  "tr:no_comments": "翻訳可能なコメントがありません。",
+  "tr:done_status": "翻訳完了：新規 {llm} 件（キャッシュ {cache}、座標保護フォールバック {fallback}）。",
+  "tr:cancel": "中止",
+  "records:db_badge_tr": "訳",
+  "tr:failed": "翻訳に失敗しました。設定またはログを確認してください。"
 }

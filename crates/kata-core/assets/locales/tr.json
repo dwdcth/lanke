@@ -1109,5 +1109,17 @@
   "records:db_col_games": "Oyun",
   "style:radar_title_vs": "Stil Radarı — {a} vs {b}",
   "style:low_confidence": "Düşük örneklem (<5 geçerli oyun) — stil etiketleri için daha fazla oyun ekleyin.",
-  "style:compare_similarity": "Benzerlik: %{pct} ({axes} eksen)"
+  "style:compare_similarity": "Benzerlik: %{pct} ({axes} eksen)",
+  "tr:translate_btn": "Çevir",
+  "tr:translating": "Çevriliyor…",
+  "tr:mode_original": "Asıl",
+  "tr:mode_translated": "Çeviri",
+  "tr:mode_bilingual": "Çift",
+  "tr:export_sgf": "Çevrilmiş SGF dışa aktar",
+  "tr:need_llm_config": "Önce Koç Ayarlarında bir LLM arka ucu yapılandırın.",
+  "tr:no_comments": "Çevrilebilir yorum bulunamadı.",
+  "tr:done_status": "Çevrildi: {llm} ({cache} önbellek, {fallback} koord. geri dönüşü).",
+  "tr:cancel": "İptal",
+  "records:db_badge_tr": "Ç",
+  "tr:failed": "Çeviri başarısız oldu. Ayarları veya günlükleri kontrol edin."
 }

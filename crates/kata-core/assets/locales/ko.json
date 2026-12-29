@@ -1109,5 +1109,17 @@
   "records:db_col_games": "대국수",
   "style:radar_title_vs": "기풍 레이더 — {a} vs {b}",
   "style:low_confidence": "유효 대국이 적습니다(5국 미만). 더 추가하면 기풍 태그가 표시됩니다.",
-  "style:compare_similarity": "기풍 유사도: {pct}% ({axes}축)"
+  "style:compare_similarity": "기풍 유사도: {pct}% ({axes}축)",
+  "tr:translate_btn": "해설 번역",
+  "tr:translating": "번역 중…",
+  "tr:mode_original": "원문",
+  "tr:mode_translated": "번역",
+  "tr:mode_bilingual": "병기",
+  "tr:export_sgf": "번역 기보 내보내기",
+  "tr:need_llm_config": "먼저 해설 설정에서 LLM 백엔드를 구성하세요.",
+  "tr:no_comments": "번역할 해설이나 제목이 없습니다.",
+  "tr:done_status": "번역 완료: 신규 {llm}건 (캐시 {cache}, 좌표 보호 복귀 {fallback}).",
+  "tr:cancel": "취소",
+  "records:db_badge_tr": "역",
+  "tr:failed": "번역에 실패했습니다. 설정 또는 로그를 확인하세요."
 }

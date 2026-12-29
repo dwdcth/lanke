@@ -30,13 +30,13 @@ use crate::schema::{
     DbStats, EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, EditionSummary, FLAG_AI_ANALYZED,
     FLAG_HAS_COACH, FLAG_HAS_COMMENTS, FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP,
     FLAG_TRASHED, GameEdition, GameListItem, GameMeta, GameQuery, GameResultCode, GameSource,
-    IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX, KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF,
+    GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX, KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF,
     KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX, PerGameStyleVec, PlayerEntity, PlayerListEntry,
     STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM, SYS_PLAYER_ALIAS,
     SYS_TRASH_IDX, UNKNOWN_PLAYER_ID, coll_member_key, coll_member_prefix, coll_meta_key,
-    date_idx_key, dedup_key, edition_key, ext_key, ext_lang_key, game_key, now_unix_ms,
-    parse_sgf_date, player_alias_key, player_game_key, player_game_range, player_key,
-    ruleset_to_code, sys_meta_key, trash_idx_key,
+    date_idx_key, dedup_key, edition_key, ext_key, ext_lang_key, game_key, lang_to_id,
+    now_unix_ms, parse_sgf_date, phrase_cache_key, player_alias_key, player_game_key,
+    player_game_range, player_key, ruleset_to_code, sys_meta_key, trash_idx_key,
 };
 use crate::style::extract_l1_style_and_opening;
 
@@ -1947,6 +1947,15 @@ impl GoDatabase {
         if fp.branch_count > 0 {
             meta.flags |= FLAG_HAS_VARIATIONS;
         }
+        // Clear cached translations for this game so edited SGFs never show stale text.
+        let mut tr_prefix = [0u8; 9];
+        tr_prefix[0] = EXT_TRANSLATION;
+        tr_prefix[1..9].copy_from_slice(&game_id.to_be_bytes());
+        for guard in self.ks_ext.prefix(tr_prefix) {
+            let (k, _) = guard.into_inner()?;
+            batch.remove(&self.ks_ext, k);
+        }
+        meta.flags &= !FLAG_HAS_I18N;
         meta.updated_ms = now_unix_ms();
         batch.insert(
             &self.ks_sgf,
@@ -2099,7 +2108,6 @@ impl GoDatabase {
             let (k, _) = guard.into_inner()?;
             batch.remove(&self.ks_ext, k);
         }
-        let _ = ext_lang_key;
         Ok(Some((meta.played_date, was_trashed, ed_count)))
     }
 
@@ -2402,21 +2410,24 @@ impl GoDatabase {
 
     pub fn put_translation(&self, game_id: u64, lang_id: u8, payload: &[u8]) -> DbResult<()> {
         let _g = self.lock_write();
+        let Some(mut meta) = self.get_game_meta(game_id)? else {
+            return Ok(());
+        };
         let mut batch = self.db.batch();
         batch.insert(
             &self.ks_ext,
             ext_lang_key(EXT_TRANSLATION, game_id, lang_id),
             payload,
         );
-        if let Some(mut meta) = self.get_game_meta(game_id)? {
-            meta.flags |= FLAG_HAS_I18N;
-            meta.updated_ms = now_unix_ms();
-            batch.insert(&self.ks_meta, game_key(game_id), postcard::to_allocvec(&meta)?);
-            batch.commit()?;
-            self.insert_summary_row(&meta, None);
-            return Ok(());
-        }
+        meta.flags |= FLAG_HAS_I18N;
+        meta.updated_ms = now_unix_ms();
+        batch.insert(
+            &self.ks_meta,
+            game_key(game_id),
+            postcard::to_allocvec(&meta)?,
+        );
         batch.commit()?;
+        self.insert_summary_row(&meta, None);
         Ok(())
     }
 
@@ -2425,6 +2436,56 @@ impl GoDatabase {
             .ks_ext
             .get(ext_lang_key(EXT_TRANSLATION, game_id, lang_id))?
             .map(|s| s.to_vec()))
+    }
+
+    pub fn get_game_translation(
+        &self,
+        game_id: u64,
+        lang: kata_core::Lang,
+    ) -> DbResult<Option<GameTranslation>> {
+        let Some(bytes) = self.get_translation(game_id, lang_to_id(lang))? else {
+            return Ok(None);
+        };
+        Ok(Some(postcard::from_bytes::<GameTranslation>(&bytes)?))
+    }
+
+    pub fn put_game_translation(&self, game_id: u64, tr: &GameTranslation) -> DbResult<()> {
+        let bytes = postcard::to_allocvec(tr)?;
+        self.put_translation(game_id, tr.target_lang_id, &bytes)
+    }
+
+    pub fn get_cached_phrase(
+        &self,
+        lang_id: u8,
+        normalized_phrase: &str,
+    ) -> DbResult<Option<String>> {
+        if normalized_phrase.is_empty() || normalized_phrase.len() > 240 {
+            return Ok(None);
+        }
+        let h = *blake3::hash(normalized_phrase.as_bytes()).as_bytes();
+        match self.ks_sys.get(phrase_cache_key(lang_id, &h))? {
+            Some(v) => Ok(std::str::from_utf8(&v).ok().map(str::to_string)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn put_cached_phrase(
+        &self,
+        lang_id: u8,
+        normalized_phrase: &str,
+        translated: &str,
+    ) -> DbResult<()> {
+        if normalized_phrase.is_empty()
+            || normalized_phrase.len() > 240
+            || translated.is_empty()
+            || translated.len() > 720
+        {
+            return Ok(());
+        }
+        let h = *blake3::hash(normalized_phrase.as_bytes()).as_bytes();
+        self.ks_sys
+            .insert(phrase_cache_key(lang_id, &h), translated.as_bytes())?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------

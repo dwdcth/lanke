@@ -72,6 +72,13 @@ pub enum AppMsg {
         is_migration: bool,
         error: Option<String>,
     },
+    TranslationFinished {
+        epoch: u64,
+        game_gen: u64,
+        game_id: Option<u64>,
+        target_lang: kata_core::Lang,
+        result: Result<(kata_db::GameTranslation, kata_db::TranslationStats), String>,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.
