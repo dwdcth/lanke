@@ -158,6 +158,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 if ui
                                     .button(tr_ui(lang, "joseki:drill_stop"))
                                     .small()
+                                    .tooltip(tr_ui(lang, "joseki:drill_tip"))
                                     .clicked()
                                 {
                                     ctrl.dispatch(UserAction::StopJosekiDrill);
@@ -166,6 +167,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 .button(tr_ui(lang, "joseki:drill_start"))
                                 .small()
                                 .primary()
+                                .tooltip(tr_ui(lang, "joseki:drill_tip"))
                                 .clicked()
                             {
                                 let fam = state.modals.joseki.selected_family.trim().to_string();
@@ -263,10 +265,21 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 row.cell(|ui| {
                                     ui.key(format!("jos-cat-o-{idx}"), |ui| {
                                         ui.row().gap(4).items_center().children(|ui| {
-                                            if ui.button(&open_label).small().primary().clicked() {
+                                            if ui
+                                                .button(&open_label)
+                                                .small()
+                                                .primary()
+                                                .tooltip(tr_ui(lang, "joseki:open_tip"))
+                                                .clicked()
+                                            {
                                                 pending_explore = Some(entry.clone());
                                             }
-                                            if ui.button(&drill_label).small().clicked() {
+                                            if ui
+                                                .button(&drill_label)
+                                                .small()
+                                                .tooltip(tr_ui(lang, "joseki:row_drill_tip"))
+                                                .clicked()
+                                            {
                                                 pending_drill = Some(entry.family.clone());
                                             }
                                         });

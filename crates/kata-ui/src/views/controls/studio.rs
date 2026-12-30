@@ -379,6 +379,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .button(tr_ui(lang, "dojo:reset"))
             .icon(IconName::RotateCcw)
             .small()
+            .tooltip(tr_ui(lang, "dojo:reset_tip"))
             .clicked()
         {
             ctrl.dispatch(UserAction::ResetDojoProblem);
@@ -387,6 +388,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .button(tr_ui(lang, "dojo:prev"))
             .small()
             .disabled(prev_id.is_none())
+            .tooltip(tr_ui(lang, "dojo:prev_tip"))
             .clicked()
             && let Some(id) = prev_id
         {
@@ -397,6 +399,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .button(tr_ui(lang, "dojo:next"))
             .small()
             .disabled(next_id.is_none())
+            .tooltip(tr_ui(lang, "dojo:next_tip"))
             .clicked()
             && let Some(id) = next_id
         {
@@ -408,6 +411,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .icon(IconName::Sparkle)
             .small()
             .variant(cpui::ButtonVariant::Secondary)
+            .tooltip(tr_ui(lang, "dojo:explain_tip"))
             .clicked()
         {
             ctrl.dispatch(UserAction::ExplainDojoProblem);
@@ -423,6 +427,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             ))
             .icon(IconName::Sparkle)
             .small()
+            .tooltip(tr_ui(lang, "dojo:hint_tip"))
             .clicked()
         {
             state.dojo_hint_problem = if hint_open {
@@ -650,10 +655,17 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 kata_core::ReviewRating::Easy,
             ] {
                 ui.key(format!("st-dojo-rate-{}", rating.label_zh()), |ui| {
+                    let tip_key = match rating {
+                        kata_core::ReviewRating::Again => "dojo:rate_again_tip",
+                        kata_core::ReviewRating::Hard => "dojo:rate_hard_tip",
+                        kata_core::ReviewRating::Good => "dojo:rate_good_tip",
+                        kata_core::ReviewRating::Easy => "dojo:rate_easy_tip",
+                    };
                     if ui
                         .button(rating.label_zh())
                         .small()
                         .disabled(ctrl.dojo.rated_this_attempt)
+                        .tooltip(tr_ui(lang, tip_key))
                         .clicked()
                     {
                         ctrl.dispatch(UserAction::RateDojoProblem(rating));
@@ -1970,7 +1982,11 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     ui.container(Style::grid_cols(4).gap(4).w_fill())
                         .children(|ui| {
                             ui.key("mn_hide", |ui| {
-                                let mut b = ui.button(tr_ui(lang, "edit:mn_hide")).small().w_fill();
+                                let mut b = ui
+                                    .button(tr_ui(lang, "edit:mn_hide"))
+                                    .small()
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "edit:mn_hide_tip"));
                                 if !show_mn {
                                     b = b.primary();
                                 }
@@ -1982,7 +1998,11 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 }
                             });
                             ui.key("mn_all", |ui| {
-                                let mut b = ui.button(tr_ui(lang, "edit:mn_all")).small().w_fill();
+                                let mut b = ui
+                                    .button(tr_ui(lang, "edit:mn_all"))
+                                    .small()
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "edit:mn_all_tip"));
                                 if show_mn && mn_mode == MoveNumberMode::All {
                                     b = b.primary();
                                 }
@@ -1994,8 +2014,11 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 }
                             });
                             ui.key("mn_last10", |ui| {
-                                let mut b =
-                                    ui.button(tr_ui(lang, "edit:mn_last10")).small().w_fill();
+                                let mut b = ui
+                                    .button(tr_ui(lang, "edit:mn_last10"))
+                                    .small()
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "edit:mn_last10_tip"));
                                 if show_mn && mn_mode == MoveNumberMode::Last(10) {
                                     b = b.primary();
                                 }
@@ -2023,16 +2046,22 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 }
                 1 => {
                     let transforms = [
-                        (BoardTransform::FlipHorizontal, "edit:flip_h"),
-                        (BoardTransform::FlipVertical, "edit:flip_v"),
-                        (BoardTransform::RotateCw90, "edit:rotate_cw"),
-                        (BoardTransform::SwapColors, "edit:swap_colors"),
+                        (BoardTransform::FlipHorizontal, "edit:flip_h", "edit:flip_h_tip"),
+                        (BoardTransform::FlipVertical, "edit:flip_v", "edit:flip_v_tip"),
+                        (BoardTransform::RotateCw90, "edit:rotate_cw", "edit:rotate_cw_tip"),
+                        (BoardTransform::SwapColors, "edit:swap_colors", "edit:swap_colors_tip"),
                     ];
                     ui.container(Style::grid_cols(4).gap(4).w_fill())
                         .children(|ui| {
-                            for (tr, key) in transforms {
+                            for (tr, key, tip_key) in transforms {
                                 ui.key(key, |ui| {
-                                    if ui.button(tr_ui(lang, key)).small().w_fill().clicked() {
+                                    if ui
+                                        .button(tr_ui(lang, key))
+                                        .small()
+                                        .w_fill()
+                                        .tooltip(tr_ui(lang, tip_key))
+                                        .clicked()
+                                    {
                                         ctrl.dispatch(UserAction::EditTransformBoard(tr));
                                     }
                                 });
@@ -2047,6 +2076,7 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .small()
                                 .w_fill()
                                 .disabled(is_root)
+                                .tooltip(tr_ui(lang, "edit:truncate_setup_tip"))
                                 .clicked()
                             {
                                 state.modals.pending_confirm = Some(
@@ -2059,6 +2089,7 @@ fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .icon(IconName::Trash)
                                 .small()
                                 .w_fill()
+                                .tooltip(tr_ui(lang, "edit:clear_board_tip"))
                                 .clicked()
                             {
                                 if ctrl.game.tree.nodes.len() > 1
@@ -2551,6 +2582,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .icon(IconName::Sparkle)
                 .small()
                 .primary()
+                .tooltip(tr_ui(lang, "coach:explain_move_tip"))
                 .clicked()
             {
                 ctrl.dispatch(UserAction::ExplainCurrentMove);
@@ -2559,6 +2591,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .button(tr_ui(lang, "coach:explain_picks"))
                 .icon(IconName::MessageSquare)
                 .small()
+                .tooltip(tr_ui(lang, "coach:explain_picks_tip"))
                 .clicked()
             {
                 ctrl.dispatch(UserAction::ExplainTopPicks);
@@ -2578,6 +2611,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .button(tr_ui(lang, "coach:batch_start"))
                 .icon(IconName::Play)
                 .small()
+                .tooltip(tr_ui(lang, "coach:batch_start_tip"))
                 .clicked()
             {
                 ctrl.dispatch(UserAction::RequestBatchCoach);
@@ -2595,6 +2629,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .button(tr_ui(lang, "dojo:extract_mistake"))
                 .icon(IconName::PlusCircle)
                 .small()
+                .tooltip(tr_ui(lang, "dojo:extract_mistake_tip"))
                 .clicked()
             {
                 ctrl.dispatch(UserAction::ExtractCurrentMistakeToDojo);
@@ -2604,6 +2639,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .button(tr_ui(lang, "coach:explain_summary"))
                 .icon(IconName::FileText)
                 .small()
+                .tooltip(tr_ui(lang, "coach:explain_summary_tip"))
                 .clicked()
             {
                 ctrl.dispatch(UserAction::ExplainGameSummary);
@@ -2869,6 +2905,7 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
                     .icon(IconName::Globe)
                     .small()
                     .ghost()
+                    .tooltip(tr_ui(lang, "tr:translate_tip"))
                     .clicked()
                 {
                     ctrl.dispatch(UserAction::TranslateCurrentGame);

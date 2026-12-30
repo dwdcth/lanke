@@ -944,6 +944,12 @@ pub struct UiStateConfig {
     /// Preferred move-number display mode (`""` / `"all"` or `"last10"`).
     #[serde(default)]
     pub move_number_mode: String,
+    /// On Linux/Windows, automatically create/refresh desktop & app-menu shortcuts on startup.
+    #[serde(default)]
+    pub auto_create_desktop_shortcut: bool,
+    /// Whether the one-time first-launch desktop shortcut prompt has been shown.
+    #[serde(default)]
+    pub desktop_shortcut_prompted: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -989,6 +995,8 @@ impl Default for UiStateConfig {
             onboarding_completed: false,
             onboarding_version: 0,
             move_number_mode: String::new(),
+            auto_create_desktop_shortcut: false,
+            desktop_shortcut_prompted: false,
             extra: BTreeMap::new(),
         }
     }
@@ -1747,5 +1755,20 @@ mod tests {
         v2.migrate();
         assert!(v2.general.load_sgf_rewind);
         assert!(v2.general.load_sgf_rewind_v2);
+    }
+
+    #[test]
+    fn desktop_shortcut_fields_default_false_for_legacy_json() {
+        let legacy: Config = serde_json::from_str(r#"{"ui_state":{"dark_mode":true}}"#).unwrap();
+        assert!(!legacy.ui_state.auto_create_desktop_shortcut);
+        assert!(!legacy.ui_state.desktop_shortcut_prompted);
+
+        let mut cfg = Config::default();
+        cfg.ui_state.auto_create_desktop_shortcut = true;
+        cfg.ui_state.desktop_shortcut_prompted = true;
+        let json = serde_json::to_string(&cfg).unwrap();
+        let reloaded: Config = serde_json::from_str(&json).unwrap();
+        assert!(reloaded.ui_state.auto_create_desktop_shortcut);
+        assert!(reloaded.ui_state.desktop_shortcut_prompted);
     }
 }

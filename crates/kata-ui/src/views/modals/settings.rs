@@ -737,111 +737,195 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     }
                     // M9-24: General settings (upstream popups.kv:320-361).
                     3 => {
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "anim_pv_time")).selectable().text_sm().w(lw);
-                            let mut time = draft.anim_pv_time as f32;
-                            ui.number_input(&mut time, 0.05..=10.0).decimals(2).w_fill();
-                            draft.anim_pv_time = time.max(0.02) as f64;
-                        });
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "anim_pv_moves")).selectable().text_sm().w(lw);
-                            let mut moves = draft.anim_pv_moves as i64;
-                            ui.number_input(&mut moves, 1..=500).w_fill();
-                            draft.anim_pv_moves = moves.clamp(1, 500) as usize;
-                        });
-                        let mut restoresize = draft.restoresize;
-                        ui.switch(&mut restoresize, tr_ui(lang, "restore_size"));
-                        draft.restoresize = restoresize;
-                        let mut fast = draft.load_fast_analysis;
-                        ui.switch(&mut fast, tr_ui(lang, "load_fast_analysis"));
-                        draft.load_fast_analysis = fast;
-                        let mut rewind = draft.load_sgf_rewind;
-                        ui.switch(&mut rewind, tr_ui(lang, "load_sgf_rewind"));
-                        draft.load_sgf_rewind = rewind;
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "debug_level")).selectable().text_sm().w(lw);
-                            let mut level = draft.debug_level;
-                            ui.slider(&mut level, 0..=3).w_fill();
-                            ui.text(format!("{level}")).selectable().text_sm().mono().w(16.0);
-                            draft.debug_level = level;
-                        });
-                        // Territory overlay style (`ui_state.extra
-                        // ["ownership_style"]`, view M8-16): applied live and
-                        // persisted immediately, like the board-theme cycle.
-                        let styles = [
-                            (0usize, tr_ui(lang, "ui:ownership-blended")),
-                            (1, tr_ui(lang, "ui:ownership-shaded")),
-                            (2, tr_ui(lang, "ui:ownership-blocks")),
-                            (3, tr_ui(lang, "ui:ownership-marks")),
-                        ];
-                        let current_style = match ctrl
-                            .config
-                            .ui_state
-                            .extra
-                            .get("ownership_style")
-                            .and_then(|v| v.as_str())
-                        {
-                            Some("shaded") => 1,
-                            Some("blocks") => 2,
-                            Some("marks") => 3,
-                            _ => 0,
-                        };
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "ui:ownership-style")).selectable().text_sm().w(lw);
-                            let mut style = current_style;
-                            ui.select(&mut style, &styles).w_fill();
-                            if style != current_style {
-                                let key = ["blended", "shaded", "blocks", "marks"][style];
-                                ctrl.config.ui_state.extra.insert(
-                                    "ownership_style".to_string(),
-                                    serde_json::Value::String(key.to_string()),
-                                );
-                                ctrl.persist_config();
-                                ctrl.bump_board();
-                            }
-                        });
-                        // Board appearance theme selector (synced with main menu & top bar).
-                        let current_board_theme =
-                            crate::theme::BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
-                        let theme_opts: Vec<(usize, String)> = crate::theme::BOARD_THEMES
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, (_, theme))| (idx, tr_ui(lang, theme.i18n_key())))
-                            .collect();
-                        let current_theme_idx = crate::theme::BOARD_THEMES
-                            .iter()
-                            .position(|(_, theme)| *theme == current_board_theme)
-                            .unwrap_or(0);
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_ui(lang, "board_theme")).selectable().text_sm().w(lw);
-                            let mut selected_theme = current_theme_idx;
-                            ui.select(&mut selected_theme, &theme_opts).w_fill();
-                            if selected_theme != current_theme_idx
-                                && let Some((_, next_theme)) =
-                                    crate::theme::BOARD_THEMES.get(selected_theme)
+                        let ds_supported = crate::desktop_shortcut::is_supported_platform();
+                        ui.scroll().w_fill().max_h(430.0).gap(8).children(|ui| {
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "anim_pv_time"))
+                                    .selectable()
+                                    .text_sm()
+                                    .w(lw)
+                                    .tooltip(tr_ui(lang, "settings:anim_pv_time_tip"));
+                                let mut time = draft.anim_pv_time as f32;
+                                ui.number_input(&mut time, 0.05..=10.0)
+                                    .decimals(2)
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "settings:anim_pv_time_tip"));
+                                draft.anim_pv_time = time.max(0.02) as f64;
+                            });
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "anim_pv_moves"))
+                                    .selectable()
+                                    .text_sm()
+                                    .w(lw)
+                                    .tooltip(tr_ui(lang, "settings:anim_pv_moves_tip"));
+                                let mut moves = draft.anim_pv_moves as i64;
+                                ui.number_input(&mut moves, 1..=500)
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "settings:anim_pv_moves_tip"));
+                                draft.anim_pv_moves = moves.clamp(1, 500) as usize;
+                            });
+                            let mut restoresize = draft.restoresize;
+                            ui.switch(&mut restoresize, tr_ui(lang, "restore_size"));
+                            draft.restoresize = restoresize;
+                            let mut fast = draft.load_fast_analysis;
+                            ui.switch(&mut fast, tr_ui(lang, "load_fast_analysis"))
+                                .tooltip(tr_ui(lang, "settings:load_fast_tip"));
+                            draft.load_fast_analysis = fast;
+                            let mut rewind = draft.load_sgf_rewind;
+                            ui.switch(&mut rewind, tr_ui(lang, "load_sgf_rewind"))
+                                .tooltip(tr_ui(lang, "settings:load_rewind_tip"));
+                            draft.load_sgf_rewind = rewind;
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "debug_level"))
+                                    .selectable()
+                                    .text_sm()
+                                    .w(lw)
+                                    .tooltip(tr_ui(lang, "settings:debug_level_tip"));
+                                let mut level = draft.debug_level;
+                                ui.slider(&mut level, 0..=3)
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "settings:debug_level_tip"));
+                                ui.text(format!("{level}")).selectable().text_sm().mono().w(16.0);
+                                draft.debug_level = level;
+                            });
+                            // Territory overlay style (`ui_state.extra
+                            // ["ownership_style"]`, view M8-16): applied live and
+                            // persisted immediately, like the board-theme cycle.
+                            let styles = [
+                                (0usize, tr_ui(lang, "ui:ownership-blended")),
+                                (1, tr_ui(lang, "ui:ownership-shaded")),
+                                (2, tr_ui(lang, "ui:ownership-blocks")),
+                                (3, tr_ui(lang, "ui:ownership-marks")),
+                            ];
+                            let current_style = match ctrl
+                                .config
+                                .ui_state
+                                .extra
+                                .get("ownership_style")
+                                .and_then(|v| v.as_str())
                             {
-                                ctrl.config.ui_state.board_theme = next_theme.key().to_string();
-                                ctrl.persist_config();
-                                ctrl.bump_board();
-                            }
-                        });
-                        // Language selector (moved from top bar into Settings).
-                        let lang_opts: Vec<(usize, String)> = Lang::ALL
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, l)| (idx, l.native_name().to_string()))
-                            .collect();
-                        let current_lang_idx = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
-                        ui.row().gap(8).w_fill().items_center().children(|ui| {
-                            ui.text(tr_key(lang, "menu:lang")).selectable().text_sm().w(lw);
-                            let mut selected_lang = current_lang_idx;
-                            ui.select(&mut selected_lang, &lang_opts).w_fill();
-                            if selected_lang != current_lang_idx
-                                && let Some(&next_lang) = Lang::ALL.get(selected_lang)
-                            {
-                                ctrl.config.general.lang = next_lang.code().to_string();
-                                ctrl.persist_config();
-                                ctrl.bump_board();
+                                Some("shaded") => 1,
+                                Some("blocks") => 2,
+                                Some("marks") => 3,
+                                _ => 0,
+                            };
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "ui:ownership-style"))
+                                    .selectable()
+                                    .text_sm()
+                                    .w(lw)
+                                    .tooltip(tr_ui(lang, "settings:ownership_style_tip"));
+                                let mut style = current_style;
+                                ui.select(&mut style, &styles)
+                                    .w_fill()
+                                    .tooltip(tr_ui(lang, "settings:ownership_style_tip"));
+                                if style != current_style {
+                                    let key = ["blended", "shaded", "blocks", "marks"][style];
+                                    ctrl.config.ui_state.extra.insert(
+                                        "ownership_style".to_string(),
+                                        serde_json::Value::String(key.to_string()),
+                                    );
+                                    ctrl.persist_config();
+                                    ctrl.bump_board();
+                                }
+                            });
+                            // Board appearance theme selector (synced with main menu & top bar).
+                            let current_board_theme = crate::theme::BoardTheme::from_config(
+                                &ctrl.config.ui_state.board_theme,
+                            );
+                            let theme_opts: Vec<(usize, String)> = crate::theme::BOARD_THEMES
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (_, theme))| (idx, tr_ui(lang, theme.i18n_key())))
+                                .collect();
+                            let current_theme_idx = crate::theme::BOARD_THEMES
+                                .iter()
+                                .position(|(_, theme)| *theme == current_board_theme)
+                                .unwrap_or(0);
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "board_theme")).selectable().text_sm().w(lw);
+                                let mut selected_theme = current_theme_idx;
+                                ui.select(&mut selected_theme, &theme_opts).w_fill();
+                                if selected_theme != current_theme_idx
+                                    && let Some((_, next_theme)) =
+                                        crate::theme::BOARD_THEMES.get(selected_theme)
+                                {
+                                    ctrl.config.ui_state.board_theme = next_theme.key().to_string();
+                                    ctrl.persist_config();
+                                    ctrl.bump_board();
+                                }
+                            });
+                            // Language selector (moved from top bar into Settings).
+                            let lang_opts: Vec<(usize, String)> = Lang::ALL
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, l)| (idx, l.native_name().to_string()))
+                                .collect();
+                            let current_lang_idx =
+                                Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
+                            ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                ui.text(tr_key(lang, "menu:lang")).selectable().text_sm().w(lw);
+                                let mut selected_lang = current_lang_idx;
+                                ui.select(&mut selected_lang, &lang_opts).w_fill();
+                                if selected_lang != current_lang_idx
+                                    && let Some(&next_lang) = Lang::ALL.get(selected_lang)
+                                {
+                                    ctrl.config.general.lang = next_lang.code().to_string();
+                                    ctrl.persist_config();
+                                    ctrl.bump_board();
+                                }
+                            });
+                            if ds_supported {
+                                ui.separator();
+                                let mut auto_sc =
+                                    ctrl.config.ui_state.auto_create_desktop_shortcut;
+                                ui.switch(&mut auto_sc, tr_ui(lang, "shortcut:auto_toggle"))
+                                    .tooltip(tr_ui(lang, "shortcut:auto_tip"));
+                                if auto_sc != ctrl.config.ui_state.auto_create_desktop_shortcut {
+                                    ctrl.config.ui_state.auto_create_desktop_shortcut = auto_sc;
+                                    ctrl.config.ui_state.desktop_shortcut_prompted = true;
+                                    ctrl.persist_config();
+                                }
+                                let ds_running = state.modals.desktop_shortcut.running;
+                                ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                    if ui
+                                        .button(tr_ui(lang, "shortcut:create_now_btn"))
+                                        .icon(cpui::IconName::ExternalLink)
+                                        .small()
+                                        .disabled(ds_running)
+                                        .tooltip(tr_ui(lang, "shortcut:create_now_tip"))
+                                        .clicked()
+                                    {
+                                        ctrl.config.ui_state.desktop_shortcut_prompted = true;
+                                        ctrl.persist_config();
+                                        state.modals.desktop_shortcut.last_error = None;
+                                        state.modals.desktop_shortcut.last_summary = None;
+                                        state.modals.desktop_shortcut.create_requested =
+                                            Some(false);
+                                    }
+                                    if ds_running {
+                                        ui.spinner();
+                                        ui.text(tr_ui(lang, "shortcut:creating"))
+                                            .text_size(11.0)
+                                            .muted();
+                                    } else if let Some(err) =
+                                        &state.modals.desktop_shortcut.last_error
+                                    {
+                                        ui.text(err.clone())
+                                            .selectable()
+                                            .text_size(11.0)
+                                            .text_color(t.danger)
+                                            .truncate();
+                                    } else if let Some(msg) =
+                                        &state.modals.desktop_shortcut.last_summary
+                                    {
+                                        ui.text(msg.clone())
+                                            .selectable()
+                                            .text_size(11.0)
+                                            .text_color(t.success)
+                                            .truncate();
+                                    }
+                                });
                             }
                         });
                     }
@@ -1072,29 +1156,53 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
                 ui.separator();
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_visits")).selectable().text_sm().w(lw);
+                    ui.text(tr_ui(lang, "max_visits"))
+                        .selectable()
+                        .text_sm()
+                        .w(lw)
+                        .tooltip(tr_ui(lang, "settings:max_visits_tip"));
                     let mut visits = draft.visits as i64;
-                    ui.number_input(&mut visits, 1..=1_000_000).w_fill();
+                    ui.number_input(&mut visits, 1..=1_000_000)
+                        .w_fill()
+                        .tooltip(tr_ui(lang, "settings:max_visits_tip"));
                     draft.visits = visits.clamp(1, 1_000_000) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "fast_visits")).selectable().text_sm().w(lw);
+                    ui.text(tr_ui(lang, "fast_visits"))
+                        .selectable()
+                        .text_sm()
+                        .w(lw)
+                        .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
                     let mut fast = draft.fast_visits as i64;
-                    ui.number_input(&mut fast, 1..=100_000).w_fill();
+                    ui.number_input(&mut fast, 1..=100_000)
+                        .w_fill()
+                        .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
                     draft.fast_visits = fast.clamp(1, 100_000) as u32;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_time_s")).selectable().text_sm().w(lw);
+                    ui.text(tr_ui(lang, "max_time_s"))
+                        .selectable()
+                        .text_sm()
+                        .w(lw)
+                        .tooltip(tr_ui(lang, "settings:max_time_tip"));
                     let mut max_time = draft.max_time as f32;
                     ui.number_input(&mut max_time, 1.0..=600.0)
                         .decimals(1)
-                        .w_fill();
+                        .w_fill()
+                        .tooltip(tr_ui(lang, "settings:max_time_tip"));
                     draft.max_time = max_time as f64;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "wide_root_noise")).selectable().text_sm().w(lw);
+                    ui.text(tr_ui(lang, "wide_root_noise"))
+                        .selectable()
+                        .text_sm()
+                        .w(lw)
+                        .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
                     let mut noise = draft.wide_root_noise as f32;
-                    ui.number_input(&mut noise, 0.0..=1.0).decimals(3).w_fill();
+                    ui.number_input(&mut noise, 0.0..=1.0)
+                        .decimals(3)
+                        .w_fill()
+                        .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
                     draft.wide_root_noise = noise as f64;
                 });
                 ui.row().gap(8).w_fill().items_center().children(|ui| {

@@ -157,6 +157,10 @@ fn render_pagination_bar(
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .tooltip(
+                            tr_ui(lang, "records:page_size_tip")
+                                .replace("{n}", &sz.to_string()),
+                        )
                         .clicked()
                         && !active
                     {
@@ -169,6 +173,7 @@ fn render_pagination_bar(
                 .small()
                 .ghost()
                 .disabled(cur == 0)
+                .tooltip(tr_ui(lang, "records:page_first"))
                 .clicked()
             {
                 new_page = Some(0);
@@ -178,6 +183,7 @@ fn render_pagination_bar(
                 .small()
                 .ghost()
                 .disabled(cur == 0)
+                .tooltip(tr_ui(lang, "records:page_prev"))
                 .clicked()
             {
                 new_page = Some(cur.saturating_sub(1));
@@ -187,6 +193,7 @@ fn render_pagination_bar(
                 .small()
                 .ghost()
                 .disabled(cur + 1 >= pages && !capped)
+                .tooltip(tr_ui(lang, "records:page_next"))
                 .clicked()
             {
                 new_page = Some(cur + 1);
@@ -196,6 +203,7 @@ fn render_pagination_bar(
                 .small()
                 .ghost()
                 .disabled(cur + 1 >= pages || capped)
+                .tooltip(tr_ui(lang, "records:page_last"))
                 .clicked()
             {
                 new_page = Some(pages.saturating_sub(1));
@@ -289,6 +297,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .icon(IconName::Search)
                         .small()
                         .ghost()
+                        .tooltip(tr_ui(lang, "records:search_tip"))
                         .clicked();
                     let debounce_elapsed = state
                         .modals
@@ -310,6 +319,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .icon(IconName::FolderOpen)
                         .small()
                         .disabled(is_busy)
+                        .tooltip(tr_ui(lang, "records:db_import_zip_tip"))
                         .clicked()
                     {
                         state.file.db_import_request = true;
@@ -317,7 +327,8 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     let mgr_btn = ui
                         .button(tr_ui(lang, "records:db_manage_btn"))
                         .icon(IconName::ArrowLeftRight)
-                        .small();
+                        .small()
+                        .tooltip(tr_ui(lang, "records:db_manage_tip"));
                     let mgr_clicked = if state.modals.records.show_db_manager {
                         mgr_btn.primary().clicked()
                     } else {
@@ -331,6 +342,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .button(tr_ui(lang, "coach:batch_start"))
                         .icon(IconName::Sparkle)
                         .small()
+                        .tooltip(tr_ui(lang, "coach:batch_start_tip"))
                         .clicked()
                     {
                         ui.close_dialog(DLG_RECORDS);
@@ -341,6 +353,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .icon(IconName::Refresh)
                         .small()
                         .disabled(is_busy)
+                        .tooltip(tr_ui(lang, "records:refresh_tip"))
                         .clicked()
                     {
                         state.modals.records.search_dirty_since = None;
@@ -791,7 +804,10 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 ed.edition_id, ed.source_label, ed.comment_count, ed.branch_count
                             );
                             ui.key(format!("ed-sw-{}", ed.edition_id), |ui| {
-                                let btn = ui.button(lbl).small();
+                                let btn = ui
+                                    .button(lbl)
+                                    .small()
+                                    .tooltip(tr_ui(lang, "records:db_edition_tip"));
                                 let clicked = if is_cur { btn.primary().clicked() } else { btn.clicked() };
                                 if clicked && !is_cur {
                                     switch_to = Some(ed.edition_id);
@@ -1020,6 +1036,7 @@ fn records_tab_body(
                         .icon(IconName::Save)
                         .small()
                         .primary()
+                        .tooltip(tr_ui(lang, "records:save_current_tip"))
                         .clicked();
                     if save_sub || save_clicked {
                         let requested = state.modals.records.save_name.trim().to_string();
@@ -1097,6 +1114,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_all"))
                             .small()
                             .variant(if all_active { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_all_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_commented = false;
@@ -1139,6 +1157,7 @@ fn records_tab_body(
                                 .button(format!("{pname} ×"))
                                 .small()
                                 .variant(ButtonVariant::Primary)
+                                .tooltip(tr_ui(lang, "records:db_filter_player_clear"))
                                 .clicked()
                             {
                                 clear_player_filter = true;
@@ -1148,6 +1167,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_commented"))
                             .small()
                             .variant(if ctrl.records.db_filter_commented { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_commented_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_commented = !ctrl.records.db_filter_commented;
@@ -1157,6 +1177,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_variations"))
                             .small()
                             .variant(if ctrl.records.db_filter_variations { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_variations_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_variations = !ctrl.records.db_filter_variations;
@@ -1166,6 +1187,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_ai"))
                             .small()
                             .variant(if ctrl.records.db_filter_ai { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_ai_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_ai = !ctrl.records.db_filter_ai;
@@ -1175,6 +1197,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_coach"))
                             .small()
                             .variant(if ctrl.records.db_filter_coach { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_coach_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_coach = !ctrl.records.db_filter_coach;
@@ -1184,6 +1207,7 @@ fn records_tab_body(
                             .button(tr_ui(lang, "records:db_filter_i18n"))
                             .small()
                             .variant(if ctrl.records.db_filter_i18n { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .tooltip(tr_ui(lang, "records:db_filter_i18n_tip"))
                             .clicked()
                         {
                             ctrl.records.db_filter_i18n = !ctrl.records.db_filter_i18n;
@@ -1195,6 +1219,10 @@ fn records_tab_body(
                                 .button(lbl)
                                 .small()
                                 .variant(if active { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                                .tooltip(
+                                    tr_ui(lang, "records:db_filter_board_tip")
+                                        .replace("{size}", &sz.to_string()),
+                                )
                                 .clicked()
                             {
                                 ctrl.records.db_filter_board = if active { None } else { Some(sz) };
@@ -1246,7 +1274,13 @@ fn records_tab_body(
                         } else {
                             tr_ui(lang, "records:db_sort_newest")
                         };
-                        if ui.button(sort_lbl).small().ghost().clicked() {
+                        if ui
+                            .button(sort_lbl)
+                            .small()
+                            .ghost()
+                            .tooltip(tr_ui(lang, "records:db_sort_tip"))
+                            .clicked()
+                        {
                             ctrl.records.db_sort_asc = !ctrl.records.db_sort_asc;
                             filter_changed = true;
                         }
@@ -1260,7 +1294,8 @@ fn records_tab_body(
                         ))
                         .text_sm()
                         .mono()
-                        .muted();
+                        .muted()
+                        .tooltip(tr_ui(lang, "records:db_stats_tip"));
                     });
                     if clear_player_filter {
                         ctrl.records.db_filter_player = None;
@@ -1934,7 +1969,13 @@ fn db_players_tab(
             state.modals.records.player_search_dirty_since = Some(std::time::Instant::now());
             state.modals.records.selected_player_row = None;
         }
-        let search_btn = ui.button("").icon(IconName::Search).small().ghost().clicked();
+        let search_btn = ui
+            .button("")
+            .icon(IconName::Search)
+            .small()
+            .ghost()
+            .tooltip(tr_ui(lang, "records:search_tip"))
+            .clicked();
         let elapsed = state
             .modals
             .records
@@ -1979,6 +2020,7 @@ fn db_players_tab(
                 } else {
                     ButtonVariant::Ghost
                 })
+                .tooltip(tr_ui(lang, "records:player_region_tip"))
                 .clicked()
                 && !active
             {
@@ -2002,6 +2044,7 @@ fn db_players_tab(
                 } else {
                     ButtonVariant::Ghost
                 })
+                .tooltip(tr_ui(lang, "records:player_min_tip"))
                 .clicked()
                 && !active
             {
@@ -2074,6 +2117,7 @@ fn db_players_tab(
             .icon(IconName::Refresh)
             .small()
             .ghost()
+            .tooltip(tr_ui(lang, "style:calibrate_tip"))
             .clicked()
         {
             ctrl.dispatch(UserAction::CalibrateDbStyleBaseline);
@@ -2177,7 +2221,10 @@ fn db_players_tab(
                 row.cell(|ui| {
                     ui.key(format!("pl-op-{pid}"), |ui| {
                         ui.row().gap(4).items_center().children(|ui| {
-                            let cbtn = ui.button(&cmp_lbl).small();
+                            let cbtn = ui
+                                .button(&cmp_lbl)
+                                .small()
+                                .tooltip(tr_ui(lang, "records:player_compare_tip"));
                             let c_clicked = if is_cmp {
                                 cbtn.primary().clicked()
                             } else {
@@ -2186,7 +2233,13 @@ fn db_players_tab(
                             if c_clicked {
                                 pending_compare = Some(pid);
                             }
-                            if ui.button(&games_lbl).small().ghost().clicked() {
+                            if ui
+                                .button(&games_lbl)
+                                .small()
+                                .ghost()
+                                .tooltip(tr_ui(lang, "records:player_games_tip"))
+                                .clicked()
+                            {
                                 pending_filter = Some(pid);
                             }
                         });
@@ -3042,6 +3095,7 @@ fn fox_records_tab(
                 .icon(IconName::Search)
                 .small()
                 .primary()
+                .tooltip(tr_ui(lang, "fox:search_tip"))
                 .clicked();
             start_search = q_sub || opp_sub || search_clicked;
         }

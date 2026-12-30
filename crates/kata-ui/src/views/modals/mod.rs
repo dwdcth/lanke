@@ -84,6 +84,7 @@ pub const DLG_CONFIRM: &str = "confirm";
 pub const DLG_GAME_INFO: &str = "game-info";
 pub const DLG_ENGINE_LOG: &str = "engine-log";
 pub const DLG_SAVE_DOJO: &str = "save-dojo";
+pub const DLG_DESKTOP_SHORTCUT: &str = "desktop-shortcut";
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -115,6 +116,7 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_GAME_INFO,
     DLG_ENGINE_LOG,
     DLG_SAVE_DOJO,
+    DLG_DESKTOP_SHORTCUT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +150,7 @@ pub enum ModalId {
     GameInfo,
     EngineLog,
     SaveDojo,
+    DesktopShortcut,
 }
 
 /// New game dialog draft state. M9-12: `mode` 0 = new game, 1 = setup
@@ -242,6 +245,30 @@ pub struct SaveDojoDraft {
     pub rank_label: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct DesktopShortcutDraft {
+    pub prompt_pending: bool,
+    pub auto_on_startup: bool,
+    /// `Some(silent)` queues a background shortcut creation job.
+    pub create_requested: Option<bool>,
+    pub running: bool,
+    pub last_summary: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl Default for DesktopShortcutDraft {
+    fn default() -> Self {
+        Self {
+            prompt_pending: false,
+            auto_on_startup: true,
+            create_requested: None,
+            running: false,
+            last_summary: None,
+            last_error: None,
+        }
+    }
+}
+
 impl Default for SaveDojoDraft {
     fn default() -> Self {
         Self {
@@ -284,6 +311,7 @@ pub struct ModalState {
     pub game_info: game_info::GameInfoDraft,
     pub engine_log: engine_log::EngineLogDraft,
     pub save_dojo: SaveDojoDraft,
+    pub desktop_shortcut: DesktopShortcutDraft,
     pub pending_confirm: Option<tree_zoom::ConfirmAction>,
 }
 
@@ -342,6 +370,7 @@ impl ModalState {
             game_info: game_info::GameInfoDraft::default(),
             engine_log: engine_log::EngineLogDraft::default(),
             save_dojo: SaveDojoDraft::default(),
+            desktop_shortcut: DesktopShortcutDraft::default(),
             pending_confirm: None,
         }
     }
@@ -581,6 +610,10 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         state.modals.save_dojo.rank_label = "5K".to_string();
         ui.open_dialog(DLG_SAVE_DOJO);
     }
+    if state.modals.consume_open(ModalId::DesktopShortcut) {
+        state.modals.desktop_shortcut.auto_on_startup = true;
+        ui.open_dialog(DLG_DESKTOP_SHORTCUT);
+    }
 
     // Engine death -> recovery dialog. M5-44 dedupe: while the dialog is
     // already on screen a new error is dropped instead of resetting the
@@ -620,6 +653,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     game_info::game_info_dialog(ui, ctrl, state);
     engine_log::engine_log_sheet(ui, ctrl, state);
     save_dojo_dialog(ui, ctrl, state);
+    desktop_shortcut_dialog(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
 }
 
@@ -1729,4 +1763,47 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 });
             });
         });
+}
+
+fn desktop_shortcut_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    use crate::i18n::tr_ui;
+    let lang = ctrl.config.general.parsed_lang();
+    ui.dialog(DLG_DESKTOP_SHORTCUT)
+        .title(tr_ui(lang, "shortcut:dialog_title"))
+        .children(|ui| {
+            ui.column().w_fill().gap(12).children(|ui| {
+                ui.text(tr_ui(lang, "shortcut:dialog_desc"))
+                    .selectable()
+                    .text_sm();
+                let mut auto = state.modals.desktop_shortcut.auto_on_startup;
+                ui.switch(&mut auto, tr_ui(lang, "shortcut:auto_toggle"))
+                    .tooltip(tr_ui(lang, "shortcut:auto_tip"));
+                state.modals.desktop_shortcut.auto_on_startup = auto;
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "shortcut:skip_btn")).ghost().clicked() {
+                        ctrl.config.ui_state.desktop_shortcut_prompted = true;
+                        ctrl.config.ui_state.auto_create_desktop_shortcut = false;
+                        ctrl.persist_config();
+                        ui.close_dialog(DLG_DESKTOP_SHORTCUT);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "shortcut:create_btn"))
+                        .primary()
+                        .clicked()
+                    {
+                        ctrl.config.ui_state.desktop_shortcut_prompted = true;
+                        ctrl.config.ui_state.auto_create_desktop_shortcut =
+                            state.modals.desktop_shortcut.auto_on_startup;
+                        ctrl.persist_config();
+                        state.modals.desktop_shortcut.last_error = None;
+                        state.modals.desktop_shortcut.create_requested = Some(false);
+                        ui.close_dialog(DLG_DESKTOP_SHORTCUT);
+                    }
+                });
+            });
+        });
+    if ui.dialog_dismissed(DLG_DESKTOP_SHORTCUT) {
+        ctrl.config.ui_state.desktop_shortcut_prompted = true;
+        ctrl.persist_config();
+    }
 }

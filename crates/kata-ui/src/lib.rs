@@ -4,6 +4,7 @@ pub mod board_geometry;
 pub mod bus;
 pub mod controller;
 pub mod cpui_compat;
+pub mod desktop_shortcut;
 pub mod i18n;
 pub mod onboarding;
 pub mod shortcuts;

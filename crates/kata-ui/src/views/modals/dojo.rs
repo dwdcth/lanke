@@ -113,6 +113,7 @@ fn dojo_sheet_body(
                                 .small()
                                 .primary()
                                 .disabled(is_importing)
+                                .tooltip(tr_ui(lang, "dojo:db_import_tip"))
                                 .clicked()
                             {
                                 state.file.dojo_db_import_request = true;
@@ -122,6 +123,7 @@ fn dojo_sheet_body(
                                 .icon(IconName::Play)
                                 .small()
                                 .disabled(is_importing)
+                                .tooltip(tr_ui(lang, "dojo:review_today_tip"))
                                 .clicked()
                             {
                                 ctrl.dispatch(UserAction::StartDueDbDojoReview);
@@ -135,6 +137,7 @@ fn dojo_sheet_body(
                                 .button(tr_ui(lang, "records:refresh"))
                                 .icon(IconName::Refresh)
                                 .small()
+                                .tooltip(tr_ui(lang, "records:refresh_tip"))
                                 .clicked()
                             {
                                 ctrl.dispatch(UserAction::RefreshDojo);
@@ -323,7 +326,12 @@ fn dojo_sheet_body(
                                     });
                                     row.cell(|ui| {
                                         ui.key(format!("ddb-o-{}", it.dojo_id), |ui| {
-                                            if ui.button(&open_label).small().clicked() {
+                                            if ui
+                                                .button(&open_label)
+                                                .small()
+                                                .tooltip(tr_ui(lang, "dojo:open_tip"))
+                                                .clicked()
+                                            {
                                                 pending_open_db = Some(it.dojo_id);
                                             }
                                         });
@@ -356,7 +364,14 @@ fn dojo_sheet_body(
                                 ],
                             );
                             ui.row().w_fill().gap(6).items_center().justify_center().children(|ui| {
-                                if ui.button("«").small().ghost().disabled(page == 0).clicked() {
+                                if ui
+                                    .button("«")
+                                    .small()
+                                    .ghost()
+                                    .disabled(page == 0)
+                                    .tooltip(tr_ui(lang, "records:page_first"))
+                                    .clicked()
+                                {
                                     state.modals.dojo.selected_row = None;
                                     ctrl.dispatch(UserAction::SetDojoDbFilter {
                                         pack_id: cur_pack,
@@ -364,7 +379,14 @@ fn dojo_sheet_body(
                                         page: 0,
                                     });
                                 }
-                                if ui.button("‹").small().ghost().disabled(page == 0).clicked() {
+                                if ui
+                                    .button("‹")
+                                    .small()
+                                    .ghost()
+                                    .disabled(page == 0)
+                                    .tooltip(tr_ui(lang, "records:page_prev"))
+                                    .clicked()
+                                {
                                     state.modals.dojo.selected_row = None;
                                     ctrl.dispatch(UserAction::SetDojoDbFilter {
                                         pack_id: cur_pack,
@@ -373,7 +395,14 @@ fn dojo_sheet_body(
                                     });
                                 }
                                 ui.text(info).text_sm().mono().muted();
-                                if ui.button("›").small().ghost().disabled(page + 1 >= pages).clicked() {
+                                if ui
+                                    .button("›")
+                                    .small()
+                                    .ghost()
+                                    .disabled(page + 1 >= pages)
+                                    .tooltip(tr_ui(lang, "records:page_next"))
+                                    .clicked()
+                                {
                                     state.modals.dojo.selected_row = None;
                                     ctrl.dispatch(UserAction::SetDojoDbFilter {
                                         pack_id: cur_pack,
@@ -381,7 +410,14 @@ fn dojo_sheet_body(
                                         page: page + 1,
                                     });
                                 }
-                                if ui.button("»").small().ghost().disabled(page + 1 >= pages).clicked() {
+                                if ui
+                                    .button("»")
+                                    .small()
+                                    .ghost()
+                                    .disabled(page + 1 >= pages)
+                                    .tooltip(tr_ui(lang, "records:page_last"))
+                                    .clicked()
+                                {
                                     state.modals.dojo.selected_row = None;
                                     ctrl.dispatch(UserAction::SetDojoDbFilter {
                                         pack_id: cur_pack,
@@ -679,7 +715,12 @@ fn dojo_sheet_body(
                             });
                             row.cell(|ui| {
                                 ui.key(format!("dojo-o-{}", p.id), |ui| {
-                                    if ui.button(&open_label).small().clicked() {
+                                    if ui
+                                        .button(&open_label)
+                                        .small()
+                                        .tooltip(tr_ui(lang, "dojo:open_tip"))
+                                        .clicked()
+                                    {
                                         pending_open = Some(p.id.clone());
                                     }
                                 });

@@ -380,6 +380,20 @@ impl KataApp {
         }
     }
 
+    pub fn prepare_startup_desktop_shortcut(&mut self) {
+        if !crate::desktop_shortcut::is_supported_platform() {
+            return;
+        }
+        if self.controller.config.ui_state.auto_create_desktop_shortcut {
+            self.ui.modals.desktop_shortcut.create_requested = Some(true);
+        } else if !self.controller.config.ui_state.desktop_shortcut_prompted
+            && !crate::desktop_shortcut::desktop_shortcut_exists_fast()
+        {
+            self.ui.modals.desktop_shortcut.prompt_pending = true;
+            self.ui.modals.desktop_shortcut.auto_on_startup = true;
+        }
+    }
+
     /// M4-10/M10-26: window title carries the app version; `ui_state.size`
     /// is restored when `restoresize` is set (defensive: exactly two sane
     /// entries), else the default 1360x860.
@@ -2435,7 +2449,51 @@ impl App for KataApp {
                         result,
                     );
                 }
+                AppMsg::DesktopShortcutFinished { silent, result } => {
+                    let lang = self.controller.config.general.parsed_lang();
+                    let ds = &mut self.ui.modals.desktop_shortcut;
+                    ds.running = false;
+                    match result {
+                        Ok(path) => {
+                            let msg = kata_core::i18n::tr_format(
+                                lang,
+                                "shortcut:created_ok",
+                                &[(
+                                    "path",
+                                    kata_core::i18n::FmtArg::Text(path.display().to_string()),
+                                )],
+                            );
+                            ds.last_error = None;
+                            ds.last_summary = Some(msg.clone());
+                            if !silent {
+                                self.controller.status_message = msg;
+                            }
+                        }
+                        Err(err) => {
+                            let msg = kata_core::i18n::tr_format(
+                                lang,
+                                "shortcut:create_err",
+                                &[("err", kata_core::i18n::FmtArg::Text(err))],
+                            );
+                            ds.last_summary = None;
+                            ds.last_error = Some(msg.clone());
+                            self.controller.status_message = msg;
+                        }
+                    }
+                }
             }
+        }
+        if let Some(silent) = self.ui.modals.desktop_shortcut.create_requested.take()
+            && !self.ui.modals.desktop_shortcut.running
+            && let Some(bus) = self.bus.clone()
+        {
+            let lang = self.controller.config.general.parsed_lang();
+            self.ui.modals.desktop_shortcut.running = true;
+            self.ui.modals.desktop_shortcut.last_error = None;
+            std::thread::spawn(move || {
+                let result = crate::desktop_shortcut::create_or_update_shortcuts(lang);
+                bus.send(AppMsg::DesktopShortcutFinished { silent, result });
+            });
         }
         if app.windows().is_empty() {
             app.quit();
@@ -2478,6 +2536,17 @@ impl App for KataApp {
 
         // 3. Escape guard: record modal state BEFORE rendering them.
         let modal_was_open = MODAL_IDS.iter().any(|id| ui.is_dialog_open(*id));
+
+        // Open the one-time desktop shortcut prompt only after onboarding finishes
+        // and no other modal is active.
+        if self.ui.modals.desktop_shortcut.prompt_pending
+            && !self.controller.onboarding.active
+            && !modal_was_open
+            && !self.ui.modals.has_pending()
+        {
+            self.ui.modals.desktop_shortcut.prompt_pending = false;
+            self.ui.modals.request(modals::ModalId::DesktopShortcut);
+        }
 
         // 4. Global shortcuts (skipped while a modal is open / typing).
         crate::shortcuts::handle(ui, &mut self.controller, &mut self.ui, modal_was_open);
@@ -2697,6 +2766,52 @@ mod tests {
         assert_eq!(
             out_en.title.as_deref(),
             Some(KataApp::app_window_title(Lang::En).as_str())
+        );
+    }
+
+    #[test]
+    fn test_desktop_shortcut_prompt_waits_for_onboarding() {
+        struct Probe {
+            app: KataApp,
+            shortcut_open: bool,
+        }
+        impl App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.app.ui(ui);
+                self.shortcut_open = ui.is_dialog_open(modals::DLG_DESKTOP_SHORTCUT);
+            }
+        }
+
+        let mut cfg = Config::default();
+        cfg.engine.katago = "/nonexistent/katago".into();
+        let mut app = KataApp::new(cfg, None);
+        app.controller.onboarding.active = true;
+        app.ui.modals.desktop_shortcut.prompt_pending = true;
+        let mut probe = Probe {
+            app,
+            shortcut_open: false,
+        };
+
+        let mut target = cpui::Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = cpui::Context::new(build_theme(false, 0));
+
+        ctx.frame(&mut target, &mut probe);
+        assert!(
+            probe.app.ui.modals.desktop_shortcut.prompt_pending,
+            "prompt should wait while onboarding is active"
+        );
+        assert!(!probe.shortcut_open);
+
+        probe.app.controller.onboarding.active = false;
+        ctx.frame(&mut target, &mut probe);
+        ctx.frame(&mut target, &mut probe);
+        assert!(
+            !probe.app.ui.modals.desktop_shortcut.prompt_pending,
+            "prompt should be consumed once onboarding ends"
+        );
+        assert!(
+            probe.shortcut_open,
+            "desktop shortcut dialog should open after onboarding"
         );
     }
 }

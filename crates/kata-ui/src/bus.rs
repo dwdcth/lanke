@@ -88,6 +88,10 @@ pub enum AppMsg {
         target_lang: kata_core::Lang,
         result: Result<(kata_db::GameTranslation, kata_db::TranslationStats), String>,
     },
+    DesktopShortcutFinished {
+        silent: bool,
+        result: Result<PathBuf, String>,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.
