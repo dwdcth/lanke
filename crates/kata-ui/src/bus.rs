@@ -72,6 +72,16 @@ pub enum AppMsg {
         seeded: bool,
         result: Result<Arc<kata_db::GoDatabase>, String>,
     },
+    DbL2GameLoaded {
+        epoch: u64,
+        game_id: u64,
+        result: Option<(u16, kata_core::GameTree, Vec<kata_core::NodeId>)>,
+    },
+    DbL2GameFinalized {
+        epoch: u64,
+        game_id: u64,
+        ok: bool,
+    },
     DbImportFinished {
         epoch: u64,
         report: Option<kata_db::ImportReport>,

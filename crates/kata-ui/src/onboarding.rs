@@ -5,6 +5,7 @@
 //! `~/.katrain/onboarding.json`) when present and valid so guides/tooltips can
 //! be extended without recompiling.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -130,6 +131,9 @@ pub struct OnboardingGuide {
     pub tooltips: BTreeMap<String, TooltipSpec>,
     #[serde(default)]
     pub steps: Vec<OnboardingStep>,
+    /// True when loaded from a user override JSON outside the bundled defaults.
+    #[serde(skip)]
+    pub is_override: bool,
 }
 
 const fn default_version() -> u32 {
@@ -155,7 +159,10 @@ impl OnboardingGuide {
             let disp = path.display();
             match std::fs::read_to_string(path) {
                 Ok(text) => match Self::from_json_str(&text) {
-                    Ok(guide) if !guide.steps.is_empty() => return (guide, None),
+                    Ok(mut guide) if !guide.steps.is_empty() => {
+                        guide.is_override = true;
+                        return (guide, None);
+                    }
                     Ok(_) => {
                         return (
                             Self::bundled(),
@@ -198,8 +205,54 @@ impl OnboardingGuide {
         Self::load_with_warning(override_path).0
     }
 
-    pub fn tooltip(&self, id: &str, lang: Lang) -> Option<(&str, &str)> {
-        self.tooltips.get(id).map(|spec| spec.localized(lang))
+    pub fn tooltip(&self, id: &str, lang: Lang) -> Option<(Cow<'_, str>, Cow<'_, str>)> {
+        let spec = self.tooltips.get(id)?;
+        if !self.is_override
+            && let (Some(title), Some(body)) = (
+                kata_core::i18n::tr_opt(lang, &format!("tip:{id}:title")),
+                kata_core::i18n::tr_opt(lang, &format!("tip:{id}:body")),
+            )
+        {
+            return Some((Cow::Borrowed(title), Cow::Borrowed(body)));
+        }
+        let (title, body) = spec.localized(lang);
+        Some((Cow::Borrowed(title), Cow::Borrowed(body)))
+    }
+
+    pub fn step_badge<'a>(&'a self, step: &'a OnboardingStep, lang: Lang) -> Cow<'a, str> {
+        if !self.is_override
+            && let Some(v) = kata_core::i18n::tr_opt(lang, &format!("onboard:{}:badge", step.id))
+        {
+            return Cow::Borrowed(v);
+        }
+        Cow::Borrowed(step.badge(lang))
+    }
+
+    pub fn step_title<'a>(&'a self, step: &'a OnboardingStep, lang: Lang) -> Cow<'a, str> {
+        if !self.is_override
+            && let Some(v) = kata_core::i18n::tr_opt(lang, &format!("onboard:{}:title", step.id))
+        {
+            return Cow::Borrowed(v);
+        }
+        Cow::Borrowed(step.title(lang))
+    }
+
+    pub fn step_body<'a>(&'a self, step: &'a OnboardingStep, lang: Lang) -> Cow<'a, str> {
+        if !self.is_override
+            && let Some(v) = kata_core::i18n::tr_opt(lang, &format!("onboard:{}:body", step.id))
+        {
+            return Cow::Borrowed(v);
+        }
+        Cow::Borrowed(step.body(lang))
+    }
+
+    pub fn step_tip<'a>(&'a self, step: &'a OnboardingStep, lang: Lang) -> Cow<'a, str> {
+        if !self.is_override
+            && let Some(v) = kata_core::i18n::tr_opt(lang, &format!("onboard:{}:tip", step.id))
+        {
+            return Cow::Borrowed(v);
+        }
+        Cow::Borrowed(step.tip(lang))
     }
 }
 
@@ -347,7 +400,36 @@ mod tests {
         let loaded = OnboardingGuide::load(Some(&override_path));
         assert_eq!(loaded.version, 9);
         assert_eq!(loaded.steps.len(), 1);
-        assert_eq!(loaded.tooltip("edit", Lang::ZhCn), Some(("自定义编辑", "来自外部 JSON")));
+        assert_eq!(
+            loaded.tooltip("edit", Lang::ZhCn),
+            Some((Cow::Borrowed("自定义编辑"), Cow::Borrowed("来自外部 JSON")))
+        );
+
+        // Bundled guide serves native localized tooltips & steps across all 10 locales.
+        let bundled = OnboardingGuide::bundled();
+        let (en_t, _) = bundled.tooltip("edit", Lang::En).unwrap();
+        let (zh_t, _) = bundled.tooltip("edit", Lang::ZhCn).unwrap();
+        let first_step = &bundled.steps[0];
+        let en_step_t = bundled.step_title(first_step, Lang::En).into_owned();
+        let zh_step_t = bundled.step_title(first_step, Lang::ZhCn).into_owned();
+        for lang in [
+            Lang::ZhTw,
+            Lang::De,
+            Lang::Fr,
+            Lang::Jp,
+            Lang::Ko,
+            Lang::Ru,
+            Lang::Tr,
+            Lang::Ua,
+        ] {
+            let (t, b) = bundled.tooltip("edit", lang).expect("bundled edit tooltip");
+            assert!(!t.is_empty() && !b.is_empty());
+            assert_ne!(t.as_ref(), en_t.as_ref(), "edit tooltip stayed EN for {lang:?}");
+            assert_ne!(t.as_ref(), zh_t.as_ref(), "edit tooltip stayed zh-CN for {lang:?}");
+            let st = bundled.step_title(first_step, lang);
+            assert_ne!(st.as_ref(), en_step_t.as_str(), "step title stayed EN for {lang:?}");
+            assert_ne!(st.as_ref(), zh_step_t.as_str(), "step title stayed zh-CN for {lang:?}");
+        }
 
         // First-run gating & persistence in temp config.json.
         let cfg_path = dir.join("config.json");

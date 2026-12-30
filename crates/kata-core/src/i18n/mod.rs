@@ -166,13 +166,16 @@ fn format_spec(value: f64, spec: &str) -> String {
     }
 }
 
+/// Translate `key` for `lang`, returning `None` if neither the active locale
+/// nor English defines a non-empty entry.
+pub fn tr_opt(lang: Lang, key: &str) -> Option<&'static str> {
+    store::lookup(lang, key).or_else(|| store::lookup(Lang::En, key))
+}
+
 /// Translate `key` for `lang`. Priority: user override JSON -> bundled
 /// locale JSON -> English override/bundled JSON -> raw key.
 pub fn tr(lang: Lang, key: &str) -> String {
-    store::lookup(lang, key)
-        .or_else(|| store::lookup(Lang::En, key))
-        .unwrap_or(key)
-        .to_string()
+    tr_opt(lang, key).unwrap_or(key).to_string()
 }
 
 /// Translate and substitute `{name}` / `{name:.1f}` / `{name:.2%}` placeholders.
@@ -285,7 +288,7 @@ mod tests {
         use std::collections::BTreeSet;
         let en_table = store::bundled_table(Lang::En);
         let en_keys: BTreeSet<&str> = en_table.keys().map(String::as_str).collect();
-        assert_eq!(en_keys.len(), 1328);
+        assert_eq!(en_keys.len(), 1475);
         for lang in Lang::ALL {
             let table = store::bundled_table(lang);
             let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();

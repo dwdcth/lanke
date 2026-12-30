@@ -608,11 +608,7 @@ impl AppController {
                         }
                         *board = self.game.board.clone();
                         *feedback = if note_zh.is_empty() {
-                            crate::i18n::tr_bi(
-                                lang,
-                                "好手，请继续应对。",
-                                "Good move. Continue.",
-                            )
+                            crate::i18n::tr_ui(lang, "assess:fb_good_continue")
                         } else {
                             note_zh
                         };
@@ -621,11 +617,7 @@ impl AppController {
                         *tries = tries.saturating_add(1);
                         if *tries >= 2 {
                             *failed = true;
-                            *feedback = crate::i18n::tr_bi(
-                                lang,
-                                "未命中正解，已记录到测评错题列表。",
-                                "Not the solution; added to exam review list.",
-                            );
+                            *feedback = crate::i18n::tr_ui(lang, "assess:fb_wrong_recorded");
                             wrong_to_push = Some(problem.clone());
                             record_res = Some(AssessmentItemResult {
                                 item_id: problem.id.clone(),
@@ -637,11 +629,7 @@ impl AppController {
                                 elapsed_secs: elapsed,
                             });
                         } else {
-                            *feedback = crate::i18n::tr_bi(
-                                lang,
-                                "再试一次（第 1 次失误）。",
-                                "Try again (1st mistake).",
-                            );
+                            *feedback = crate::i18n::tr_ui(lang, "assess:fb_try_again");
                         }
                     }
                 }
@@ -678,22 +666,25 @@ impl AppController {
                     *board = self.game.board.clone();
                     *answered = true;
                     *point_loss = Some(cand.point_loss);
-                    *feedback = crate::i18n::tr_bi(
-                        lang,
-                        &format!(
-                            "目损 {:.1} · 得分 {:.0}%（首选 {best_gtp}）\n{}\n{}",
-                            cand.point_loss,
-                            score * 100.0,
-                            cand.note_zh,
-                            question.explain_zh
+                    *feedback = format!(
+                        "{}\n{}\n{}",
+                        kata_core::i18n::tr_format(
+                            lang,
+                            "assess:fb_choice_score",
+                            &[
+                                (
+                                    "loss",
+                                    kata_core::i18n::FmtArg::Text(format!("{:.1}", cand.point_loss)),
+                                ),
+                                (
+                                    "score",
+                                    kata_core::i18n::FmtArg::Text(format!("{:.0}", score * 100.0)),
+                                ),
+                                ("best", kata_core::i18n::FmtArg::Text(best_gtp)),
+                            ],
                         ),
-                        &format!(
-                            "Loss {:.1} · Score {:.0}% (best {best_gtp})\n{}\n{}",
-                            cand.point_loss,
-                            score * 100.0,
-                            cand.note_zh,
-                            question.explain_zh
-                        ),
+                        cand.note_zh,
+                        question.explain_zh,
                     );
                     record_res = Some(AssessmentItemResult {
                         item_id: question.id.clone(),
@@ -706,11 +697,7 @@ impl AppController {
                     });
                 } else if self.engine.is_some() && self.engine_status == EngineStatus::Ready {
                     *waiting_engine = true;
-                    *feedback = crate::i18n::tr_bi(
-                        lang,
-                        "正在用 KataGo 评估该选点目差…",
-                        "Evaluating move loss with KataGo…",
-                    );
+                    *feedback = crate::i18n::tr_ui(lang, "assess:fb_evaluating");
                     query_choice_coord = Some(coord);
                 } else {
                     // Offline distance fallback so Mode A never hangs without KataGo.
@@ -733,16 +720,17 @@ impl AppController {
                     *board = self.game.board.clone();
                     *answered = true;
                     *point_loss = Some(est_loss);
-                    *feedback = crate::i18n::tr_bi(
-                        lang,
-                        &format!(
-                            "离线估值目损 ~{est_loss:.1}（参考首选 {best_gtp}）\n{}",
-                            question.explain_zh
+                    *feedback = format!(
+                        "{}\n{}",
+                        kata_core::i18n::tr_format(
+                            lang,
+                            "assess:fb_offline_est",
+                            &[
+                                ("loss", kata_core::i18n::FmtArg::Text(format!("{est_loss:.1}"))),
+                                ("best", kata_core::i18n::FmtArg::Text(best_gtp)),
+                            ],
                         ),
-                        &format!(
-                            "Offline est. loss ~{est_loss:.1} (best {best_gtp})\n{}",
-                            question.explain_zh
-                        ),
+                        question.explain_zh,
                     );
                     record_res = Some(AssessmentItemResult {
                         item_id: question.id.clone(),
@@ -784,11 +772,7 @@ impl AppController {
                 }
                 Err(_) => {
                     // Graceful offline fallback on engine send failure.
-                    let prefix = crate::i18n::tr_bi(
-                        lang,
-                        "引擎暂不可用，按离线估值计分",
-                        "Engine unavailable; scored offline",
-                    );
+                    let prefix = crate::i18n::tr_ui(lang, "assess:fb_engine_unavail");
                     self.finalize_choice_with_loss(coord, 5.5, elapsed, &prefix);
                 }
             }
@@ -820,18 +804,22 @@ impl AppController {
             *answered = true;
             *waiting_engine = false;
             *point_loss = Some(loss);
-            *feedback = crate::i18n::tr_bi(
-                lang,
-                &format!(
-                    "{prefix}：目损 {loss:.1} · 得分 {:.0}%（参考首选 {best_gtp}）\n{}",
-                    score * 100.0,
-                    question.explain_zh
+            *feedback = format!(
+                "{}\n{}",
+                kata_core::i18n::tr_format(
+                    lang,
+                    "assess:fb_choice_prefixed",
+                    &[
+                        ("prefix", kata_core::i18n::FmtArg::Text(prefix.to_string())),
+                        ("loss", kata_core::i18n::FmtArg::Text(format!("{loss:.1}"))),
+                        (
+                            "score",
+                            kata_core::i18n::FmtArg::Text(format!("{:.0}", score * 100.0)),
+                        ),
+                        ("best", kata_core::i18n::FmtArg::Text(best_gtp)),
+                    ],
                 ),
-                &format!(
-                    "{prefix}: loss {loss:.1} · score {:.0}% (best {best_gtp})\n{}",
-                    score * 100.0,
-                    question.explain_zh
-                ),
+                question.explain_zh,
             );
             record_res = Some(AssessmentItemResult {
                 item_id: question.id.clone(),

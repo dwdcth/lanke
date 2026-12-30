@@ -118,12 +118,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             return;
         }
         if ctrl.assessment.board_exam_active {
-            badge_pill(
-                ui,
-                &crate::i18n::tr_bi(lang, "水平测评", "Assessment"),
-                t.accent,
-                t.foreground,
-            );
+            badge_pill(ui, &tr_ui(lang, "assess:badge"), t.accent, t.foreground);
             if ui
                 .button(tr_ui(lang, "rotate"))
                 .small()

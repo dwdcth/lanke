@@ -604,7 +604,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         } else if !root_gn.is_empty() {
             root_gn
         } else {
-            crate::i18n::tr_bi(lang, "自建死活题", "Custom Problem")
+            crate::i18n::tr_ui(lang, "save_dojo:default_name")
         };
         state.modals.save_dojo.topic_idx = 0;
         state.modals.save_dojo.rank_label = "5K".to_string();
@@ -838,6 +838,7 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     }
                 }
                 let mode = state.modals.new_game.mode;
+                let mut submit_edit = false;
                 ui.scroll().w_fill().max_h(520.0).gap(10).children(|ui| {
                 let draft = &mut state.modals.new_game;
                 // Engine profile selector (new-game mode only).
@@ -1094,14 +1095,26 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                     ui.row().gap(8).w_fill().items_center().children(|ui| {
                         ui.text(tr_key(lang, "player names")).selectable().text_sm();
                         let mut black = draft.black_name.clone();
-                        ui.text_input(&mut black)
+                        if ui
+                            .text_input(&mut black)
                             .w_fill()
-                            .placeholder(tr_key(lang, "black player name hint"));
+                            .placeholder(tr_key(lang, "black player name hint"))
+                            .submitted()
+                            && mode == 2
+                        {
+                            submit_edit = true;
+                        }
                         draft.black_name = black;
                         let mut white = draft.white_name.clone();
-                        ui.text_input(&mut white)
+                        if ui
+                            .text_input(&mut white)
                             .w_fill()
-                            .placeholder(tr_key(lang, "white player name hint"));
+                            .placeholder(tr_key(lang, "white player name hint"))
+                            .submitted()
+                            && mode == 2
+                        {
+                            submit_edit = true;
+                        }
                         draft.white_name = white;
                     });
                     // Ruleset select: Chinese default first (see
@@ -1236,7 +1249,8 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                         2 => tr_key(lang, "editgame"),
                         _ => tr_ui(lang, "start_game"),
                     };
-                    if ui.button(submit_label).primary().clicked() {
+                    let enter_submit = mode == 2 && submit_edit;
+                    if ui.button(submit_label).primary().clicked() || enter_submit {
                         let draft = state.modals.new_game.clone();
                         if human_model_required(ctrl, &draft) {
                             // M9-32: do not start; guide the user to the
@@ -1326,6 +1340,9 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                             }
                         }
                         ui.close_dialog(DLG_NEW_GAME);
+                        if enter_submit {
+                            ui.request_repaint();
+                        }
                     }
                 });
             });

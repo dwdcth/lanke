@@ -41,8 +41,8 @@ pub fn tip(
     } else {
         format!("{title} ({shortcut}): {body}")
     };
-    let title_owned = title.to_string();
-    let body_owned = body.to_string();
+    let title_owned = title.into_owned();
+    let body_owned = body.into_owned();
     let sc_owned = shortcut.to_string();
     ui.tooltip_with(resp, &aria)
         .delay(Duration::from_millis(260))
@@ -168,7 +168,11 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
 
     // Layer 2: interactive coach callout card.
     let card_w = (win_w - 32.0).clamp(260.0, 388.0);
-    let est_h = if step.tip(lang).is_empty() {
+    let tip_text = ctrl.onboarding.guide.step_tip(&step, lang).into_owned();
+    let badge_text = ctrl.onboarding.guide.step_badge(&step, lang).into_owned();
+    let title_text = ctrl.onboarding.guide.step_title(&step, lang).into_owned();
+    let body_text = ctrl.onboarding.guide.step_body(&step, lang).into_owned();
+    let est_h = if tip_text.is_empty() {
         245.0
     } else {
         315.0
@@ -209,9 +213,8 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         .children(|ui| {
             // Header row: badge | spacer | step counter | close ×.
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                let badge = step.badge(lang);
-                if !badge.is_empty() {
-                    badge_pill(ui, badge, t.accent, t.foreground);
+                if !badge_text.is_empty() {
+                    badge_pill(ui, &badge_text, t.accent, t.foreground);
                 }
                 ui.spacer();
                 ui.text(format!("{} / {total}", idx + 1))
@@ -238,16 +241,15 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
             });
 
             // Title & body.
-            ui.text(step.title(lang))
+            ui.text(title_text)
                 .text_size(15.0)
                 .font_bold()
                 .text_color(t.foreground);
-            ui.text(step.body(lang))
+            ui.text(body_text)
                 .text_sm()
                 .text_color(t.foreground.alpha(0.9));
 
             // Optional tip box.
-            let tip_text = step.tip(lang);
             if !tip_text.is_empty() {
                 ui.container(
                     Style::row()

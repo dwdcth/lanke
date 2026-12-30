@@ -925,7 +925,12 @@ fn joseki_explore_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                         if ui.button(gtp).small().clicked() {
                             ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
                         }
-                        badge_pill(ui, category.label_zh(), col, t.foreground);
+                        badge_pill(
+                            ui,
+                            &crate::i18n::joseki_category_label(lang, category),
+                            col,
+                            t.foreground,
+                        );
                         ui.text(label).selectable().text_size(11.0).truncate();
                         if ctrl.config.joseki.show_ai_delta
                             && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)
@@ -2356,7 +2361,7 @@ fn edit_note_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
     sync_note_drafts(ctrl, state);
     let depth = ctrl.game.tree.node(ctrl.game.current).depth;
     let title = if depth == 0 {
-        crate::i18n::tr_bi(lang, "根节点笔记", "Root Note")
+        tr_ui(lang, "edit:root_note")
     } else {
         tr_ui(lang, "edit:note_card_title").replace("{n}", &depth.to_string())
     };
@@ -2855,7 +2860,12 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                     )
                     .children(|ui| {
                         ui.row().w_fill().gap(4).items_center().children(|ui| {
-                            badge_pill(ui, m.quadrant.label_zh(), t.accent, t.foreground);
+                            badge_pill(
+                                ui,
+                                &crate::i18n::joseki_quadrant_label(lang, m.quadrant),
+                                t.accent,
+                                t.foreground,
+                            );
                             ui.text(m.family.clone()).selectable().text_sm().font_semibold().truncate();
                         });
                         for (bi, b) in m.branches.iter().take(4).enumerate() {
@@ -2874,7 +2884,12 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
                                     if ui.button(gtp).small().clicked() {
                                         ctrl.dispatch(UserAction::PlayJosekiBranch(coord));
                                     }
-                                    badge_pill(ui, b.category.label_zh(), col, t.foreground);
+                                    badge_pill(
+                                        ui,
+                                        &crate::i18n::joseki_category_label(lang, b.category),
+                                        col,
+                                        t.foreground,
+                                    );
                                     ui.text(b.label.clone()).selectable().text_size(11.0).truncate();
                                     if ctrl.config.joseki.show_ai_delta
                                         && let Some(&delta) = ctrl.joseki.live_deltas.get(&coord)

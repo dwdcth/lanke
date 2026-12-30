@@ -107,6 +107,13 @@ pub struct PendingDbImportJob {
 }
 
 /// Low-priority single-engine KataGo L2 backfill queue (zero `tokio`,
+/// Background L2 backfill game load job `(epoch, db, game_id)`.
+pub type L2LoadJob = (u64, Arc<kata_db::GoDatabase>, u64);
+
+/// Background L2 backfill finalize job `(epoch, db, game_id, edition_id, tree)`.
+pub type L2FinalizeJob = (u64, Arc<kata_db::GoDatabase>, u64, u16, kata_core::GameTree);
+
+/// Background single-engine KataGo L2 backfill queue state (reuses `self.engine`,
 /// zero second KataGo process, never mutates `self.game.tree`).
 #[derive(Debug, Default)]
 pub struct DbL2BackfillState {
@@ -123,6 +130,10 @@ pub struct DbL2BackfillState {
     pub current_tree: Option<kata_core::GameTree>,
     pub current_mainline: Vec<kata_core::NodeId>,
     pub next_node_idx: usize,
+    pub loading_game: bool,
+    pub pending_load_job: Option<L2LoadJob>,
+    pub pending_finalize_jobs: Vec<L2FinalizeJob>,
+    pub finalizing_count: usize,
     /// `QueryId -> (epoch, engine_epoch, game_id, node_id)`
     pub pending_queries: HashMap<kata_engine::QueryId, (u64, u64, u64, kata_core::NodeId)>,
     /// Recently terminated/cancelled query IDs swallowed so late engine events
@@ -131,6 +142,52 @@ pub struct DbL2BackfillState {
     /// Timestamp of last dispatch/completion for stuck-query watchdog recovery (P1-5).
     pub last_progress_at: Option<std::time::Instant>,
     pub last_error: Option<String>,
+}
+
+/// Load and parse a single un-trashed DB game's default edition for L2 backfill.
+/// Shared by background worker threads and synchronous headless unit tests.
+pub(crate) fn load_l2_backfill_game(
+    db: &kata_db::GoDatabase,
+    gid: u64,
+) -> Option<(u16, kata_core::GameTree, Vec<kata_core::NodeId>)> {
+    db.get_game_meta(gid).ok().flatten().and_then(|meta| {
+        if meta.is_trashed() {
+            return None;
+        }
+        let ed_id = meta.default_edition_id;
+        let ed = db.get_game_edition(gid, ed_id).ok().flatten()?;
+        let sgf = String::from_utf8_lossy(&ed.utf8_sgf);
+        let tree = kata_core::parse_sgf(&sgf).ok()?;
+        let mainline = kata_db::collect_mainline_nodes(&tree);
+        (mainline.len() >= 2).then_some((ed_id, tree, mainline))
+    })
+}
+
+/// Extract and persist L2 analysis stats for a completed backfill game tree.
+/// Shared by background worker threads and synchronous headless unit tests.
+pub(crate) fn finalize_l2_backfill_game(
+    db: &kata_db::GoDatabase,
+    gid: u64,
+    ed_id: u16,
+    tree: &kata_core::GameTree,
+) -> bool {
+    let cfg = kata_db::L2EvalConfig::default();
+    let still_valid = db
+        .get_game_meta(gid)
+        .ok()
+        .flatten()
+        .is_some_and(|m| !m.is_trashed() && m.default_edition_id == ed_id);
+    if !still_valid {
+        return false;
+    }
+    let Some((eval, b_patch, w_patch)) = kata_db::extract_l2_from_analyzed_tree(tree, ed_id, &cfg)
+    else {
+        return false;
+    };
+    matches!(
+        db.put_game_ai_eval_and_backfill(gid, &eval, b_patch, w_patch),
+        Ok(true)
+    )
 }
 
 #[derive(Debug)]
@@ -232,6 +289,8 @@ pub struct RecordsControllerState {
     pub db_async_open: bool,
     pub db_opening: bool,
     pub pending_db_open: Option<(u64, PathBuf, Option<PathBuf>)>,
+    // --- Async L2 backfill SGF load/parse & DB finalize (enabled once UiBus is attached) ---
+    pub db_async_l2_io: bool,
     // --- Memoization key for player analytics so Tab 0 pagination skips recomputation ---
     pub style_baseline_rev: u64,
     pub db_analytics_key: Option<DbAnalyticsKey>,
@@ -321,6 +380,7 @@ impl Default for RecordsControllerState {
             db_async_open: false,
             db_opening: false,
             pending_db_open: None,
+            db_async_l2_io: false,
             style_baseline_rev: 0,
             db_analytics_key: None,
         }
@@ -1215,6 +1275,10 @@ impl AppController {
             current_tree: None,
             current_mainline: Vec::new(),
             next_node_idx: 0,
+            loading_game: false,
+            pending_load_job: None,
+            pending_finalize_jobs: Vec::new(),
+            finalizing_count: 0,
             pending_queries: HashMap::new(),
             dead_queries: HashSet::new(),
             last_progress_at: Some(std::time::Instant::now()),
@@ -1259,6 +1323,8 @@ impl AppController {
         self.records.l2_backfill.current_tree = None;
         self.records.l2_backfill.current_mainline.clear();
         self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.loading_game = false;
+        self.records.l2_backfill.pending_load_job = None;
         self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
     }
 
@@ -1324,6 +1390,10 @@ impl AppController {
         self.records.l2_backfill.current_tree = None;
         self.records.l2_backfill.current_mainline.clear();
         self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.loading_game = false;
+        self.records.l2_backfill.pending_load_job = None;
+        self.records.l2_backfill.pending_finalize_jobs.clear();
+        self.records.l2_backfill.finalizing_count = 0;
         self.records.l2_backfill.last_progress_at = None;
         if completed > 0 {
             if let Ok(db) = self.records_db() {
@@ -1356,6 +1426,10 @@ impl AppController {
         self.records.l2_backfill.current_tree = None;
         self.records.l2_backfill.current_mainline.clear();
         self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.loading_game = false;
+        self.records.l2_backfill.pending_load_job = None;
+        self.records.l2_backfill.pending_finalize_jobs.clear();
+        self.records.l2_backfill.finalizing_count = 0;
         self.records.l2_backfill.last_progress_at = None;
         if completed > 0 {
             if let Ok(db) = self.records_db() {
@@ -1389,24 +1463,26 @@ impl AppController {
             }
             // Load the next game when idle.
             if self.records.l2_backfill.current_tree.is_none() {
+                if self.records.l2_backfill.loading_game {
+                    return;
+                }
                 let Some(next_gid) = self.records.l2_backfill.queue.pop_front() else {
-                    if self.records.l2_backfill.pending_queries.is_empty() {
+                    if self.records.l2_backfill.pending_queries.is_empty()
+                        && self.records.l2_backfill.finalizing_count == 0
+                    {
                         self.finish_db_l2_backfill();
                     }
                     return;
                 };
-                let loaded = db.get_game_meta(next_gid).ok().flatten().and_then(|meta| {
-                    if meta.is_trashed() {
-                        return None;
-                    }
-                    let ed_id = meta.default_edition_id;
-                    let ed = db.get_game_edition(next_gid, ed_id).ok().flatten()?;
-                    let sgf = String::from_utf8_lossy(&ed.utf8_sgf);
-                    let tree = kata_core::parse_sgf(&sgf).ok()?;
-                    let mainline = kata_db::collect_mainline_nodes(&tree);
-                    (mainline.len() >= 2).then_some((ed_id, tree, mainline))
-                });
-                match loaded {
+                if self.records.db_async_l2_io {
+                    let epoch = self.records.l2_backfill.epoch;
+                    self.records.l2_backfill.loading_game = true;
+                    self.records.l2_backfill.pending_load_job =
+                        Some((epoch, Arc::clone(&db), next_gid));
+                    self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+                    return;
+                }
+                match load_l2_backfill_game(&db, next_gid) {
                     Some((ed_id, tree, mainline)) => {
                         self.records.l2_backfill.current_game_id = Some(next_gid);
                         self.records.l2_backfill.current_edition_id = ed_id;
@@ -1471,22 +1547,19 @@ impl AppController {
             if done_game {
                 let gid = self.records.l2_backfill.current_game_id.take().unwrap_or(0);
                 let ed_id = self.records.l2_backfill.current_edition_id;
+                let epoch = self.records.l2_backfill.epoch;
                 if let Some(tree) = self.records.l2_backfill.current_tree.take() {
-                    let cfg = kata_db::L2EvalConfig::default();
-                    let still_valid = db
-                        .get_game_meta(gid)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|m| !m.is_trashed() && m.default_edition_id == ed_id);
-                    if still_valid
-                        && let Some((eval, b_patch, w_patch)) =
-                            kata_db::extract_l2_from_analyzed_tree(&tree, ed_id, &cfg)
-                        && matches!(
-                            db.put_game_ai_eval_and_backfill(gid, &eval, b_patch, w_patch),
-                            Ok(true)
-                        )
-                    {
+                    if self.records.db_async_l2_io {
+                        self.records.l2_backfill.finalizing_count += 1;
+                        self.records
+                            .l2_backfill
+                            .pending_finalize_jobs
+                            .push((epoch, Arc::clone(&db), gid, ed_id, tree));
+                    } else if finalize_l2_backfill_game(&db, gid, ed_id, &tree) {
                         self.records.l2_backfill.completed_games += 1;
+                        self.records.style_baseline_rev =
+                            self.records.style_baseline_rev.wrapping_add(1);
+                        self.records.db_analytics_key = None;
                     } else {
                         self.records.l2_backfill.failed_games += 1;
                     }
@@ -1498,6 +1571,49 @@ impl AppController {
             }
             return;
         }
+    }
+
+    pub(crate) fn on_l2_game_loaded(
+        &mut self,
+        epoch: u64,
+        game_id: u64,
+        result: Option<(u16, kata_core::GameTree, Vec<kata_core::NodeId>)>,
+    ) {
+        if !self.records.l2_backfill.active || epoch != self.records.l2_backfill.epoch {
+            return;
+        }
+        self.records.l2_backfill.loading_game = false;
+        self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+        match result {
+            Some((ed_id, tree, mainline)) => {
+                self.records.l2_backfill.current_game_id = Some(game_id);
+                self.records.l2_backfill.current_edition_id = ed_id;
+                self.records.l2_backfill.current_tree = Some(tree);
+                self.records.l2_backfill.current_mainline = mainline;
+                self.records.l2_backfill.next_node_idx = 0;
+            }
+            None => {
+                self.records.l2_backfill.failed_games += 1;
+            }
+        }
+        self.pump_db_l2_backfill();
+    }
+
+    pub(crate) fn on_l2_game_finalized(&mut self, epoch: u64, _game_id: u64, ok: bool) {
+        if !self.records.l2_backfill.active || epoch != self.records.l2_backfill.epoch {
+            return;
+        }
+        self.records.l2_backfill.finalizing_count =
+            self.records.l2_backfill.finalizing_count.saturating_sub(1);
+        self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+        if ok {
+            self.records.l2_backfill.completed_games += 1;
+            self.records.style_baseline_rev = self.records.style_baseline_rev.wrapping_add(1);
+            self.records.db_analytics_key = None;
+        } else {
+            self.records.l2_backfill.failed_games += 1;
+        }
+        self.pump_db_l2_backfill();
     }
 
     pub(crate) fn on_l2_backfill_result(
@@ -3461,6 +3577,119 @@ mod db_tests {
             "unexpected EngineError backfill status: {}",
             ctrl.status_message
         );
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_l2_backfill_async_io_load_finalize_and_stale_epoch() {
+        use std::sync::{Arc, Mutex};
+        let dir = temp_dir("p6_bf_async");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+        ctrl.records.db_async_l2_io = true;
+        let db = ctrl.records_db().unwrap();
+
+        let sgf = "(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[2024-03-01]RE[B+R];B[pd];W[dp];B[pp];W[dd])";
+        let t = kata_core::parse_sgf(sgf).unwrap();
+        let kata_db::IngestOutcome::Inserted(gid) = db
+            .ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &t,
+                    sgf.as_bytes(),
+                    sgf.into(),
+                    kata_db::GameSource::ImportFile,
+                    "g_async".into(),
+                ),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected insert");
+        };
+
+        let events: Arc<Mutex<Vec<kata_engine::EngineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev_sink = Arc::clone(&events);
+        let mock = crate::controller::tests::TestEngine::new(
+            Arc::new(move |ev| ev_sink.lock().unwrap().push(ev)),
+            Arc::new(|_| None),
+        );
+        ctrl.engine = Some(mock);
+        ctrl.engine_status = kata_engine::EngineStatus::Ready;
+
+        ctrl.dispatch(UserAction::StartDbL2Backfill {
+            player_id: Some(1),
+            limit: 5,
+            visits: 15,
+        });
+        assert!(ctrl.records.l2_backfill.active);
+        assert!(ctrl.records.l2_backfill.loading_game);
+        let (ep, load_db, load_gid) = ctrl
+            .records
+            .l2_backfill
+            .pending_load_job
+            .take()
+            .expect("expected async load job");
+        assert_eq!(load_gid, gid);
+
+        // Stale epoch load callback is ignored.
+        ctrl.on_l2_game_loaded(ep.wrapping_sub(1), load_gid, None);
+        assert!(ctrl.records.l2_backfill.loading_game);
+        assert_eq!(ctrl.records.l2_backfill.failed_games, 0);
+
+        let loaded = load_l2_backfill_game(&load_db, load_gid);
+        assert!(loaded.is_some());
+        ctrl.on_l2_game_loaded(ep, load_gid, loaded);
+        assert!(!ctrl.records.l2_backfill.loading_game);
+
+        let mut answered = 0usize;
+        while !ctrl.records.l2_backfill.pending_queries.is_empty() && answered < 32 {
+            let pending: Vec<_> = ctrl
+                .records
+                .l2_backfill
+                .pending_queries
+                .keys()
+                .cloned()
+                .collect();
+            for qid in pending {
+                let resp = kata_core::AnalysisResponse {
+                    id: qid.0.clone(),
+                    root_info: Some(kata_core::RootInfo {
+                        current_player: "B".into(),
+                        winrate: 0.56,
+                        score_lead: 1.5,
+                        score_stdev: 9.0,
+                        visits: 15,
+                        ..kata_core::RootInfo::default()
+                    }),
+                    move_infos: Vec::new(),
+                    ownership: Some(vec![0.5; 361]),
+                    ..kata_core::AnalysisResponse::default()
+                };
+                assert!(ctrl.on_l2_backfill_result(&qid, &resp, false));
+                answered += 1;
+            }
+        }
+        assert!(ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.finalizing_count, 1);
+        let jobs = std::mem::take(&mut ctrl.records.l2_backfill.pending_finalize_jobs);
+        assert_eq!(jobs.len(), 1);
+        let (f_ep, f_db, f_gid, f_ed, f_tree) = jobs.into_iter().next().unwrap();
+
+        // Stale epoch finalize callback is ignored.
+        ctrl.on_l2_game_finalized(f_ep.wrapping_sub(1), f_gid, false);
+        assert!(ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.finalizing_count, 1);
+        assert_eq!(ctrl.records.l2_backfill.failed_games, 0);
+
+        let ok = finalize_l2_backfill_game(&f_db, f_gid, f_ed, &f_tree);
+        assert!(ok);
+        ctrl.on_l2_game_finalized(f_ep, f_gid, ok);
+        assert!(!ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.completed_games, 1);
+        assert_eq!(ctrl.records.l2_backfill.finalizing_count, 0);
+        assert!(db.get_game_ai_eval(gid).unwrap().is_some());
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);

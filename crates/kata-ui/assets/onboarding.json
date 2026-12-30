@@ -5,223 +5,297 @@
       "title_zh": "主菜单",
       "body_zh": "打开新建/打开/保存对局、死活道场、围棋教室、定式大全、段位赛、OGS 联网、设置及新手引导。",
       "title_en": "Main Menu",
-      "body_en": "Open games, Dojo, Classroom, Joseki, Rating, OGS, Settings, and restart this onboarding tour."
+      "body_en": "Open games, Dojo, Classroom, Joseki, Rating, OGS, Settings, and restart this onboarding tour.",
+      "title_tw": "主選單",
+      "body_tw": "開啟新建/開啟/儲存對局、死活道場、圍棋教室、定式大全、段位賽、OGS 連線、設定及新手引導。"
     },
     "overlay_children": {
       "title_zh": "下一手（棋谱分支）",
       "body_zh": "在棋盘上显示当前局面的后续已走分支虚影；悬停可预览变化图，点击可直接跳转。",
       "title_en": "Next Moves (Branches)",
-      "body_en": "Show ghost stones for recorded child moves. Hover to preview variations; click to jump."
+      "body_en": "Show ghost stones for recorded child moves. Hover to preview variations; click to jump.",
+      "title_tw": "下一手（棋譜分支）",
+      "body_tw": "在棋盤上顯示目前局面的後續已走分支虛影；懸停可預覽變化圖，點擊可直接跳轉。"
     },
     "overlay_eval": {
       "title_zh": "显示选点（失误圆点）",
       "body_zh": "按目数损失在棋子上绘制红/橙/黄/绿评价圆点，一眼看出缓手、疑问手与恶手。",
       "title_en": "Eval Dots",
-      "body_en": "Draw color-coded point-loss dots on played stones to highlight inaccuracies and blunders."
+      "body_en": "Draw color-coded point-loss dots on played stones to highlight inaccuracies and blunders.",
+      "title_tw": "顯示選點（失誤圓點）",
+      "body_tw": "按目數損失在棋子上繪製紅/橙/黃/綠評價圓點，一眼看出緩手、疑問手與惡手。"
     },
     "overlay_hints": {
       "title_zh": "最佳选点（AI 候选）",
       "body_zh": "显示 KataGo 推荐的前若干选点气泡（含目差与计算量）；悬停可看变化图，点击直接落子。",
       "title_en": "Top Moves (AI Hints)",
-      "body_en": "Display KataGo candidate bubbles with score lead and visits. Hover for continuation; click to play."
+      "body_en": "Display KataGo candidate bubbles with score lead and visits. Hover for continuation; click to play.",
+      "title_tw": "最佳選點（AI 候選）",
+      "body_tw": "顯示 KataGo 推薦的前若干選點氣泡（含目差與計算量）；懸停可看變化圖，點擊直接落子。"
     },
     "overlay_policy": {
       "title_zh": "直觉选点（Policy 热图）",
       "body_zh": "显示神经网络的第一感直觉概率分布；开启时会临时隐藏最佳选点气泡。",
       "title_en": "Policy Heatmap",
-      "body_en": "Show the neural network's raw intuition probabilities across the board."
+      "body_en": "Show the neural network's raw intuition probabilities across the board.",
+      "title_tw": "直覺選點（Policy 熱圖）",
+      "body_tw": "顯示神經網路的第一感直覺機率分布；開啟時會暫時隱藏最佳選點氣泡。"
     },
     "overlay_ownership": {
       "title_zh": "形势判断（领地热图）",
       "body_zh": "以黑白半透明底色显示各方实地归属与死子标记，辅助判断厚薄与目数。",
       "title_en": "Territory Ownership",
-      "body_en": "Overlay estimated Black/White territory control and mark likely dead stones."
+      "body_en": "Overlay estimated Black/White territory control and mark likely dead stones.",
+      "title_tw": "形勢判斷（領地熱圖）",
+      "body_tw": "以黑白半透明底色顯示各方實地歸屬與死子標記，輔助判斷厚薄與目數。"
     },
     "analysis_menu": {
       "title_zh": "分析选项菜单",
       "body_zh": "包含加深计算、均衡计算、全局扫描、另寻变化、框选 ROI 局部研究、插入模式、整局复盘与报告等。",
       "title_en": "Analysis Options",
-      "body_en": "Extra visits, equalize, sweep, alternatives, ROI region, insert mode, full-game review, and report."
+      "body_en": "Extra visits, equalize, sweep, alternatives, ROI region, insert mode, full-game review, and report.",
+      "title_tw": "分析選項選單",
+      "body_tw": "包含加深計算、均衡計算、全域掃描、另尋變化、框選 ROI 局部研究、插入模式、整局復盤與報告等。"
     },
     "hint": {
       "title_zh": "渐进提示",
       "body_zh": "分三档逐步提示：1/3 聚焦区域 → 2/3 给出方向候选 → 3/3 揭示最佳选点，适合练习思考。",
       "title_en": "Progressive Hint",
-      "body_en": "Cycle 3 hint tiers: focus box -> candidate hints -> best move reveal."
+      "body_en": "Cycle 3 hint tiers: focus box -> candidate hints -> best move reveal.",
+      "title_tw": "漸進提示",
+      "body_tw": "分三檔逐步提示：1/3 聚焦區域 → 2/3 給出方向候選 → 3/3 揭示最佳選點，適合練習思考。"
     },
     "draft": {
       "title_zh": "试下推演",
       "body_zh": "进入独立临时棋盘自由拆解变化，不污染原谱；随时可对比试下与实战的目差胜率并一键退出。",
       "title_en": "Draft Mode",
-      "body_en": "Explore variations in an isolated sandbox without modifying the main game tree."
+      "body_en": "Explore variations in an isolated sandbox without modifying the main game tree.",
+      "title_tw": "試下推演",
+      "body_tw": "進入獨立暫存棋盤自由拆解變化，不污染原譜；隨時可對比試下與實戰的目差勝率並一鍵退出。"
     },
     "edit": {
       "title_zh": "棋谱编辑模式",
       "body_zh": "点击后，右侧工作台将展开「3×3 九宫格工具箱」和「当前手笔记」卡片：支持手动摆黑白子、拖曳连摆、标△○□×标签、评注、改手数、镜像旋转、导出 PNG 和收进死活道场。",
       "title_en": "Edit Mode",
-      "body_en": "Opens the 3x3 Edit Toolbox and inline Note card on the right panel: manual B/W setup, drag painting, marks, annotations, move numbers, transforms, PNG export, and Save to Dojo."
+      "body_en": "Opens the 3x3 Edit Toolbox and inline Note card on the right panel: manual B/W setup, drag painting, marks, annotations, move numbers, transforms, PNG export, and Save to Dojo.",
+      "title_tw": "棋譜編輯模式",
+      "body_tw": "點擊後，右側工作台將展開「3×3 九宮格工具箱」和「目前手筆記」卡片：支援手動擺黑白子、拖曳連擺、標△○□×標籤、評註、改手數、鏡像旋轉、匯出 PNG 和收進死活道場。"
     },
     "coach": {
       "title_zh": "AI 讲棋面板",
       "body_zh": "打开智能围棋讲解面板，基于引擎客观数据为当前手、候选着法、死活题或整局生成自然语言解说。",
       "title_en": "AI Go Coach",
-      "body_en": "Open the AI Coach panel to generate natural-language explanations grounded in engine data."
+      "body_en": "Open the AI Coach panel to generate natural-language explanations grounded in engine data.",
+      "title_tw": "AI 講棋面板",
+      "body_tw": "開啟智慧圍棋講解面板，依據引擎客觀數據為目前手、候選著法、死活題或整局生成自然語言解說。"
     },
     "refresh_engine": {
       "title_zh": "刷新引擎分析",
       "body_zh": "立即唤醒或重新向 KataGo 发起当前局面的分析请求。",
       "title_en": "Refresh Engine",
-      "body_en": "Re-request KataGo analysis for the current position immediately."
+      "body_en": "Re-request KataGo analysis for the current position immediately.",
+      "title_tw": "重新整理引擎分析",
+      "body_tw": "立即喚醒或重新向 KataGo 發起目前局面的分析請求。"
     },
     "mode_switch": {
       "title_zh": "下棋 / 分析模式切换",
       "body_zh": "「下棋」支持人机对弈、教学模式与读秒；「分析」用于复盘研究与自由拆谱。",
       "title_en": "Play / Analyze Switch",
-      "body_en": "Switch between Play mode (AI opponent, teaching, clocks) and Analyze mode (review & study)."
+      "body_en": "Switch between Play mode (AI opponent, teaching, clocks) and Analyze mode (review & study).",
+      "title_tw": "下棋 / 分析模式切換",
+      "body_tw": "「下棋」支援人機對弈、教學模式與讀秒；「分析」用於復盤研究與自由拆譜。"
     },
     "engine_menu": {
       "title_zh": "引擎与全部功能",
       "body_zh": "汇集引擎/AI/教学/读秒/讲棋/快捷键设置、道场、教室、定式、段位赛、迷你评估盘、引擎日志、方案切换与新手引导。",
       "title_en": "Engine & Tools Menu",
-      "body_en": "Access all settings, Dojo, Classroom, Joseki, Rating, Mini Eval Board, logs, engine profiles, and onboarding."
+      "body_en": "Access all settings, Dojo, Classroom, Joseki, Rating, Mini Eval Board, logs, engine profiles, and onboarding.",
+      "title_tw": "引擎與全部功能",
+      "body_tw": "匯集引擎/AI/教學/讀秒/講棋/快捷鍵設定、道場、教室、定式、段位賽、迷你評估盤、引擎日誌、方案切換與新手引導。"
     },
     "sound": {
       "title_zh": "落子音效开关",
       "body_zh": "一键开启或静音落子与读秒提示音。",
       "title_en": "Sound Toggle",
-      "body_en": "Toggle stone placement and clock sounds on or off."
+      "body_en": "Toggle stone placement and clock sounds on or off.",
+      "title_tw": "落子音效開關",
+      "body_tw": "一鍵開啟或靜音落子與讀秒提示音。"
     },
     "board_theme": {
       "title_zh": "切换棋盘主题",
       "body_zh": "在经典木纹、深色胡桃、极简石板和「黑白棋书印刷」之间循环切换。",
       "title_en": "Cycle Board Theme",
-      "body_en": "Cycle through Classic Wood, Dark Walnut, Minimal Slate, and B&W Book Print themes."
+      "body_en": "Cycle through Classic Wood, Dark Walnut, Minimal Slate, and B&W Book Print themes.",
+      "title_tw": "切換棋盤主題",
+      "body_tw": "在經典木紋、深色胡桃、極簡石板和「黑白棋書印刷」之間循環切換。"
     },
     "records": {
       "title_zh": "棋谱库 / 野狐搜谱",
       "body_zh": "打开本地棋谱库管理、回收站及野狐围棋在线搜谱下载；列表支持双击或回车直接打开。",
       "title_en": "Records Library",
-      "body_en": "Open local SGF library, trash, and FoxWQ search/download. Double-click or press Enter to open."
+      "body_en": "Open local SGF library, trash, and FoxWQ search/download. Double-click or press Enter to open.",
+      "title_tw": "棋譜庫 / 野狐搜譜",
+      "body_tw": "開啟本地棋譜庫管理、回收站及野狐圍棋線上搜譜下載；列表支援雙擊或按 Enter 直接開啟。"
     },
     "dark_mode": {
       "title_zh": "明暗外观切换",
       "body_zh": "切换浅色日间界面与深色夜间界面。",
       "title_en": "Light / Dark Mode",
-      "body_en": "Switch between light and dark interface themes."
+      "body_en": "Switch between light and dark interface themes.",
+      "title_tw": "明暗外觀切換",
+      "body_tw": "切換淺色日間介面與深色夜間介面。"
     },
     "engine_badge": {
       "title_zh": "引擎状态指示",
       "body_zh": "显示 KataGo 当前状态（未启动 / 就绪 / 分析中 / 排队数）。未启动或报错时点击可直接打开引擎设置。",
       "title_en": "Engine Status",
-      "body_en": "Shows whether KataGo is stopped, ready, or analyzing. Click when stopped/error to open Engine Settings."
+      "body_en": "Shows whether KataGo is stopped, ready, or analyzing. Click when stopped/error to open Engine Settings.",
+      "title_tw": "引擎狀態指示",
+      "body_tw": "顯示 KataGo 目前狀態（未啟動 / 就緒 / 分析中 / 排隊數）。未啟動或報錯時點擊可直接開啟引擎設定。"
     },
     "pb_pass": {
       "title_zh": "虚着（停一手）",
       "body_zh": "放弃本手落子；双方连续虚着后触发终局点目。",
       "title_en": "Pass",
-      "body_en": "Pass your turn. Two consecutive passes trigger endgame scoring."
+      "body_en": "Pass your turn. Two consecutive passes trigger endgame scoring.",
+      "title_tw": "虛著（停一手）",
+      "body_tw": "放棄本手落子；雙方連續虛著後觸發終局點目。"
     },
     "pb_prev_mistake": {
       "title_zh": "上一失误",
       "body_zh": "快速跳回上一个目数损失超过阈值的着法，方便集中复盘问题手。",
       "title_en": "Previous Mistake",
-      "body_en": "Jump backward to the previous move exceeding the mistake loss threshold."
+      "body_en": "Jump backward to the previous move exceeding the mistake loss threshold.",
+      "title_tw": "上一失誤",
+      "body_tw": "快速跳回上一個目數損失超過閾值的著法，方便集中復盤問題手。"
     },
     "pb_first": {
       "title_zh": "回到首手",
       "body_zh": "直接跳转到开局根节点（快捷键 Home）。",
       "title_en": "Jump to Start",
-      "body_en": "Jump directly to the opening root node (Home)."
+      "body_en": "Jump directly to the opening root node (Home).",
+      "title_tw": "回到首手",
+      "body_tw": "直接跳轉到開局根節點（快捷鍵 Home）。"
     },
     "pb_back10": {
       "title_zh": "后退 10 手",
       "body_zh": "快速回看前 10 手的变化（快捷键 Shift+←）。",
       "title_en": "Back 10 Moves",
-      "body_en": "Step backward 10 moves (Shift+Left)."
+      "body_en": "Step backward 10 moves (Shift+Left).",
+      "title_tw": "後退 10 手",
+      "body_tw": "快速回看前 10 手的變化（快捷鍵 Shift+←）。"
     },
     "pb_back1": {
       "title_zh": "后退 1 手",
       "body_zh": "回退一步查看上一局面（快捷键 ← 或滚轮向上）。",
       "title_en": "Back 1 Move",
-      "body_en": "Step backward 1 move (Left arrow or scroll up)."
+      "body_en": "Step backward 1 move (Left arrow or scroll up).",
+      "title_tw": "後退 1 手",
+      "body_tw": "回退一步查看上一局面（快捷鍵 ← 或滾輪向上）。"
     },
     "pb_aimove": {
       "title_zh": "让 AI 落子",
       "body_zh": "按当前选定的 AI 策略与棋力立即走出一手。",
       "title_en": "AI Move",
-      "body_en": "Ask the configured AI strategy to play one move immediately."
+      "body_en": "Ask the configured AI strategy to play one move immediately.",
+      "title_tw": "讓 AI 落子",
+      "body_tw": "按目前選定的 AI 策略與棋力立即走出一手。"
     },
     "pb_fwd1": {
       "title_zh": "前进 1 手",
       "body_zh": "向后播放一步（快捷键 → 或滚轮向下）。",
       "title_en": "Forward 1 Move",
-      "body_en": "Step forward 1 move (Right arrow or scroll down)."
+      "body_en": "Step forward 1 move (Right arrow or scroll down).",
+      "title_tw": "前進 1 手",
+      "body_tw": "向後播放一步（快捷鍵 → 或滾輪向下）。"
     },
     "pb_fwd10": {
       "title_zh": "前进 10 手",
       "body_zh": "快速向后推进 10 手（快捷键 Shift+→）。",
       "title_en": "Forward 10 Moves",
-      "body_en": "Step forward 10 moves (Shift+Right)."
+      "body_en": "Step forward 10 moves (Shift+Right).",
+      "title_tw": "前進 10 手",
+      "body_tw": "快速向後推進 10 手（快捷鍵 Shift+→）。"
     },
     "pb_last": {
       "title_zh": "跳到终手",
       "body_zh": "沿当前首选分支直接跳到最后一手（快捷键 End）。",
       "title_en": "Jump to End",
-      "body_en": "Jump to the last move of the current branch (End)."
+      "body_en": "Jump to the last move of the current branch (End).",
+      "title_tw": "跳到終手",
+      "body_tw": "沿目前首選分支直接跳到最後一手（快捷鍵 End）。"
     },
     "pb_next_mistake": {
       "title_zh": "下一失误",
       "body_zh": "快速跳到下一个目数损失较大的着法，提高复盘效率。",
       "title_en": "Next Mistake",
-      "body_en": "Jump forward to the next significant mistake."
+      "body_en": "Jump forward to the next significant mistake.",
+      "title_tw": "下一失誤",
+      "body_tw": "快速跳到下一個目數損失較大的著法，提高復盤效率。"
     },
     "pb_rotate": {
       "title_zh": "旋转视图",
       "body_zh": "仅旋转显示视角（不改写 SGF 坐标），方便从对方视角观察。",
       "title_en": "Rotate View",
-      "body_en": "Rotate the displayed board view without modifying SGF coordinates."
+      "body_en": "Rotate the displayed board view without modifying SGF coordinates.",
+      "title_tw": "旋轉視圖",
+      "body_tw": "僅旋轉顯示視角（不改寫 SGF 座標），方便從對方視角觀察。"
     },
     "pb_move_numbers": {
       "title_zh": "手数显示切换",
       "body_zh": "点击在「关闭 → 近 10 手 → 全部手数」之间循环切换并记住偏好；也可按快捷键 M。",
       "title_en": "Move Numbers",
-      "body_en": "Cycle through Off -> Last 10 -> All move numbers (saved automatically). Shortcut: M."
+      "body_en": "Cycle through Off -> Last 10 -> All move numbers (saved automatically). Shortcut: M.",
+      "title_tw": "手數顯示切換",
+      "body_tw": "點擊在「關閉 → 近 10 手 → 全部手數」之間循環切換並記住偏好；也可按快捷鍵 M。"
     },
     "pb_resign": {
       "title_zh": "认输",
       "body_zh": "结束当前对局并记录中盘胜负结果。",
       "title_en": "Resign",
-      "body_en": "Resign the current game and record the result."
+      "body_en": "Resign the current game and record the result.",
+      "title_tw": "認輸",
+      "body_tw": "結束目前對局並記錄中盤勝負結果。"
     },
     "studio_players": {
       "title_zh": "对局双方卡片",
       "body_zh": "展示黑白棋手名、段位、提子、类型切换（人类/教学/AI）及读秒倒计时；点铅笔图标可改名。",
       "title_en": "Player Cards",
-      "body_en": "Shows player names, ranks, captures, Human/Teach/AI role toggles, and clocks. Click the pencil icon to rename."
+      "body_en": "Shows player names, ranks, captures, Human/Teach/AI role toggles, and clocks. Click the pencil icon to rename.",
+      "title_tw": "對局雙方卡片",
+      "body_tw": "展示黑白棋手名、段位、提子、類型切換（人類/教學/AI）及讀秒倒數；點鉛筆圖示可改名。"
     },
     "studio_movetree": {
       "title_zh": "变化树",
       "body_zh": "浏览主线与所有研究分支。琥珀圆点代表该手有笔记或标题，右上角为评注符号，右键可设为主分支/折叠/删除。",
       "title_en": "Move Tree",
-      "body_en": "Browse main line and variations. Amber dots indicate notes/titles; right-click to promote, collapse, or delete branches."
+      "body_en": "Browse main line and variations. Amber dots indicate notes/titles; right-click to promote, collapse, or delete branches.",
+      "title_tw": "變化樹",
+      "body_tw": "瀏覽主線與所有研究分支。琥珀圓點代表該手有筆記或標題，右上角為評註符號，右鍵可設為主分支/折疊/刪除。"
     },
     "studio_movetree_zoom": {
       "title_zh": "放大变化树",
       "body_zh": "在右侧宽屏抽屉中横向+纵向滚动查看大型复杂分支树。",
       "title_en": "Zoom Move Tree",
-      "body_en": "Open a large two-axis scrollable sheet to inspect complex branching trees."
+      "body_en": "Open a large two-axis scrollable sheet to inspect complex branching trees.",
+      "title_tw": "放大變化樹",
+      "body_tw": "在右側寬螢幕抽屜中橫向+縱向捲動查看大型複雜分支樹。"
     },
     "studio_graph": {
       "title_zh": "胜率与目差曲线图",
       "body_zh": "实时绘制目差、胜率和目数损失曲线；点击图上任意手数可直接跳转到该局面。",
       "title_en": "Score & Winrate Graph",
-      "body_en": "Interactive score lead, winrate, and point-loss curves. Click any move to jump directly."
+      "body_en": "Interactive score lead, winrate, and point-loss curves. Click any move to jump directly.",
+      "title_tw": "勝率與目差曲線圖",
+      "body_tw": "即時繪製目差、勝率和目數損失曲線；點擊圖上任意手數可直接跳轉到該局面。"
     },
     "studio_tabs": {
       "title_zh": "信息 / 候选 / 讲棋 / 定式 / 批注",
       "body_zh": "切换查看当前手分析详情、AI 候选表、AI 讲棋、实时定式匹配及棋谱批注。",
       "title_en": "Info & Analysis Tabs",
-      "body_en": "Switch between analysis details, candidate table, AI Coach, joseki matching, and SGF notes."
+      "body_en": "Switch between analysis details, candidate table, AI Coach, joseki matching, and SGF notes.",
+      "title_tw": "資訊 / 候選 / 講棋 / 定式 / 批註",
+      "body_tw": "切換查看目前手分析詳情、AI 候選表、AI 講棋、即時定式匹配及棋譜批註。"
     }
   },
   "steps": [
@@ -236,7 +310,11 @@
       "badge_en": "Onboarding",
       "title_en": "Welcome to LanKe",
       "body_en": "Take a quick 1-minute tour of the main controls, Edit Mode toolbox, review tools, and hover tips. You can skip anytime or press Esc.",
-      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.katrain/ to edit steps or tooltips with zero code changes."
+      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.katrain/ to edit steps or tooltips with zero code changes.",
+      "badge_tw": "新手引導",
+      "title_tw": "歡迎使用 爛柯棋道",
+      "body_tw": "只需約 1 分鐘，帶你快速認識主介面核心按鈕、棋譜編輯工具箱、復盤工具與懸停提示。你隨時可以點擊「跳過引導」或按 Esc 退出。",
+      "tip_tw": "提示：之後任意時刻都可以從左上角「選單 → 新手引導」或右上角「引擎 → 新手引導」重新開啟；將設定檔 ~/.katrain/onboarding.json 放於本機即可免改程式碼自訂文案與步驟。"
     },
     {
       "id": "menu",
@@ -249,7 +327,11 @@
       "badge_en": "Main Menu",
       "title_en": "Games, Teaching & Settings",
       "body_en": "Start new games, open/save SGF/NGF/GIB/ZGF files, and access Dojo, Classroom, Joseki, Rating, OGS, and settings.",
-      "tip_en": "Try New Game with inline AI rank presets, or start a 9x9 guided teaching game."
+      "tip_en": "Try New Game with inline AI rank presets, or start a 9x9 guided teaching game.",
+      "badge_tw": "主選單",
+      "title_tw": "一切對局與教學入口",
+      "body_tw": "這裡可以開始新對局、開啟/儲存棋譜（SGF/NGF/GIB/ZGF），還能進入死活道場、圍棋教室、定式大全、段位賽、OGS 連線與各類設定。",
+      "tip_tw": "新手推薦先試試「新對局」中的 AI 棋力預設，或直接開啟「圍棋教室 / 9 路指導棋」。"
     },
     {
       "id": "overlays",
@@ -262,7 +344,11 @@
       "badge_en": "Overlays",
       "title_en": "Five Live Board Overlays",
       "body_en": "Toggle child branches, eval dots, top candidate bubbles, policy intuition heatmap, and territory ownership. Hover any item for details.",
-      "tip_en": "Enabling Policy temporarily hides candidate bubbles to keep the board readable."
+      "tip_en": "Enabling Policy temporarily hides candidate bubbles to keep the board readable.",
+      "badge_tw": "盤面疊加",
+      "title_tw": "五項即時分析疊加開關",
+      "body_tw": "從左到右分別是：下一手分支虛影、失誤圓點、最佳選點氣泡、直覺選點熱圖（Policy）、形勢判斷領地熱圖。滑鼠懸停任意選項都會顯示詳細說明。",
+      "tip_tw": "開啟「直覺選點」時會自動暫時隱藏「最佳選點」氣泡，避免畫面重疊。"
     },
     {
       "id": "analysis_menu",
@@ -275,7 +361,11 @@
       "badge_en": "Analysis",
       "title_en": "Deep Analysis & ROI Tools",
       "body_en": "Run extra visits, equalize, sweep, alternatives, ROI focus boxes, full-game review, blunder reports, and tsumego framing.",
-      "tip_en": "An active ROI box also auto-crops exported PNG diagrams in Edit Mode."
+      "tip_en": "An active ROI box also auto-crops exported PNG diagrams in Edit Mode.",
+      "badge_tw": "進階分析",
+      "title_tw": "分析選項與局部研究",
+      "body_tw": "提供加深計算、均衡計算、全域掃描、另尋變化、框選 ROI 局部研究、整局重分析、失誤報告與死活圍框等專業工具。",
+      "tip_tw": "框選 ROI 後不僅能專注分析局部死活，在編輯模式匯出棋圖 PNG 也會自動裁切該區域。"
     },
     {
       "id": "hint_draft",
@@ -288,7 +378,11 @@
       "badge_en": "Study",
       "title_en": "Progressive Hints & Draft Sandbox",
       "body_en": "Hint guides you in 3 gradual tiers. Draft opens an isolated board so you can explore lines freely without altering the original game.",
-      "tip_en": "Compare your draft line against the real game right from the sidebar bar."
+      "tip_en": "Compare your draft line against the real game right from the sidebar bar.",
+      "badge_tw": "思考拆解",
+      "title_tw": "漸進提示與試下推演",
+      "body_tw": "「提示」可按區域→方向→最佳點三檔引導思考；「試下」會開啟隔離的暫存棋盤讓你大膽拆解變化，不會弄亂原本的棋譜。",
+      "tip_tw": "在「試下」模式下可隨時與實戰著法對比目差勝率，結束後一鍵回到原局面。"
     },
     {
       "id": "edit",
@@ -301,7 +395,11 @@
       "badge_en": "Edit Mode",
       "title_en": "Edit Button: 3x3 Edit Toolbox",
       "body_en": "After finishing the tour, click Edit to open the 3x3 Nine-Grid Toolbox and inline Note card at the top of the right panel, plus quick B/W toggles on the bottom bar.",
-      "tip_en": "Shortcuts in Edit Mode: Space toggles B/W, drag to paint stones, Ctrl+Z/Y undo/redo, 1-4 switch tools."
+      "tip_en": "Shortcuts in Edit Mode: Space toggles B/W, drag to paint stones, Ctrl+Z/Y undo/redo, 1-4 switch tools.",
+      "badge_tw": "編輯模式",
+      "title_tw": "「編輯」按鈕：3×3 擺棋工具箱入口",
+      "body_tw": "結束引導後點擊高亮的「編輯」按鈕，右側工作台頂部會立即展開嚴格對齊的「3×3 九宮格工具箱」和「目前手筆記」卡片，底部也會同步出現黑白快切按鈕。",
+      "tip_tw": "進入後支援：Space 切換黑白、左鍵拖曳連擺、Ctrl+Z/Y 復原重做、評註符號、手數重置、鏡像旋轉、匯出 PNG 及一鍵收進死活道場。"
     },
     {
       "id": "coach",
@@ -314,7 +412,11 @@
       "badge_en": "AI Coach",
       "title_en": "Natural-Language Commentary",
       "body_en": "Open the AI Coach panel to generate explanations grounded in KataGo evaluation for moves, variations, puzzles, or full games.",
-      "tip_en": "Supports local llama-server or any OpenAI-compatible API in Coach Settings."
+      "tip_en": "Supports local llama-server or any OpenAI-compatible API in Coach Settings.",
+      "badge_tw": "AI 講棋",
+      "title_tw": "自然語言智慧解說",
+      "body_tw": "點擊「講棋」開啟解說面板，結合 KataGo 客觀分析數據為目前手、推薦變化、死活題或整局生成中文復盤講解。",
+      "tip_tw": "支援接入本機 llama-server 或任意 OpenAI 相容介面（在選單 → 講棋設定中配置）。"
     },
     {
       "id": "mode_engine",
@@ -327,7 +429,11 @@
       "badge_en": "Mode & Engine",
       "title_en": "Play/Analyze & All Settings",
       "body_en": "Switch between Play and Analyze anytime. The Engine menu gathers all settings, Mini Eval Board, logs, and engine profiles.",
-      "tip_en": "Click the status badge on the far right whenever the engine is stopped to configure KataGo."
+      "tip_en": "Click the status badge on the far right whenever the engine is stopped to configure KataGo.",
+      "badge_tw": "模式與引擎",
+      "title_tw": "切換下棋/分析與引擎選單",
+      "body_tw": "「下棋 / 分析」隨時在人機對弈與復盤研究間切換；旁邊的「引擎」選單匯集了全部設定彈窗、迷你評估盤、引擎日誌和多引擎方案切換。",
+      "tip_tw": "當最右側狀態徽章顯示「引擎未啟動」時，直接點擊它即可開啟引擎設定。"
     },
     {
       "id": "records",
@@ -340,7 +446,11 @@
       "badge_en": "Records",
       "title_en": "Local Library & FoxWQ Search",
       "body_en": "Manage local SGF replays, save inline notes, or search and download FoxWQ games.",
-      "tip_en": "Double-click any row (or press Enter) in Records, Dojo, and Joseki lists to open."
+      "tip_en": "Double-click any row (or press Enter) in Records, Dojo, and Joseki lists to open.",
+      "badge_tw": "譜庫與搜譜",
+      "title_tw": "本地棋譜庫與野狐下載",
+      "body_tw": "點擊「譜庫」可管理本地復盤棋譜、原位儲存批註，也可切換到「野狐搜譜」頁籤檢索並批量下載職業/高手對局。",
+      "tip_tw": "棋譜庫、野狐搜譜、死活道場和定式大全列表均支援直接雙擊或按 Enter 開啟。"
     },
     {
       "id": "playback",
@@ -353,7 +463,11 @@
       "badge_en": "Playback Bar",
       "title_en": "Navigation & Mistake Jumping",
       "body_en": "Pass, jump between mistakes, step 1/10 moves, trigger AI Move, rotate view, cycle move numbers (Off/Last 10/All), and resign. Switches to quick B/W tools during Edit Mode.",
-      "tip_en": "Scroll the wheel or use Left/Right arrows to navigate, and press M to toggle move numbers."
+      "tip_en": "Scroll the wheel or use Left/Right arrows to navigate, and press M to toggle move numbers.",
+      "badge_tw": "打譜控制",
+      "title_tw": "底部打譜與失誤跳轉欄",
+      "body_tw": "包含虛著、上/下一失誤、首手/尾手、前後 1/10 手、讓 AI 落子、視圖旋轉、手數顯示切換（關/近10手/全部）與認輸，最右側顯示目前手數 / 總手數。進入編輯模式後會自動切換為編輯快切欄。",
+      "tip_tw": "在棋盤上滾動滑鼠滾輪也能快速前進/後退，←/→ 方向鍵導航，M 鍵快速開關手數。"
     },
     {
       "id": "studio_movetree",
@@ -366,7 +480,11 @@
       "badge_en": "Studio Panel",
       "title_en": "Move Tree, Graphs & Tabs",
       "body_en": "Inspect player cards, the branching move tree (amber dots mark notes), score/winrate curves, and tabbed details. Click Zoom for a full-size tree sheet.",
-      "tip_en": "Almost every control now shows a rich hover tooltip after ~0.25s. Enjoy your games!"
+      "tip_en": "Almost every control now shows a rich hover tooltip after ~0.25s. Enjoy your games!",
+      "badge_tw": "右側工作台",
+      "title_tw": "變化樹、曲線與詳情頁籤",
+      "body_tw": "右側集中展示雙方卡片、變化樹、勝率/目差圖和資訊/候選/講棋/定式/批註頁籤。變化樹上琥珀圓點表示該手有筆記，點「放大」可開啟寬螢幕大樹視圖。",
+      "tip_tw": "主介面幾乎所有按鈕都已支援滑鼠懸停提示（停留約 0.25 秒即可看到用途與快捷鍵），祝你對局愉快！"
     }
   ]
 }

@@ -344,23 +344,16 @@ impl AppController {
             }
         }
 
-        let ruleset_label = match self.game.tree.ruleset {
-            Ruleset::Chinese => "中国规则",
-            Ruleset::Japanese => "日本规则",
-            Ruleset::Korean => "韩国规则",
-            Ruleset::Aga => "AGA 规则",
-            Ruleset::TrompTaylor => "Tromp-Taylor",
-            Ruleset::NewZealand => "新西兰规则",
-            Ruleset::StoneScoring => "古谱数子",
-            Ruleset::AncientArea => "明清古谱",
-            Ruleset::Custom(_) => "自定义",
-        }
-        .to_string();
+        let lang = self.config.general.parsed_lang();
+        let ruleset_name = match self.game.tree.ruleset {
+            Ruleset::Custom(_) => crate::i18n::tr_ui(lang, "custom"),
+            _ => kata_core::tr(lang, &self.game.tree.ruleset.as_canonical_str()),
+        };
 
         let b_name = {
             let n = self.game.player_info(Color::Black).name.trim();
             if n.is_empty() {
-                "黑方".into()
+                crate::i18n::tr_ui(lang, "black_player")
             } else {
                 n.to_string()
             }
@@ -368,12 +361,11 @@ impl AppController {
         let w_name = {
             let n = self.game.player_info(Color::White).name.trim();
             if n.is_empty() {
-                "白方".into()
+                crate::i18n::tr_ui(lang, "white_player")
             } else {
                 n.to_string()
             }
         };
-        let lang = self.config.general.parsed_lang();
         let result_label = self
             .game
             .end_result()
@@ -381,25 +373,30 @@ impl AppController {
             .or_else(|| {
                 score_series.last().map(|s| {
                     if *s >= 0.0 {
-                        format!("黑+{s:.1}")
+                        format!("{}+{s:.1}", kata_core::tr(lang, "short color B"))
                     } else {
-                        format!("白+{:.1}", s.abs())
+                        format!("{}+{:.1}", kata_core::tr(lang, "short color W"), s.abs())
                     }
                 })
             })
-            .unwrap_or_else(|| "进行中".into());
+            .unwrap_or_else(|| crate::i18n::tr_ui(lang, "battle_card:in_progress"));
 
         let est = black_radar.estimated_rank_label.clone();
         BattleCardSnapshot {
-            title: match lang {
-                kata_core::Lang::ZhCn => "烂柯棋道 · 对局战报卡",
-                kata_core::Lang::ZhTw => "爛柯棋道 · 對局戰報卡",
-                _ => "LanKe · Battle Card",
-            }
-            .into(),
+            title: crate::i18n::tr_ui(lang, "battle_card:card_title"),
             black_name: b_name,
             white_name: w_name,
-            ruleset_label: format!("{ruleset_label} · 贴 {:.1} 目", self.game.tree.komi),
+            ruleset_label: kata_core::i18n::tr_format(
+                lang,
+                "battle_card:komi_suffix",
+                &[
+                    ("ruleset", kata_core::i18n::FmtArg::Text(ruleset_name)),
+                    (
+                        "komi",
+                        kata_core::i18n::FmtArg::Text(format!("{:.1}", self.game.tree.komi)),
+                    ),
+                ],
+            ),
             result_label,
             move_count: path.len().saturating_sub(1),
             black_radar,

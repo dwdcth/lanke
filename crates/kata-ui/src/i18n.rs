@@ -42,6 +42,28 @@ pub fn tr_ui(lang: Lang, id: &str) -> String {
     kata_core::tr(lang, id)
 }
 
+/// Localized label for a board corner quadrant across all 10 locales.
+pub fn joseki_quadrant_label(lang: Lang, q: kata_core::CornerQuadrant) -> String {
+    let key = match q {
+        kata_core::CornerQuadrant::Sw => "joseki:corner_sw",
+        kata_core::CornerQuadrant::Nw => "joseki:corner_nw",
+        kata_core::CornerQuadrant::Se => "joseki:corner_se",
+        kata_core::CornerQuadrant::Ne => "joseki:corner_ne",
+    };
+    tr_ui(lang, key)
+}
+
+/// Localized label for a joseki continuation category across all 10 locales.
+pub fn joseki_category_label(lang: Lang, c: kata_core::JosekiCategory) -> String {
+    let key = match c {
+        kata_core::JosekiCategory::Standard => "joseki:cat_standard",
+        kata_core::JosekiCategory::Variation => "joseki:cat_variation",
+        kata_core::JosekiCategory::Trick => "joseki:cat_trick",
+        kata_core::JosekiCategory::AiModern => "joseki:cat_ai_modern",
+    };
+    tr_ui(lang, key)
+}
+
 /// Format an SGF game-end result string (`W+R`, `B+3.5`, `W+T`, `0`, etc.) for
 /// display on single-line badges and battle cards. Standard SGF export (`RE[]`)
 /// keeps using raw `Game::end_result()`.

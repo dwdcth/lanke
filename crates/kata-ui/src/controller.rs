@@ -47,6 +47,7 @@ pub use records::{
     DbImportJobKind, DbLocationOpMode, PendingDbImportJob, PendingDbLocationJob, PendingDbSource,
     PendingTranslationJob, RecordsControllerState, is_cloud_sync_path,
 };
+pub(crate) use records::{finalize_l2_backfill_game, load_l2_backfill_game};
 
 /// Error report for the engine-recovery dialog.
 #[derive(Debug, Clone)]

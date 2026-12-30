@@ -254,7 +254,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 row.cell(|ui| {
                                     table_badge_pill(
                                         ui,
-                                        entry.category.label_zh(),
+                                        &crate::i18n::joseki_category_label(lang, entry.category),
                                         badge_col,
                                         t.foreground,
                                     );
@@ -331,7 +331,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     ui.row().w_fill().gap(6).items_center().children(|ui| {
                                         badge_pill(
                                             ui,
-                                            m.quadrant.label_zh(),
+                                            &crate::i18n::joseki_quadrant_label(lang, m.quadrant),
                                             t.accent,
                                             t.foreground,
                                         );
@@ -373,7 +373,9 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                                     }
                                                     badge_pill(
                                                         ui,
-                                                        b.category.label_zh(),
+                                                        &crate::i18n::joseki_category_label(
+                                                            lang, b.category,
+                                                        ),
                                                         badge_col,
                                                         t.foreground,
                                                     );

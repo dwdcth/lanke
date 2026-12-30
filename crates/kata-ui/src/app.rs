@@ -339,6 +339,8 @@ pub struct KataApp {
     /// Window client size in logical px, recorded every frame for the
     /// `ui_state.restoresize` write-back on close.
     window_px: Option<(f32, f32)>,
+    /// Handle for in-flight desktop shortcut creation so shutdown joins briefly.
+    shortcut_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl KataApp {
@@ -368,6 +370,7 @@ impl KataApp {
             was_clock_running: false,
             sidebar_w: 400.0,
             window_px: None,
+            shortcut_thread: None,
         }
     }
 
@@ -1251,11 +1254,7 @@ impl KataApp {
         };
         self.controller.coach.probe_running = true;
         self.controller.coach.probe_is_error = false;
-        self.controller.coach.probe_status = Some(crate::i18n::tr_bi(
-            lang,
-            "正在探测/启动服务…",
-            "Probing / starting service…",
-        ));
+        self.controller.coach.probe_status = Some(crate::i18n::tr_ui(lang, "coach:probe_starting"));
         let cached_llama = Arc::clone(&self.coach_llama);
         let coach_shutdown = Arc::clone(&self.coach_shutdown);
         let spawned = std::thread::Builder::new()
@@ -1269,16 +1268,15 @@ impl KataApp {
                                 .map_err(|e| e.to_string())?;
                             let models = client.list_models().map_err(|e| e.to_string())?;
                             let summary = if models.is_empty() {
-                                crate::i18n::tr_bi(
-                                    lang,
-                                    "连接成功（服务端未返回模型列表）",
-                                    "Connected (server returned no model list)",
-                                )
+                                crate::i18n::tr_ui(lang, "coach:probe_ok_no_models")
                             } else {
-                                crate::i18n::tr_bi(
+                                kata_core::i18n::tr_format(
                                     lang,
-                                    &format!("连接成功，发现 {} 个模型", models.len()),
-                                    &format!("Connected, found {} model(s)", models.len()),
+                                    "coach:probe_ok_models",
+                                    &[(
+                                        "count",
+                                        kata_core::i18n::FmtArg::Int(models.len() as i64),
+                                    )],
                                 )
                             };
                             Ok((summary, models))
@@ -1293,36 +1291,29 @@ impl KataApp {
                             .map_err(|e| e.to_string())?;
                             proc.health_check().map_err(|e| e.to_string())?;
                             Ok((
-                                crate::i18n::tr_bi(
+                                kata_core::i18n::tr_format(
                                     lang,
-                                    &format!("本地 llama-server 已就绪（127.0.0.1:{}）", cfg.port),
-                                    &format!("Local llama-server ready (127.0.0.1:{})", cfg.port),
+                                    "coach:probe_llama_ready",
+                                    &[("port", kata_core::i18n::FmtArg::Int(cfg.port as i64))],
                                 ),
                                 Vec::new(),
                             ))
                         }
-                        kata_core::CoachBackend::Disabled => Ok((
-                            crate::i18n::tr_bi(lang, "讲棋后端已关闭", "Coach backend disabled"),
-                            Vec::new(),
-                        )),
+                        kata_core::CoachBackend::Disabled => {
+                            Ok((crate::i18n::tr_ui(lang, "coach:probe_disabled"), Vec::new()))
+                        }
                     }
                 }))
-                .unwrap_or_else(|_| {
-                    Err(crate::i18n::tr_bi(
-                        lang,
-                        "服务探测线程异常退出",
-                        "Service probe thread exited unexpectedly",
-                    ))
-                });
+                .unwrap_or_else(|_| Err(crate::i18n::tr_ui(lang, "coach:probe_panic")));
                 bus.send(AppMsg::CoachProbeFinished(res));
             });
         if let Err(e) = spawned {
             self.controller.coach.probe_running = false;
             self.controller.coach.probe_is_error = true;
-            self.controller.coach.probe_status = Some(crate::i18n::tr_bi(
+            self.controller.coach.probe_status = Some(kata_core::i18n::tr_format(
                 lang,
-                &format!("启动探测线程失败: {e}"),
-                &format!("Failed to spawn probe thread: {e}"),
+                "coach:probe_spawn_err",
+                &[("err", kata_core::i18n::FmtArg::Text(e.to_string()))],
             ));
         }
     }
@@ -2190,6 +2181,69 @@ impl KataApp {
         }
     }
 
+    fn poll_db_l2_io(&mut self) {
+        if let Some((epoch, db, gid)) = self.controller.records.l2_backfill.pending_load_job.take()
+        {
+            if let Some(bus) = self.bus.clone() {
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("db-l2-load".into())
+                    .spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::controller::load_l2_backfill_game(&db, gid)
+                        }))
+                        .ok()
+                        .flatten();
+                        bus.send(AppMsg::DbL2GameLoaded {
+                            epoch,
+                            game_id: gid,
+                            result,
+                        });
+                    });
+                if spawned.is_err() {
+                    bus_err.send(AppMsg::DbL2GameLoaded {
+                        epoch,
+                        game_id: gid,
+                        result: None,
+                    });
+                }
+            } else {
+                self.controller.on_l2_game_loaded(epoch, gid, None);
+            }
+        }
+        let finalize_jobs =
+            std::mem::take(&mut self.controller.records.l2_backfill.pending_finalize_jobs);
+        for (epoch, db, gid, ed_id, tree) in finalize_jobs {
+            if let Some(bus) = self.bus.clone() {
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("db-l2-finalize".into())
+                    .spawn(move || {
+                        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::controller::finalize_l2_backfill_game(
+                                &db, gid, ed_id, &tree,
+                            )
+                        }))
+                        .unwrap_or(false);
+                        bus.send(AppMsg::DbL2GameFinalized {
+                            epoch,
+                            game_id: gid,
+                            ok,
+                        });
+                    });
+                if spawned.is_err() {
+                    bus_err.send(AppMsg::DbL2GameFinalized {
+                        epoch,
+                        game_id: gid,
+                        ok: false,
+                    });
+                }
+            } else {
+                self.controller.on_l2_game_finalized(epoch, gid, false);
+            }
+        }
+    }
+
     fn poll_ogs_jobs(&mut self) {
         // 1. Anonymous read-only spectator fetch.
         if let Some(game_id) = self.controller.ogs.pending_fetch_game_id.take() {
@@ -2335,6 +2389,7 @@ impl App for KataApp {
                 }));
             self.bus = Some(bus);
             self.controller.records.db_async_open = true;
+            self.controller.records.db_async_l2_io = true;
         }
         if self.waker.is_none() {
             self.waker = Some(app.waker());
@@ -2552,6 +2607,20 @@ impl App for KataApp {
                 } => {
                     self.controller.on_db_opened(epoch, seeded, result);
                 }
+                AppMsg::DbL2GameLoaded {
+                    epoch,
+                    game_id,
+                    result,
+                } => {
+                    self.controller.on_l2_game_loaded(epoch, game_id, result);
+                }
+                AppMsg::DbL2GameFinalized {
+                    epoch,
+                    game_id,
+                    ok,
+                } => {
+                    self.controller.on_l2_game_finalized(epoch, game_id, ok);
+                }
                 AppMsg::DbImportFinished {
                     epoch,
                     report,
@@ -2595,6 +2664,9 @@ impl App for KataApp {
                     );
                 }
                 AppMsg::DesktopShortcutFinished { silent, result } => {
+                    if let Some(h) = self.shortcut_thread.take() {
+                        let _ = h.join();
+                    }
                     let lang = self.controller.config.general.parsed_lang();
                     let ds = &mut self.ui.modals.desktop_shortcut;
                     ds.running = false;
@@ -2634,17 +2706,34 @@ impl App for KataApp {
             && !self.ui.modals.desktop_shortcut.running
             && let Some(bus) = self.bus.clone()
         {
+            if let Some(prev) = self.shortcut_thread.take() {
+                if prev.is_finished() {
+                    let _ = prev.join();
+                } else {
+                    self.shortcut_thread = Some(prev);
+                }
+            }
             let lang = self.controller.config.general.parsed_lang();
             self.ui.modals.desktop_shortcut.running = true;
             self.ui.modals.desktop_shortcut.last_error = None;
-            std::thread::spawn(move || {
-                let result = crate::desktop_shortcut::create_or_update_shortcuts(lang);
-                bus.send(AppMsg::DesktopShortcutFinished { silent, result });
-            });
+            let bus_err = bus.clone();
+            match std::thread::Builder::new()
+                .name("desktop-shortcut".into())
+                .spawn(move || {
+                    let result = crate::desktop_shortcut::create_or_update_shortcuts(lang);
+                    bus.send(AppMsg::DesktopShortcutFinished { silent, result });
+                }) {
+                Ok(handle) => self.shortcut_thread = Some(handle),
+                Err(e) => bus_err.send(AppMsg::DesktopShortcutFinished {
+                    silent,
+                    result: Err(format!("failed to spawn desktop-shortcut thread: {e}")),
+                }),
+            }
         }
         if app.windows().is_empty() {
             app.quit();
         }
+        self.poll_db_l2_io();
         self.controller.poll_db_l2_backfill_watchdog();
         self.controller.poll_assessment_watchdog();
         self.flush_pending_sounds();
@@ -2813,6 +2902,7 @@ impl App for KataApp {
         self.poll_resource_pack_downloads();
         self.poll_ogs_jobs();
         self.poll_fox_jobs();
+        self.poll_db_l2_io();
         self.controller.poll_db_l2_backfill_watchdog();
         self.controller.poll_assessment_watchdog();
         self.flush_pending_sounds();
@@ -2855,6 +2945,16 @@ impl App for KataApp {
         self.controller.coach.running = false;
         self.controller.coach.pending_job = None;
         self.evict_cached_llama_nonblocking();
+        // Briefly wait for an in-flight shortcut worker so `.lnk` writes finish cleanly.
+        if let Some(handle) = self.shortcut_thread.take() {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
         true
     }
 

@@ -907,7 +907,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                         ui.spinner();
                                         ui.text(tr_ui(lang, "shortcut:creating"))
                                             .text_size(11.0)
-                                            .muted();
+                                            .muted()
+                                            .tooltip(tr_ui(lang, "shortcut:create_now_tip"));
                                     } else if let Some(err) =
                                         &state.modals.desktop_shortcut.last_error
                                     {
@@ -926,6 +927,10 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                             .truncate();
                                     }
                                 });
+                                // Keep the explanation readable even while the action button is disabled.
+                                ui.text(tr_ui(lang, "shortcut:create_now_tip"))
+                                    .text_size(10.5)
+                                    .muted();
                             }
                         });
                     }

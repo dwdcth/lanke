@@ -40,6 +40,64 @@ fn localized_shortcut_description(lang: Lang) -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn resolve_windows_known_desktop_dir() -> Option<PathBuf> {
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // FOLDERID_Desktop: {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+    const FOLDERID_DESKTOP: Guid = Guid {
+        data1: 0xB4BF_CC3A,
+        data2: 0xDB2C,
+        data3: 0x424C,
+        data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: *mut core::ffi::c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+
+    use std::os::windows::ffi::OsStringExt;
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, std::ptr::null_mut(), &mut ptr) };
+    if hr != 0 || ptr.is_null() {
+        if !ptr.is_null() {
+            unsafe { CoTaskMemFree(ptr.cast()) };
+        }
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let os = std::ffi::OsString::from_wide(slice);
+        CoTaskMemFree(ptr.cast());
+        if os.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(os))
+        }
+    }
+}
+
 /// Fast filesystem-only check (no subprocesses) for whether a desktop shortcut already exists.
 pub fn desktop_shortcut_exists_fast() -> bool {
     #[cfg(target_os = "linux")]
@@ -58,6 +116,9 @@ pub fn desktop_shortcut_exists_fast() -> bool {
     {
         let candidates = ["LanKe.lnk", "烂柯棋道.lnk", "爛柯棋道.lnk"];
         let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(known) = resolve_windows_known_desktop_dir() {
+            dirs.push(known);
+        }
         if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
             let p = PathBuf::from(profile);
             dirs.push(p.join("Desktop"));
@@ -296,12 +357,21 @@ foreach ($d in $dirs) {
             } catch {}
         }
     }
-    $sc = $ws.CreateShortcut($lnkPath)
-    $sc.TargetPath = $target
-    $sc.WorkingDirectory = $workdir
-    $sc.IconLocation = "$target,0"
-    $sc.Description = $desc
-    $sc.Save()
+    $tmpPath = Join-Path $d ('.lanke_sc_' + $PID + '_' + [guid]::NewGuid().ToString('N') + '.lnk')
+    try {
+        $sc = $ws.CreateShortcut($tmpPath)
+        $sc.TargetPath = $target
+        $sc.WorkingDirectory = $workdir
+        $sc.IconLocation = "$target,0"
+        $sc.Description = $desc
+        $sc.Save()
+        Move-Item -LiteralPath $tmpPath -Destination $lnkPath -Force
+    } catch {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
     if (-not $created -and $d -eq $desktop) {
         $created = $lnkPath
     }
