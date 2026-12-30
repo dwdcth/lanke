@@ -37,7 +37,6 @@ env:
   MACOSX_SDK_VER: "14.5"
   ZIG_VER: "0.17.0"
   ZIGBUILD_VER: "0.25.1"
-  CROSS_CACHE_DIR: ${{ runner.temp }}/rust-cross-cache
 
 jobs:
   cross-build:
@@ -79,13 +78,14 @@ jobs:
         id: macos-sdk-cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.CROSS_CACHE_DIR }}/MacOSX${{ env.MACOSX_SDK_VER }}.sdk
+          path: ${{ runner.temp }}/rust-cross-cache/MacOSX${{ env.MACOSX_SDK_VER }}.sdk
           key: macos-sdk-${{ env.MACOSX_SDK_VER }}
 
       - name: Download & verify MacOSX SDK on cache miss
         if: steps.macos-sdk-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          CROSS_CACHE_DIR: ${{ runner.temp }}/rust-cross-cache
         run: |
           mkdir -p "${CROSS_CACHE_DIR}"
           tmp_dl="$(mktemp -d)"
@@ -114,7 +114,8 @@ jobs:
       # GITHUB_ACTIONS=true automatically puts cross_build_rust.sh into unlimited CPU/I/O mode.
       - name: Build & audit binaries
         env:
-          RUST_CROSS_CACHE: ${{ env.CROSS_CACHE_DIR }}
+          CROSS_CACHE_DIR: ${{ runner.temp }}/rust-cross-cache
+          RUST_CROSS_CACHE: ${{ runner.temp }}/rust-cross-cache
           TARGETS_INPUT: ${{ inputs.targets || 'linux,windows,macos,macos-x64' }}
           LINUX_GLIBC: ${{ github.event_name != 'workflow_dispatch' && '2.35' || inputs.linux_glibc }}
         run: |
