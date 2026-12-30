@@ -10,7 +10,7 @@ use crate::actions::UserAction;
 use crate::app::AppUiState;
 use crate::controller::AppController;
 use crate::cpui_compat::badge_pill;
-use crate::i18n::{tr_key, tr_ui};
+use crate::i18n::tr_ui;
 
 use super::DLG_OGS;
 
@@ -188,7 +188,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                         .truncate();
                                         ui.spacer();
                                         if ui
-                                            .button(tr_key(lang, "Black"))
+                                            .button(tr_ui(lang, "black_player"))
                                             .small()
                                             .disabled(locked)
                                             .clicked()
@@ -200,7 +200,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                             });
                                         }
                                         if ui
-                                            .button(tr_key(lang, "White"))
+                                            .button(tr_ui(lang, "white_player"))
                                             .small()
                                             .disabled(locked)
                                             .clicked()

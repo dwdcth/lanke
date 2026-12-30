@@ -10,7 +10,6 @@ use crate::actions::{NewGameParams, UserAction};
 use crate::app::AppUiState;
 use crate::controller::AppController;
 use crate::i18n::{tr_key, tr_ui};
-use crate::view_model::MoveTreeViewModel;
 use crate::views::movetree::{hit_scaled, layout_scaled, paint_tree_scaled};
 
 use super::{DLG_CONFIRM, DLG_TREE_ZOOM, ModalId};
@@ -67,7 +66,8 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
         .title(tr_ui(lang, "tree:zoom_title"))
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
-                let vm = MoveTreeViewModel::build(ctrl);
+                let anns = state.annotations_for(ctrl);
+                let vm = state.tree.view_model_for(ctrl, &anns);
                 let rows = vm.max_row + 1;
                 let content_h = (ZOOM_PAD * 2.0 + rows as f32 * ZOOM_STEP_Y).max(260.0);
                 let content_w = (ZOOM_PAD * 2.0 + vm.max_depth as f32 * ZOOM_STEP_X + ZOOM_STONE)
@@ -83,7 +83,7 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     .w_fill()
                     .h_fill()
                     .children_with_response(|ui| {
-                        let vm_paint = vm.clone();
+                        let vm_paint = std::sync::Arc::clone(&vm);
                         ui.canvas(Sizing::Fixed(content_w), content_h as u32)
                             .track_pointer()
                             .paint(move |p| {

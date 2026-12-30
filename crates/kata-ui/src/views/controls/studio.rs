@@ -200,7 +200,30 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
 fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
-    let Some(prob) = ctrl.dojo.active_problem.clone() else {
+    let Some((
+        prob_id,
+        prob_title,
+        prob_topic,
+        prob_rank_label,
+        prob_board_size,
+        prob_first_player,
+        prob_ef,
+        prob_source_note,
+        prob_lesson_brief,
+    )) = ctrl.dojo.active_problem.as_ref().map(|p| {
+        (
+            p.id.clone(),
+            p.title.clone(),
+            p.topic,
+            p.rank_label.clone(),
+            p.board_size,
+            p.first_player,
+            p.srs.ease_factor,
+            p.source_note.clone(),
+            p.lesson_brief.clone(),
+        )
+    })
+    else {
         return;
     };
     let total = ctrl.dojo.problems.len();
@@ -208,7 +231,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         .dojo
         .problems
         .iter()
-        .position(|p| p.id == prob.id)
+        .position(|p| p.id == prob_id)
         .unwrap_or(0);
     let prev_id = if total > 1 {
         let idx = if cur_idx == 0 { total - 1 } else { cur_idx - 1 };
@@ -266,17 +289,17 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .rounded(t.radius),
     )
     .children(|ui| {
-        ui.text(prob.title.clone()).selectable().text_sm().font_semibold();
+        ui.text(prob_title).selectable().text_sm().font_semibold();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            badge_pill(ui, prob.topic.label_zh(), t.accent, t.foreground);
-            ui.text(prob.rank_label.clone()).selectable().text_sm().mono();
+            badge_pill(ui, prob_topic.label_zh(), t.accent, t.foreground);
+            ui.text(prob_rank_label).selectable().text_sm().mono();
             ui.spacer();
             ui.text(format!(
                 "{}×{} · {} {}",
-                prob.board_size.x,
-                prob.board_size.y,
+                prob_board_size.x,
+                prob_board_size.y,
                 tr_ui(lang, "dojo:first"),
-                if prob.first_player == kata_core::Color::Black {
+                if prob_first_player == kata_core::Color::Black {
                     tr_ui(lang, "dojo:color_black")
                 } else {
                     tr_ui(lang, "dojo:color_white")
@@ -286,10 +309,10 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             .mono()
             .muted();
         });
-        if !prob.source_note.is_empty() {
-            ui.text(prob.source_note.clone()).selectable().text_size(11.0).muted();
+        if !prob_source_note.is_empty() {
+            ui.text(prob_source_note).selectable().text_size(11.0).muted();
         }
-        if let Some(brief) = prob.lesson_brief.clone() {
+        if let Some(brief) = prob_lesson_brief {
             ui.container(
                 Style::column()
                     .w_fill()
@@ -373,7 +396,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
     }
 
     // Actions row: Reset / Prev / Next / Hint toggle.
-    let hint_open = state.dojo_hint_problem.as_deref() == Some(prob.id.as_str());
+    let hint_open = state.dojo_hint_problem.as_deref() == Some(prob_id.as_str());
     ui.flow().gap(6).children(|ui| {
         if ui
             .button(tr_ui(lang, "dojo:reset"))
@@ -433,7 +456,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             state.dojo_hint_problem = if hint_open {
                 None
             } else {
-                Some(prob.id.clone())
+                Some(prob_id.clone())
             };
         }
     });
@@ -642,7 +665,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             ui.spacer();
             let due_text = tr_ui(lang, "dojo:due_badge")
                 .replace("{n}", &ctrl.dojo.due_count.to_string());
-            ui.text(format!("EF {:.2} · {due_text}", prob.srs.ease_factor)).selectable()
+            ui.text(format!("EF {:.2} · {due_text}", prob_ef)).selectable()
                 .text_size(11.0)
                 .mono()
                 .muted();

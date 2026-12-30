@@ -240,6 +240,10 @@ pub fn create_or_update_shortcuts(lang: Lang) -> Result<PathBuf, String> {
 
         let (app_desktop, desktop_file) =
             install_linux_shortcuts_in(&exe, &data_home, &desktop_dir, APP_ICON_PNG)?;
+        // Best-effort MIME cache refresh so double-clicking .sgf files sees LanKe.
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(data_home.join("applications"))
+            .output();
         if let Some(ref df) = desktop_file {
             // Best-effort GNOME trusted desktop icon marker (ignore if gio is absent).
             let _ = std::process::Command::new("gio")

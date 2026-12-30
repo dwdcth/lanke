@@ -558,7 +558,7 @@ impl AppController {
                 self.open_record(&name);
             }
             UserAction::SaveCurrentToRecords(name) => self.save_current_to_records(name),
-            UserAction::ImportRecords(paths) => self.import_records(&paths),
+            UserAction::ImportRecords(paths) => self.import_paths_to_db(&paths),
             UserAction::RenameRecord { old_name, new_name } => {
                 self.rename_record(&old_name, &new_name);
             }
@@ -1121,6 +1121,7 @@ impl AppController {
         let tree = &mut self.game.tree;
         if tree.node(id).shortcut_from.is_some() {
             tree.remove_shortcut(id);
+            self.bump_board();
             return;
         }
         let Some(mut node) = tree.node(id).parent else {
@@ -1135,6 +1136,7 @@ impl AppController {
             node = n.parent.expect("checked above");
         }
         tree.add_shortcut(node, id);
+        self.bump_board();
     }
 
     /// AI-vs-AI selfplay until the game ends (`L`).

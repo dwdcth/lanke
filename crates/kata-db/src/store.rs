@@ -33,10 +33,11 @@ use crate::schema::{
     GameResultFilter, GameSource, GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX,
     KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF, KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX,
     OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity, PlayerListEntry, PlayerPage, PlayerQuery,
-    PlayerSort, STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM,
+    PlayerSort, STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM, SYS_FOX_CHESSID,
     SYS_PLAYER_ALIAS, SYS_TRASH_IDX, UNKNOWN_PLAYER_ID, coll_member_key,
     coll_member_prefix, coll_meta_key, date_idx_key, dedup_key, edition_key, ext_key,
-    ext_lang_key, game_key, lang_to_id, now_unix_ms, parse_sgf_date, phrase_cache_key,
+    ext_lang_key, fox_chessid_key, game_key, lang_to_id, now_unix_ms, parse_sgf_date,
+    phrase_cache_key,
     player_alias_key, player_game_key, player_game_range, player_key, player_opening_key,
     player_opening_range, ruleset_to_code, sys_meta_key, trash_idx_key,
 };
@@ -1064,6 +1065,97 @@ impl GoDatabase {
     ) -> DbResult<IngestOutcome> {
         let _g = self.lock_write();
         self.ingest_game_locked(prepared, collection_id)
+    }
+
+    /// Look up a previously downloaded FoxWQ game by `chessid`.
+    /// Returns `Ok(None)` if absent or if the mapped game was trashed/deleted.
+    pub fn lookup_fox_chessid(&self, chessid: &str) -> DbResult<Option<(u64, u16)>> {
+        let Some(bytes) = self.ks_sys.get(fox_chessid_key(chessid))? else {
+            return Ok(None);
+        };
+        if bytes.len() != 10 {
+            return Ok(None);
+        }
+        let mut gid_b = [0u8; 8];
+        let mut ed_b = [0u8; 2];
+        gid_b.copy_from_slice(&bytes[0..8]);
+        ed_b.copy_from_slice(&bytes[8..10]);
+        let gid = u64::from_be_bytes(gid_b);
+        let ed = u16::from_be_bytes(ed_b);
+        if let Some(meta) = self.get_game_meta(gid)?
+            && (meta.flags & FLAG_TRASHED) == 0
+        {
+            return Ok(Some((gid, ed)));
+        }
+        Ok(None)
+    }
+
+    /// Persist a FoxWQ `chessid -> (game_id, edition_id)` mapping in `sys_idx`.
+    pub fn record_fox_chessid(&self, chessid: &str, game_id: u64, edition_id: u16) -> DbResult<()> {
+        let mut val = [0u8; 10];
+        val[0..8].copy_from_slice(&game_id.to_be_bytes());
+        val[8..10].copy_from_slice(&edition_id.to_be_bytes());
+        self.ks_sys.insert(fox_chessid_key(chessid), val)?;
+        Ok(())
+    }
+
+    /// List all non-trashed FoxWQ `chessid`s stored in this database.
+    pub fn list_fox_chessids(&self) -> DbResult<HashSet<String>> {
+        let mut out = HashSet::new();
+        for guard in self.ks_sys.prefix([SYS_FOX_CHESSID]) {
+            let (k, v) = guard.into_inner()?;
+            if k.len() <= 1 || v.len() != 10 {
+                continue;
+            }
+            let mut gid_b = [0u8; 8];
+            gid_b.copy_from_slice(&v[0..8]);
+            let gid = u64::from_be_bytes(gid_b);
+            if let Some(meta) = self.get_game_meta(gid)?
+                && (meta.flags & FLAG_TRASHED) == 0
+                && let Ok(id) = std::str::from_utf8(&k[1..])
+            {
+                out.insert(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Parse, deduplicate, ingest a fetched FoxWQ SGF directly into `kata-db`,
+    /// link it into `collection_name`, and record the `SYS_FOX_CHESSID` index entry.
+    pub fn ingest_fox_game(
+        &self,
+        chessid: &str,
+        sgf: &str,
+        collection_name: &str,
+        source_label: String,
+        default_ruleset: kata_core::Ruleset,
+    ) -> DbResult<(u64, u16, IngestOutcome)> {
+        let tree = kata_core::parse_sgf_with_default_ruleset(sgf, default_ruleset)
+            .map_err(|e| DbError::Invalid(format!("invalid FoxWQ SGF: {e}")))?;
+        let coll_id = self.create_or_get_collection(collection_name, CollectionKind::Book)?;
+        let pg = PreparedGame::from_tree(
+            &tree,
+            sgf.as_bytes(),
+            sgf.to_string(),
+            GameSource::FoxWq,
+            source_label,
+        );
+        let outcome = self.ingest_game(pg, Some(coll_id))?;
+        let (gid, ed) = match outcome {
+            IngestOutcome::Inserted(id) => (id, 0),
+            IngestOutcome::NewEdition(id, ed) => (id, ed),
+            IngestOutcome::DedupRaw(id)
+            | IngestOutcome::DedupMetaMerged(id)
+            | IngestOutcome::UpgradedPartial(id) => {
+                let def_ed = self
+                    .get_game_meta(id)?
+                    .map(|m| m.default_edition_id)
+                    .unwrap_or(0);
+                (id, def_ed)
+            }
+        };
+        self.record_fox_chessid(chessid, gid, ed)?;
+        Ok((gid, ed, outcome))
     }
 
     /// Ingest a batch of prepared games efficiently. Clean new games share a

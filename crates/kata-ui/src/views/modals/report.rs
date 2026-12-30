@@ -30,11 +30,11 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
     ui.dialog(DLG_REPORT)
         .title(tr_key(lang, "analysis:report"))
         .children(|ui| {
-            // Depth filter -> cached by (game_gen, board_rev, tree_analysis_rev, depth_tab)
+            // Depth filter -> cached by (game_gen, tree_view_rev, tree_analysis_rev, depth_tab)
             // so hover animations do not rescan the whole game tree every frame.
             let cache_key = (
                 ctrl.game.game_gen,
-                ctrl.board_rev,
+                ctrl.tree_view_rev,
                 ctrl.tree_analysis_rev,
                 state.modals.report.depth_tab,
             );

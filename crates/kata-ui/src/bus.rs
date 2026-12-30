@@ -61,10 +61,16 @@ pub enum AppMsg {
         total: usize,
         skipped: usize,
         failed: usize,
-        saved_name: Option<String>,
+        saved_game: Option<(u64, u16)>,
+        saved_chessids: Vec<String>,
         open_after: bool,
         finished: bool,
         error: Option<String>,
+    },
+    DbOpened {
+        epoch: u64,
+        seeded: bool,
+        result: Result<Arc<kata_db::GoDatabase>, String>,
     },
     DbImportFinished {
         epoch: u64,

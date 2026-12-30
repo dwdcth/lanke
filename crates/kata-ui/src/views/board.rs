@@ -166,12 +166,11 @@ fn preview_parent_pv(ctrl: &mut AppController, interaction: &mut BoardInteractio
     }
 }
 
-/// Declare the board custom area and run all pointer interaction. `vm` is
-/// taken by value so it can be built before the mutable controller borrow.
+/// Declare the board custom area and run all pointer interaction.
 pub fn declare(
     ui: &mut Ui<'_>,
     ctrl: &mut AppController,
-    vm: BoardViewModel,
+    vm: &BoardViewModel,
     interaction: &mut BoardInteraction,
 ) {
     let resp = ui

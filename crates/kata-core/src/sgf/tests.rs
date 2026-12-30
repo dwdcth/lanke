@@ -835,6 +835,21 @@ fn decode_sgf_bytes_encoding_upgrades_and_edge_cases() {
 }
 
 #[test]
+fn decode_text_bytes_supports_cjk_encodings() {
+    use crate::sgf::decode_text_bytes;
+    let u = "烂柯棋道 · 柯洁 vs 申真谞";
+    assert_eq!(decode_text_bytes(u.as_bytes()), u);
+    let (gbk, _, _) = encoding_rs::GBK.encode("围棋名人战决赛第一局黑棋小飞守角");
+    assert_eq!(decode_text_bytes(&gbk), "围棋名人战决赛第一局黑棋小飞守角");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("本因坊戦挑戦手合第一局黒番星小目");
+    assert_eq!(decode_text_bytes(&sjis), "本因坊戦挑戦手合第一局黒番星小目");
+    let (big5, _, _) = encoding_rs::BIG5.encode("圍棋棋聖戰決賽第一局黑棋點三三");
+    assert_eq!(decode_text_bytes(&big5), "圍棋棋聖戰決賽第一局黑棋點三三");
+    let (kr, _, _) = encoding_rs::EUC_KR.encode("바둑명인전결승제일국흑선화점");
+    assert_eq!(decode_text_bytes(&kr), "바둑명인전결승제일국흑선화점");
+}
+
+#[test]
 fn parse_ngf_rejects_empty_and_garbage_input() {
     assert!(crate::sgf::formats::parse_ngf("").is_err());
     assert!(crate::sgf::formats::parse_ngf("   \n\n  \n").is_err());

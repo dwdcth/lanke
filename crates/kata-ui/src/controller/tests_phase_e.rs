@@ -380,8 +380,16 @@ fn fox_state_machine_epoch_guard_auto_skip_and_ogs_lock() {
     let dir = temp_dir("fox");
     let mut ctrl = isolated_controller();
     ctrl.records.dir_override = Some(dir.clone());
-    std::fs::write(dir.join("fox_20260301_998877.sgf"), "(;GM[1]FF[4]SZ[19];B[pd])").unwrap();
-    ctrl.dispatch(UserAction::RefreshRecords);
+    let db = ctrl.records_db().unwrap();
+    db.ingest_fox_game(
+        "998877",
+        "(;GM[1]FF[4]SZ[19];B[pd])",
+        "野狐下载",
+        "fox_20260301_998877.sgf".into(),
+        kata_core::Ruleset::Chinese,
+    )
+    .unwrap();
+    ctrl.refresh_db();
     assert!(ctrl.fox_is_downloaded("998877"));
     assert!(!ctrl.fox_is_downloaded("111222"));
 
@@ -437,7 +445,8 @@ fn fox_state_machine_epoch_guard_auto_skip_and_ogs_lock() {
         1,
         0,
         0,
-        Some("fox_20260301_998877.sgf".into()),
+        Some((1, 0)),
+        vec!["998877".into()],
         true,
         true,
         None,
@@ -513,12 +522,16 @@ fn fox_open_after_lands_at_final_move_preserves_status_and_cancel_bumps_epoch() 
     ctrl.records.dir_override = Some(dir.clone());
     // Default rewind=true would hide all moves on Move 0; Fox review must pass rewind=false.
     ctrl.config.general.load_sgf_rewind = true;
-    std::fs::write(
-        dir.join("fox_20260301_776655.sgf"),
-        "(;GM[1]FF[4]SZ[19]PB[A]PW[B];B[pd];W[dp];B[pp])",
-    )
-    .unwrap();
-    ctrl.dispatch(UserAction::RefreshRecords);
+    let db = ctrl.records_db().unwrap();
+    let (gid, ed, _) = db
+        .ingest_fox_game(
+            "776655",
+            "(;GM[1]FF[4]SZ[19]PB[A]PW[B];B[pd];W[dp];B[pp])",
+            "野狐下载",
+            "fox_20260301_776655.sgf".into(),
+            kata_core::Ruleset::Chinese,
+        )
+        .unwrap();
     ctrl.fox.download_epoch = 5;
     ctrl.fox.downloading = true;
     ctrl.fox_on_download_progress(
@@ -527,16 +540,19 @@ fn fox_open_after_lands_at_final_move_preserves_status_and_cancel_bumps_epoch() 
         1,
         0,
         0,
-        Some("fox_20260301_776655.sgf".into()),
+        Some((gid, ed)),
+        vec!["776655".into()],
         true,
         true,
         None,
     );
     assert_ne!(ctrl.game.current, ctrl.game.tree.root);
     assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 3);
+    assert_eq!(ctrl.records.active_db_game, Some((gid, ed)));
+    assert!(ctrl.fox_is_downloaded("776655"));
     assert!(!ctrl.fox.downloading);
     assert!(
-        ctrl.status_message.contains("3") || ctrl.status_message.contains("fox_20260301_776655"),
+        ctrl.status_message.contains("3") || ctrl.status_message.contains(&format!("#{gid}")),
         "expected open-review status preserved, got: {}",
         ctrl.status_message
     );
@@ -547,7 +563,18 @@ fn fox_open_after_lands_at_final_move_preserves_status_and_cancel_bumps_epoch() 
     ctrl.fox_cancel_download();
     assert_eq!(ctrl.fox.download_epoch, 11);
     let cancel_msg = ctrl.fox.download_status.clone();
-    ctrl.fox_on_download_progress(10, 1, 1, 0, 0, None, false, true, Some("late error".into()));
+    ctrl.fox_on_download_progress(
+        10,
+        1,
+        1,
+        0,
+        0,
+        None,
+        Vec::new(),
+        false,
+        true,
+        Some("late error".into()),
+    );
     assert_eq!(ctrl.fox.download_status, cancel_msg);
     let _ = std::fs::remove_dir_all(&dir);
 }

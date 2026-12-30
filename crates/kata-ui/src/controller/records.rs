@@ -228,7 +228,17 @@ pub struct RecordsControllerState {
     pub db_location_busy: bool,
     pub db_location_epoch: u64,
     pub pending_db_location_job: Option<PendingDbLocationJob>,
+    // --- Async background GoDatabase::open (enabled once UiBus is attached in App::update) ---
+    pub db_async_open: bool,
+    pub db_opening: bool,
+    pub pending_db_open: Option<(u64, PathBuf, Option<PathBuf>)>,
+    // --- Memoization key for player analytics so Tab 0 pagination skips recomputation ---
+    pub style_baseline_rev: u64,
+    pub db_analytics_key: Option<DbAnalyticsKey>,
 }
+
+/// Tuple memoization key guarding `refresh_player_analytics` inside `refresh_db`.
+pub type DbAnalyticsKey = (Option<u32>, Option<u32>, Option<bool>, u8, bool, u64, u64, u64);
 
 impl Default for RecordsControllerState {
     fn default() -> Self {
@@ -308,6 +318,11 @@ impl Default for RecordsControllerState {
             db_location_busy: false,
             db_location_epoch: 0,
             pending_db_location_job: None,
+            db_async_open: false,
+            db_opening: false,
+            pending_db_open: None,
+            style_baseline_rev: 0,
+            db_analytics_key: None,
         }
     }
 }
@@ -378,7 +393,73 @@ impl AppController {
         Ok(arc)
     }
 
+    pub(crate) fn maybe_start_async_db_open(&mut self) -> bool {
+        if !self.records.db_async_open
+            || self.records.db.is_some()
+            || self.records.db_opening
+            || self.records.db_location_busy
+        {
+            return false;
+        }
+        let dir = self.records_db_dir();
+        let is_custom = !self.is_using_default_db_dir();
+        if is_custom && !kata_db::is_valid_db_dir(&dir) {
+            self.records.db_path_missing = Some(dir);
+            return false;
+        }
+        self.records.db_path_missing = None;
+        let bundled = if self.records.dir_override.is_none() && !is_custom {
+            kata_engine::local::find_bundled_seed_db()
+        } else {
+            None
+        };
+        self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
+        let epoch = self.records.db_location_epoch;
+        self.records.db_opening = true;
+        self.records.pending_db_open = Some((epoch, dir, bundled));
+        true
+    }
+
+    pub fn on_db_opened(
+        &mut self,
+        epoch: u64,
+        seeded: bool,
+        result: Result<Arc<kata_db::GoDatabase>, String>,
+    ) {
+        if epoch != self.records.db_location_epoch {
+            return;
+        }
+        self.records.db_opening = false;
+        match result {
+            Ok(db) => {
+                self.records.db = Some(db);
+                self.records.db_analytics_key = None;
+                self.records.last_error = None;
+                if seeded {
+                    self.set_status_bi(
+                        "已从内置数据包初始化棋谱库与道场题库",
+                        "Initialized game & dojo database from bundled data",
+                    );
+                }
+                self.refresh_fox_downloaded_ids();
+                self.refresh_db();
+                if self.dojo.use_db_source {
+                    self.refresh_dojo_db();
+                }
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.clone());
+                self.set_status_bi(format!("打开棋库失败: {e}"), format!("DB open failed: {e}"));
+            }
+        }
+    }
+
     pub(crate) fn refresh_db(&mut self) {
+        if self.records.db.is_none()
+            && (self.records.db_opening || self.maybe_start_async_db_open())
+        {
+            return;
+        }
         let db = match self.records_db() {
             Ok(d) => d,
             Err(e) => {
@@ -476,8 +557,22 @@ impl AppController {
                     .is_some_and(|rev| db.bundled_seed_rev().as_deref() != Some(rev.as_str()));
                 needs_initial || needs_rev_upgrade
             });
+        self.refresh_fox_downloaded_ids();
         self.refresh_db_players();
-        self.refresh_player_analytics();
+        let analytics_key = (
+            self.records.db_selected_player,
+            self.records.db_compare_player,
+            self.records.db_player_filter_white,
+            self.records.db_player_era,
+            self.records.db_player_std19_only,
+            self.records.db_stats.total_games,
+            self.records.db_stats.trashed_games,
+            self.records.style_baseline_rev,
+        );
+        if self.records.db_analytics_key != Some(analytics_key) {
+            self.records.db_analytics_key = Some(analytics_key);
+            self.refresh_player_analytics();
+        }
     }
 
     pub fn active_style_query_config(&self) -> kata_db::StyleQueryConfig {
@@ -582,6 +677,9 @@ impl AppController {
                 if let Err(e) = db.persist() {
                     self.records.last_error = Some(e.to_string());
                 }
+                self.records.style_baseline_rev =
+                    self.records.style_baseline_rev.wrapping_add(1);
+                self.records.db_analytics_key = None;
                 self.refresh_player_analytics();
                 self.set_status_bi(
                     "已根据当前棋库校准风格百分位基准",
@@ -1707,6 +1805,8 @@ impl AppController {
                     self.records.last_error = Some(e.to_string());
                 }
                 self.records.last_l2_backfilled = Some(key);
+                self.records.style_baseline_rev =
+                    self.records.style_baseline_rev.wrapping_add(1);
                 self.refresh_db();
                 true
             }
@@ -2345,30 +2445,6 @@ impl AppController {
                 self.set_status_bi(
                     format!("保存棋谱失败: {e}"),
                     format!("Failed to save record: {e}"),
-                );
-            }
-        }
-    }
-
-    pub(crate) fn import_records(&mut self, sources: &[PathBuf]) {
-        if sources.is_empty() {
-            return;
-        }
-        let lib = self.records_library();
-        match lib.import_files(sources) {
-            Ok(imported) => {
-                self.records.last_error = None;
-                self.refresh_records();
-                self.set_status_bi(
-                    format!("已导入 {} 份棋谱", imported.len()),
-                    format!("Imported {} record(s)", imported.len()),
-                );
-            }
-            Err(e) => {
-                self.records.last_error = Some(e.to_string());
-                self.set_status_bi(
-                    format!("导入棋谱失败: {e}"),
-                    format!("Failed to import records: {e}"),
                 );
             }
         }

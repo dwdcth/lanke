@@ -234,8 +234,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             ui.column().w_fill().h_fill().gap(8).children(|ui| {
                 // Toolbar: search + import ZIP/files + switch DB + coach + refresh.
                 let is_importing = ctrl.records.db_importing;
-                let is_busy = is_importing || ctrl.records.db_location_busy;
+                let is_busy =
+                    is_importing || ctrl.records.db_location_busy || ctrl.records.db_opening;
                 let mut extra_banners_h: f32 = 0.0;
+                if ctrl.records.db_opening {
+                    extra_banners_h += 40.0;
+                }
                 if is_importing {
                     extra_banners_h += 40.0;
                 }
@@ -362,7 +366,24 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 });
 
-                // Background DB import / location switch indicator.
+                // Background DB open / import / location switch indicator.
+                if ctrl.records.db_opening {
+                    ui.row()
+                        .w_fill()
+                        .px(8)
+                        .py(6)
+                        .gap(8)
+                        .items_center()
+                        .bg(t.muted)
+                        .border(1, t.border)
+                        .rounded(t.radius_sm)
+                        .children(|ui| {
+                            ui.spinner();
+                            ui.text(tr_ui(lang, "records:db_location_busy"))
+                                .text_sm()
+                                .muted();
+                        });
+                }
                 if is_importing {
                     ui.row()
                         .w_fill()
@@ -921,7 +942,7 @@ fn records_tab_body(
                             ctrl.dispatch(UserAction::EmptyRecordsTrash);
                         }
                     });
-                    let trash = ctrl.records.trash_entries.clone();
+                    let trash = &ctrl.records.trash_entries;
                     let mut pending_restore: Option<String> = None;
                     let mut pending_purge: Option<String> = None;
                     if trash.is_empty() {
@@ -1617,7 +1638,7 @@ fn db_games_table(
     flex_table: bool,
 ) {
     let t = ui.theme();
-    let items = ctrl.records.db_items.clone();
+    let items = &ctrl.records.db_items;
     if items.is_empty() {
         let empty_style = if flex_table {
             Style::column().w_fill().h_fill().min_h(160.0)
@@ -1910,7 +1931,7 @@ fn db_collections_tab(
     lang: kata_core::Lang,
 ) {
     let t = ui.theme();
-    let colls = ctrl.records.db_collections.clone();
+    let colls = &ctrl.records.db_collections;
     if colls.is_empty() {
         ui.container(
             Style::column()
@@ -1929,11 +1950,12 @@ fn db_collections_tab(
         return;
     }
     let mut picked: Option<u32> = None;
+    let active_coll = ctrl.records.db_filter_collection;
     ui.flow().w_fill().gap(8).children(|ui| {
-        for c in &colls {
+        for c in colls {
             ui.key(format!("coll-{}", c.id), |ui| {
                 let lbl = format!("{} ({})", c.name, c.game_count);
-                let active = ctrl.records.db_filter_collection == Some(c.id);
+                let active = active_coll == Some(c.id);
                 let btn = ui.button(lbl).icon(IconName::FolderOpen).small();
                 if (if active { btn.primary() } else { btn }).clicked() {
                     picked = Some(c.id);
@@ -2124,7 +2146,7 @@ fn db_players_tab(
         }
     });
 
-    let players = ctrl.records.db_players.clone();
+    let players = &ctrl.records.db_players;
     let sel_pid = ctrl.records.db_selected_player;
     let cmp_pid = ctrl.records.db_compare_player;
     let mut pending_select: Option<u32> = None;
@@ -2301,13 +2323,26 @@ fn db_players_tab(
     }
 
     // Selected player 6-axis style radar card + alias binding.
-    if let Some(prof) = ctrl.records.db_selected_profile.clone() {
+    if ctrl.records.db_selected_profile.is_some() {
+        let total_player_games = ctrl
+            .records
+            .db_selected_profile
+            .as_ref()
+            .map(|prof| {
+                ctrl.records
+                    .db_players
+                    .iter()
+                    .find(|e| e.entity.player_id == prof.player_id)
+                    .map(|e| e.game_count)
+                    .unwrap_or_else(|| u64::from(prof.games_scanned))
+            })
+            .unwrap_or(0);
         if flex_table {
             ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
-                db_selected_player_card(ui, ctrl, state, lang, &players, &prof);
+                db_selected_player_card(ui, ctrl, state, lang, total_player_games);
             });
         } else {
-            db_selected_player_card(ui, ctrl, state, lang, &players, &prof);
+            db_selected_player_card(ui, ctrl, state, lang, total_player_games);
         }
     }
 }
@@ -2317,9 +2352,12 @@ fn db_selected_player_card(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     lang: kata_core::Lang,
-    players: &[kata_db::PlayerListEntry],
-    prof: &kata_db::PlayerStyleProfile,
+    total_player_games: u64,
 ) {
+        let Some(prof) = ctrl.records.db_selected_profile.clone() else {
+            return;
+        };
+        let prof = &prof;
         let t = ui.theme();
         let name = ctrl
             .records
@@ -2411,11 +2449,6 @@ fn db_selected_player_card(
             ],
         );
 
-        let total_player_games = players
-            .iter()
-            .find(|e| e.entity.player_id == prof.player_id)
-            .map(|e| e.game_count)
-            .unwrap_or_else(|| u64::from(prof.games_scanned));
         let view_games_lbl = tr_format(
             lang,
             "records:db_player_view_games",
@@ -2691,7 +2724,7 @@ fn db_selected_player_card(
             }
 
             // Phase 5: Head-to-Head matchup card when comparing two players.
-            if let Some(h2h) = ctrl.records.db_player_h2h.clone()
+            if let Some(h2h) = ctrl.records.db_player_h2h.as_ref()
                 && h2h.total_games > 0
             {
                 let rec_str = tr_format(
@@ -2749,15 +2782,14 @@ fn db_selected_player_card(
             }
 
             // Phase 5: Top 5 openings with click-to-jump into Tab 0 filtered by player + opening.
-            let ops = ctrl.records.db_player_openings.clone();
-            if !ops.is_empty() {
+            if !ctrl.records.db_player_openings.is_empty() {
                 let mut jump_opening: Option<u16> = None;
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     ui.text(tr_ui(lang, "style:openings_title"))
                         .text_sm()
                         .font_semibold();
                     ui.flow().w_fill().gap(4).items_center().children(|ui| {
-                        for st in ops.iter().take(5) {
+                        for st in ctrl.records.db_player_openings.iter().take(5) {
                             let label = kata_db::opening_i18n_key(st.opening_code)
                                 .map(|k| tr_ui(lang, k))
                                 .unwrap_or_else(|| format!("#{}", st.opening_code));
@@ -2819,7 +2851,7 @@ fn db_selected_player_card(
             }
 
             // Inline Recent Games list (kept BELOW the Career Trend sparkline).
-            let recent = ctrl.records.db_player_recent_games.clone();
+            let recent = &ctrl.records.db_player_recent_games;
             if !recent.is_empty() {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(tr_ui(lang, "records:db_player_recent_games"))
@@ -2973,7 +3005,7 @@ fn db_trash_section(
             state.modals.records.confirm_purge_db_id = None;
         }
     });
-    let trash = ctrl.records.db_trash.clone();
+    let trash = &ctrl.records.db_trash;
     let mut pending_restore: Option<u64> = None;
     let mut pending_purge_click: Option<u64> = None;
     let mut pending_purge_exec: Option<u64> = None;
@@ -3215,16 +3247,8 @@ fn fox_records_tab(
         });
     }
 
-    // P2-19: build downloaded chessid set once per frame instead of scanning per row.
-    let downloaded_ids: std::collections::HashSet<&str> = ctrl
-        .records
-        .entries
-        .iter()
-        .filter_map(|e| {
-            let stem = e.name.strip_suffix(".sgf")?;
-            stem.rsplit_once('_').map(|(_, id)| id)
-        })
-        .collect();
+    // O(1) lookup against the kata-db SYS_FOX_CHESSID index (no legacy file scan).
+    let downloaded_ids = &ctrl.fox.downloaded_chessids;
     let is_downloading = ctrl.fox.downloading;
     let ogs_blocked = ctrl.is_ogs_analysis_blocked();
     let entries = &ctrl.fox.results;

@@ -67,8 +67,8 @@ pub use sgf::patch::{
     write_file_atomic, write_sgf_preserving_encoding,
 };
 pub use sgf::{
-    SgfMark, SgfSaveOptions, decode_sgf_bytes, parse_sgf, parse_sgf_with_default_ruleset,
-    serialize_sgf,
+    SgfMark, SgfSaveOptions, decode_sgf_bytes, decode_text_bytes, decode_text_bytes_with_encoding,
+    parse_sgf, parse_sgf_with_default_ruleset, serialize_sgf,
 };
 pub use tree::{BranchTrash, GameNode, GameTree, NodeId, mainline_sig};
 pub use tsumego::{TsumegoFrameResult, tsumego_frame_nodes};

@@ -31,7 +31,7 @@ pub struct MoveTreeState {
     zoom_last_scrolled: Option<NodeId>,
     /// Node under the right click that opened the context menu.
     menu_node: Option<NodeId>,
-    /// Memoized tree view model keyed by `(game_gen, current, tree_analysis_rev, board_rev, nodes_len)`.
+    /// Memoized tree view model keyed by `(game_gen, current, tree_analysis_rev, tree_view_rev, nodes_len)`.
     cached_vm: Option<MoveTreeCache>,
 }
 
@@ -45,7 +45,7 @@ impl MoveTreeState {
             ctrl.game.game_gen,
             ctrl.game.current,
             ctrl.tree_analysis_rev,
-            ctrl.board_rev,
+            ctrl.tree_view_rev,
             ctrl.game.tree.nodes.len(),
         );
         if let Some((cached_key, vm)) = &self.cached_vm

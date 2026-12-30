@@ -395,6 +395,12 @@ impl BoardViewModel {
         if ctrl.show_move_numbers {
             apply_move_numbers(game, node_id, ctrl.move_number_mode, &mut stones);
         }
+        // Build O(1) coordinate index once for eval dots, dead marks, ownership & loss backfill.
+        let stone_idx: std::collections::HashMap<Coord, usize> = stones
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.coord, i))
+            .collect();
         // Eval dots on the last N real moves (per trainer config). The dot
         // radius uses the REALIZED loss: the penalty observed at the next move
         // actually played (badukpan.py:652-657), 1.0 for the current leaf.
@@ -428,10 +434,10 @@ impl BoardViewModel {
                     continue;
                 }
                 if let Some(coord) = mv.coords
-                    && let Some(stone) = stones.iter_mut().find(|s| s.coord == coord)
+                    && let Some(&si) = stone_idx.get(&coord)
                 {
-                    stone.eval_class = Some(class);
-                    stone.eval_dot_scale = dot_scale;
+                    stones[si].eval_class = Some(class);
+                    stones[si].eval_dot_scale = dot_scale;
                 }
             }
         }
@@ -526,8 +532,8 @@ impl BoardViewModel {
                     } else {
                         Color::White
                     };
-                    let stone = stones.iter().find(|s| s.coord == cell.coord)?;
-                    (stone.color != owner && cell.value.abs() > 0.5).then_some((
+                    let &si = stone_idx.get(&cell.coord)?;
+                    (stones[si].color != owner && cell.value.abs() > 0.5).then_some((
                         cell.coord,
                         owner,
                         cell.value.abs().min(1.0),
@@ -539,8 +545,8 @@ impl BoardViewModel {
         };
         if !loss_active {
             for cell in &ownership {
-                if let Some(stone) = stones.iter_mut().find(|s| s.coord == cell.coord) {
-                    stone.ownership = Some(cell.value);
+                if let Some(&si) = stone_idx.get(&cell.coord) {
+                    stones[si].ownership = Some(cell.value);
                 }
             }
         }
@@ -550,9 +556,8 @@ impl BoardViewModel {
             teaching_loss
                 .iter()
                 .filter_map(|cell| {
-                    stones
-                        .iter()
-                        .any(|s| s.coord == cell.coord)
+                    stone_idx
+                        .contains_key(&cell.coord)
                         .then_some((cell.coord, cell.value.min(1.0)))
                 })
                 .collect()

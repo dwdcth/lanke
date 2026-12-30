@@ -30,8 +30,7 @@ const CHUNK_MAX_BYTES: usize = 32 * 1024 * 1024; // 32 MiB chunk memory budget (
 
 /// Decode a raw ZIP entry filename cleanly:
 /// 1. Explicit UTF-8 flag (`0x800`) or valid UTF-8 (handles macOS Finder flagless UTF-8);
-/// 2. GB18030 fallback (handles Windows CP936/GBK archives);
-/// 3. Lossy UTF-8 fallback.
+/// 2. Shared `kata_core::decode_text_bytes` auto-detection (GBK/GB18030, Shift-JIS, Big5, EUC-KR, etc.).
 pub fn decode_zip_entry_name(raw: &[u8], is_utf8_flag: bool) -> String {
     if is_utf8_flag
         && let Ok(s) = std::str::from_utf8(raw)
@@ -41,11 +40,7 @@ pub fn decode_zip_entry_name(raw: &[u8], is_utf8_flag: bool) -> String {
     if let Ok(s) = std::str::from_utf8(raw) {
         return s.to_string();
     }
-    let (gb, had_err) = encoding_rs::GB18030.decode_without_bom_handling(raw);
-    if !had_err {
-        return gb.into_owned();
-    }
-    String::from_utf8_lossy(raw).into_owned()
+    kata_core::decode_text_bytes(raw)
 }
 
 pub fn is_junk_archive_path(path: &str) -> bool {

@@ -241,7 +241,7 @@ fn dojo_sheet_body(
                             ui.text(err).selectable().text_sm().text_color(t.danger);
                         }
 
-                        let items = ctrl.dojo.db_page_items.clone();
+                        let items = &ctrl.dojo.db_page_items;
                         if items.is_empty() {
                             let empty_style = if flex_table {
                                 Style::column().w_fill().h_fill().min_h(140.0)
@@ -741,8 +741,30 @@ fn dojo_sheet_body(
                     }
                     }
 
-                    // Active problem solver panel.
-                    if let Some(prob) = ctrl.dojo.active_problem.clone() {
+                    // Active problem solver panel (borrow to avoid cloning solution-tree SGF every frame).
+                    let active_summary = ctrl.dojo.active_problem.as_ref().map(|p| {
+                        (
+                            p.id.clone(),
+                            p.title.clone(),
+                            p.topic,
+                            p.board_size,
+                            p.first_player,
+                            p.srs.ease_factor,
+                            p.source_note.clone(),
+                            p.lesson_brief.clone(),
+                        )
+                    });
+                    if let Some((
+                        prob_id,
+                        prob_title,
+                        prob_topic,
+                        prob_board_size,
+                        prob_first_player,
+                        prob_ef,
+                        prob_source_note,
+                        prob_lesson_brief,
+                    )) = active_summary
+                    {
                         ui.container(
                             Style::column()
                                 .w_fill()
@@ -754,30 +776,30 @@ fn dojo_sheet_body(
                         )
                         .children(|ui| {
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text(prob.title.clone()).selectable().text_sm().font_semibold();
-                                badge_pill(ui, prob.topic.label_zh(), t.accent, t.foreground);
+                                ui.text(prob_title).selectable().text_sm().font_semibold();
+                                badge_pill(ui, prob_topic.label_zh(), t.accent, t.foreground);
                                 ui.spacer();
                                 ui.text(format!(
                                     "{}×{} · {} {} · EF {:.2}",
-                                    prob.board_size.x,
-                                    prob.board_size.y,
+                                    prob_board_size.x,
+                                    prob_board_size.y,
                                     tr_ui(lang, "dojo:first"),
-                                    if prob.first_player == kata_core::Color::Black {
+                                    if prob_first_player == kata_core::Color::Black {
                                         tr_ui(lang, "dojo:color_black")
                                     } else {
                                         tr_ui(lang, "dojo:color_white")
                                     },
-                                    prob.srs.ease_factor
+                                    prob_ef
                                 )).selectable()
                                 .text_size(11.0)
                                 .mono()
                                 .muted();
                             });
 
-                            if !prob.source_note.is_empty() {
-                                ui.text(prob.source_note.clone()).selectable().text_size(11.0).muted();
+                            if !prob_source_note.is_empty() {
+                                ui.text(prob_source_note).selectable().text_size(11.0).muted();
                             }
-                            if let Some(brief) = prob.lesson_brief.clone() {
+                            if let Some(brief) = prob_lesson_brief {
                                 ui.container(
                                     Style::column()
                                         .w_fill()
@@ -798,7 +820,7 @@ fn dojo_sheet_body(
 
                             // Five-state hint toggle matching the main-board solver (prevents half-spoiling).
                             let hint_open =
-                                state.dojo_hint_problem.as_deref() == Some(prob.id.as_str());
+                                state.dojo_hint_problem.as_deref() == Some(prob_id.as_str());
                             if hint_open && let Some(hint) = ctrl.dojo_hint_view() {
                                 ui.container(
                                     Style::column()
@@ -923,7 +945,7 @@ fn dojo_sheet_body(
                                     || ui.button(tr_ui(lang, "dojo:submit_move")).small().clicked()
                                 {
                                     let raw = state.modals.dojo.coord_input.trim().to_string();
-                                    if let Ok(mv) = Move::from_gtp(&raw, prob.first_player)
+                                    if let Ok(mv) = Move::from_gtp(&raw, prob_first_player)
                                         && let Some(coord) = mv.coords
                                     {
                                         state.modals.dojo.coord_input.clear();
@@ -953,7 +975,7 @@ fn dojo_sheet_body(
                                     state.dojo_hint_problem = if hint_open {
                                         None
                                     } else {
-                                        Some(prob.id.clone())
+                                        Some(prob_id.clone())
                                     };
                                 }
                                 if ui

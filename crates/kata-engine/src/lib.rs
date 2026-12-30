@@ -43,7 +43,8 @@ pub use error::EngineError;
 pub use events::{EngineEvent, EngineEventSink, EngineStatus, ProtocolCapabilities};
 pub use fox::{
     FOX_MAX_BODY_BYTES, FoxClient, FoxGameEntry, FoxUser, format_fox_rank, format_fox_result,
-    normalize_fox_sgf, safe_fox_filename, validate_fox_chessid, validate_fox_uid,
+    fox_polite_delay, is_fox_rate_limited_error, normalize_fox_sgf, safe_fox_filename,
+    sleep_interruptible, validate_fox_chessid, validate_fox_uid,
 };
 pub use local::{
     DiscoveredAsset, LocalProcessTransport, discover_local_binaries, discover_local_models,

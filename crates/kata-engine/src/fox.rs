@@ -13,7 +13,8 @@
 //! - Errors pass through [`redact_secrets`].
 
 use std::io::Read as _;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,46 @@ use crate::error::EngineError;
 
 /// Hard upper bound on any HTTP response body fetched from FoxWQ (4 MiB).
 pub const FOX_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const FOX_MAX_RETRIES: usize = 3;
+
+/// Sleep for `dur` in short slices so cancellation flags stop the worker immediately.
+/// Returns `true` if the full sleep completed, `false` if `cancel` fired.
+pub fn sleep_interruptible(dur: Duration, cancel: &AtomicBool) -> bool {
+    let step = Duration::from_millis(50);
+    let mut remaining = dur;
+    while !remaining.is_zero() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let slice = remaining.min(step);
+        std::thread::sleep(slice);
+        remaining = remaining.saturating_sub(slice);
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
+/// Polite per-request delay (`350ms..=530ms` with pseudo-random jitter) to reduce
+/// burst load on public FoxWQ endpoints.
+pub fn fox_polite_delay(attempt_idx: usize) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let mixed = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add((attempt_idx as u64).wrapping_mul(1442695040888963407));
+    let jitter_ms = mixed % 181;
+    Duration::from_millis(350 + jitter_ms)
+}
+
+/// Returns `true` when an error string represents a FoxWQ HTTP 429 rate-limit response.
+pub fn is_fox_rate_limited_error(msg: &str) -> bool {
+    msg.contains("rate limited (HTTP 429)") || msg.contains("HTTP 429")
+}
+
+fn parse_retry_after_secs(val: &str) -> Option<u64> {
+    val.trim().parse::<u64>().ok().map(|s| s.clamp(1, 30))
+}
 
 const DEFAULT_USER_BASE: &str = "https://newframe.foxwq.com";
 const DEFAULT_H5_BASE: &str = "https://h5.foxwq.com";
@@ -278,33 +319,89 @@ impl FoxClient {
     }
 
     fn get_text(&self, url: &str) -> Result<String, EngineError> {
-        let resp = self
-            .agent
-            .get(url)
-            .header("User-Agent", "Mozilla/5.0 (compatible; LanKe/0.1)")
-            .call()
-            .map_err(|e| EngineError::Protocol(format!("FoxWQ request failed: {}", redact_secrets(&e.to_string()))))?;
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(EngineError::Protocol(format!(
-                "FoxWQ endpoint returned HTTP {status}"
-            )));
+        self.get_text_with_retry(url, None, 0)
+    }
+
+    fn get_text_with_retry(
+        &self,
+        url: &str,
+        cancel: Option<&AtomicBool>,
+        max_retries: usize,
+    ) -> Result<String, EngineError> {
+        for attempt in 0..=max_retries {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(EngineError::Protocol("FoxWQ request cancelled".into()));
+            }
+            let call_res = self
+                .agent
+                .get(url)
+                .header("User-Agent", "Mozilla/5.0 (compatible; LanKe/0.1)")
+                .call();
+            let resp = match call_res {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = format!("FoxWQ request failed: {}", redact_secrets(&e.to_string()));
+                    if attempt < max_retries
+                        && let Some(c) = cancel
+                    {
+                        let backoff = Duration::from_secs(1u64 << attempt.min(2));
+                        if !sleep_interruptible(backoff, c) {
+                            return Err(EngineError::Protocol("FoxWQ request cancelled".into()));
+                        }
+                        continue;
+                    }
+                    return Err(EngineError::Protocol(msg));
+                }
+            };
+            let status = resp.status().as_u16();
+            if status == 429 || matches!(status, 502..=504) {
+                let retry_after = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_retry_after_secs);
+                if attempt < max_retries
+                    && let Some(c) = cancel
+                {
+                    let backoff = retry_after
+                        .map(Duration::from_secs)
+                        .unwrap_or_else(|| Duration::from_secs(1u64 << attempt.min(2)));
+                    if !sleep_interruptible(backoff, c) {
+                        return Err(EngineError::Protocol("FoxWQ request cancelled".into()));
+                    }
+                    continue;
+                }
+                if status == 429 {
+                    return Err(EngineError::Protocol(
+                        "FoxWQ rate limited (HTTP 429)".into(),
+                    ));
+                }
+                return Err(EngineError::Protocol(format!(
+                    "FoxWQ endpoint returned HTTP {status}"
+                )));
+            }
+            if !(200..300).contains(&status) {
+                return Err(EngineError::Protocol(format!(
+                    "FoxWQ endpoint returned HTTP {status}"
+                )));
+            }
+            let mut reader = resp
+                .into_body()
+                .into_reader()
+                .take((FOX_MAX_BODY_BYTES + 1) as u64);
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).map_err(|e| {
+                EngineError::Protocol(format!("FoxWQ read error: {}", redact_secrets(&e.to_string())))
+            })?;
+            if buf.len() > FOX_MAX_BODY_BYTES {
+                return Err(EngineError::Protocol(format!(
+                    "FoxWQ response exceeds {} bytes limit",
+                    FOX_MAX_BODY_BYTES
+                )));
+            }
+            return Ok(kata_core::decode_text_bytes(&buf));
         }
-        let mut reader = resp
-            .into_body()
-            .into_reader()
-            .take((FOX_MAX_BODY_BYTES + 1) as u64);
-        let mut buf = Vec::new();
-        reader
-            .read_to_end(&mut buf)
-            .map_err(|e| EngineError::Protocol(format!("FoxWQ read error: {}", redact_secrets(&e.to_string()))))?;
-        if buf.len() > FOX_MAX_BODY_BYTES {
-            return Err(EngineError::Protocol(format!(
-                "FoxWQ response exceeds {} bytes limit",
-                FOX_MAX_BODY_BYTES
-            )));
-        }
-        Ok(String::from_utf8_lossy(&buf).into_owned())
+        Err(EngineError::Protocol("FoxWQ request failed after retries".into()))
     }
 
     /// Look up a FoxWQ player by nickname or numeric UID.
@@ -387,24 +484,62 @@ impl FoxClient {
         keyword: &str,
         page: u32,
     ) -> Result<(Vec<FoxGameEntry>, bool), EngineError> {
+        self.fetch_qipu_search_page_inner(keyword, page, None, 0)
+    }
+
+    /// Retry/backoff variant of [`Self::fetch_qipu_search_page`] honoring cancellation.
+    pub fn fetch_qipu_search_page_with_retry(
+        &self,
+        keyword: &str,
+        page: u32,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<FoxGameEntry>, bool), EngineError> {
+        self.fetch_qipu_search_page_inner(keyword, page, Some(cancel), FOX_MAX_RETRIES)
+    }
+
+    fn fetch_qipu_search_page_inner(
+        &self,
+        keyword: &str,
+        page: u32,
+        cancel: Option<&AtomicBool>,
+        max_retries: usize,
+    ) -> Result<(Vec<FoxGameEntry>, bool), EngineError> {
         let page_num = page.max(1);
         let url = format!(
             "{}/qipu.html?keyword={}&p={page_num}",
             self.web_base,
             pct_encode(keyword.trim())
         );
-        let html = self.get_text(&url)?;
+        let html = self.get_text_with_retry(&url, cancel, max_retries)?;
         Ok(parse_qipu_html(&html, page_num))
     }
 
     /// Fetch a single public SGF record by validated `chessid`.
     pub fn fetch_sgf(&self, chessid: &str) -> Result<String, EngineError> {
+        self.fetch_sgf_inner(chessid, None, 0)
+    }
+
+    /// Retry/backoff variant of [`Self::fetch_sgf`] honoring cancellation and HTTP 429/5xx.
+    pub fn fetch_sgf_with_retry(
+        &self,
+        chessid: &str,
+        cancel: &AtomicBool,
+    ) -> Result<String, EngineError> {
+        self.fetch_sgf_inner(chessid, Some(cancel), FOX_MAX_RETRIES)
+    }
+
+    fn fetch_sgf_inner(
+        &self,
+        chessid: &str,
+        cancel: Option<&AtomicBool>,
+        max_retries: usize,
+    ) -> Result<String, EngineError> {
         let valid_id = validate_fox_chessid(chessid)?;
         let url = format!(
             "{}/yehuDiamond/chessbook_local/YHWQFetchChess?chessid={valid_id}",
             self.h5_base
         );
-        let body = self.get_text(&url)?;
+        let body = self.get_text_with_retry(&url, cancel, max_retries)?;
         let val: Value = serde_json::from_str(&body)
             .map_err(|e| EngineError::Protocol(format!("FoxWQ SGF JSON error: {e}")))?;
         if let Some(code) = val_i64(&val, "result")
@@ -782,5 +917,52 @@ mod tests {
         let dead_base = format!("http://{dead_addr}");
         let client = FoxClient::with_endpoints_for_test(dead_base.clone(), dead_base.clone(), dead_base);
         assert!(client.query_user("408617").is_err());
+    }
+
+    #[test]
+    fn rate_limit_helpers_and_gbk_response_decoding() {
+        use std::io::Write as _;
+
+        // Polite delay bounds: 350..=530ms.
+        for i in 0..16 {
+            let d = fox_polite_delay(i);
+            assert!(d >= Duration::from_millis(350) && d <= Duration::from_millis(530), "{d:?}");
+        }
+        // Interruptible sleep aborts immediately when cancel is true.
+        let cancel = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        assert!(!sleep_interruptible(Duration::from_secs(5), &cancel));
+        assert!(t0.elapsed() < Duration::from_millis(500));
+
+        assert!(is_fox_rate_limited_error("FoxWQ rate limited (HTTP 429)"));
+        assert!(!is_fox_rate_limited_error("FoxWQ endpoint returned HTTP 500"));
+
+        // GBK response body decoded cleanly through shared kata_core::decode_text_bytes.
+        // {"result":0,"chess":"(;GM[1]FF[4]PB[围棋名人]PW[申真谞];B[pd])"} encoded in GBK.
+        let gbk_bytes: Vec<u8> = vec![
+            123, 34, 114, 101, 115, 117, 108, 116, 34, 58, 48, 44, 34, 99, 104, 101, 115, 115, 34,
+            58, 34, 40, 59, 71, 77, 91, 49, 93, 70, 70, 91, 52, 93, 80, 66, 91, 206, 167, 198, 229,
+            195, 251, 200, 203, 93, 80, 87, 91, 201, 234, 213, 230, 215, 160, 93, 59, 66, 91, 112,
+            100, 93, 41, 34, 125,
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    gbk_bytes.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&gbk_bytes);
+            }
+        });
+        let base = format!("http://{addr}");
+        let client = FoxClient::with_endpoints_for_test(base.clone(), base.clone(), base);
+        let sgf = client.fetch_sgf("123456").unwrap();
+        assert!(sgf.contains("围棋名人") && sgf.contains("申真谞"), "got: {sgf}");
+        handle.join().unwrap();
     }
 }

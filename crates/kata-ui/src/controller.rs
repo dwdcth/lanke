@@ -131,6 +131,9 @@ pub struct AppController {
     // --- additive state below ---
     /// Bumped on any change that affects what the board (or its overlays) draws.
     pub board_rev: u64,
+    /// Bumped on board/tree changes excluding hover-only and PV-step frames,
+    /// so hovering across intersections never rebuilds move trees or reports.
+    pub tree_view_rev: u64,
     pub engine_status: EngineStatus,
     pub queries_remaining: usize,
     /// Set when the engine died; the app opens the recovery dialog and clears it.
@@ -243,6 +246,7 @@ impl AppController {
             rotation: 0,
             status_message: String::new(),
             board_rev: 1,
+            tree_view_rev: 1,
             engine_status: EngineStatus::Stopped,
             queries_remaining: 0,
             engine_recovery: None,
@@ -469,6 +473,11 @@ impl AppController {
 
     pub fn bump_board(&mut self) {
         self.board_rev = self.board_rev.wrapping_add(1);
+        self.tree_view_rev = self.tree_view_rev.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_board_hover_only(&mut self) {
+        self.board_rev = self.board_rev.wrapping_add(1);
     }
 
     pub(crate) fn set_status(&mut self, message: impl Into<String>) {
@@ -611,7 +620,7 @@ impl AppController {
     pub fn set_hover_coord(&mut self, coord: Option<kata_core::Coord>) {
         if self.hover_coord != coord {
             self.hover_coord = coord;
-            self.bump_board();
+            self.bump_board_hover_only();
         }
     }
 
@@ -644,7 +653,7 @@ impl AppController {
         };
         if next != self.pv_index {
             self.pv_index = next;
-            self.bump_board();
+            self.bump_board_hover_only();
         }
     }
 

@@ -47,6 +47,7 @@ pub const SYS_DOJO_DEDUP: u8 = b'H';
 pub const SYS_DOJO_PACK: u8 = b'k';
 pub const SYS_DOJO_DUE_IDX: u8 = b'u';
 pub const SYS_PLAYER_OPENING_IDX: u8 = b'o';
+pub const SYS_FOX_CHESSID: u8 = b'F';
 
 // `GameMeta::flags` bit constants.
 pub const FLAG_HAS_COMMENTS: u32 = 1 << 0;
@@ -182,6 +183,15 @@ pub fn player_alias_key(norm_alias: &str) -> Vec<u8> {
     let mut k = Vec::with_capacity(1 + norm_alias.len());
     k.push(SYS_PLAYER_ALIAS);
     k.extend_from_slice(norm_alias.as_bytes());
+    k
+}
+
+/// Key mapping a FoxWQ `chessid` to its `(game_id, edition_id)` in `sys_idx`.
+#[inline]
+pub fn fox_chessid_key(chessid: &str) -> Vec<u8> {
+    let mut k = Vec::with_capacity(1 + chessid.len());
+    k.push(SYS_FOX_CHESSID);
+    k.extend_from_slice(chessid.as_bytes());
     k
 }
 

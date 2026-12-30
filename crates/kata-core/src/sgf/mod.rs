@@ -58,6 +58,18 @@ pub fn parse_sgf_with_default_ruleset(
     parser::parse_sgf_with_default_ruleset(input, default_ruleset)
 }
 
+/// Decode arbitrary text/filename bytes into UTF-8 using the shared encoding
+/// detector pipeline (BOM -> ASCII -> strict UTF-8 / double-UTF-8 repair ->
+/// damaged UTF-8 rescue -> `chardetng` -> CJK scorer -> Windows-1252).
+pub fn decode_text_bytes_with_encoding(bytes: &[u8]) -> (String, &'static encoding_rs::Encoding) {
+    decode_bytes_core(bytes, false)
+}
+
+/// Decode arbitrary text/filename bytes into UTF-8 using [`decode_text_bytes_with_encoding`].
+pub fn decode_text_bytes(bytes: &[u8]) -> String {
+    decode_text_bytes_with_encoding(bytes).0
+}
+
 /// Decode raw SGF bytes into text and report the chosen encoding, in priority order:
 ///
 /// 1. UTF-8 / UTF-16LE / UTF-16BE BOM (`Encoding::for_bom`);
@@ -72,6 +84,13 @@ pub fn parse_sgf_with_default_ruleset(
 /// 5. `chardetng` detection + short-CJK heuristic fallback (`GB18030`,
 ///    `SHIFT_JIS`, `EUC_KR`, `BIG5`).
 pub fn decode_sgf_bytes_with_encoding(bytes: &[u8]) -> (String, &'static encoding_rs::Encoding) {
+    decode_bytes_core(bytes, true)
+}
+
+fn decode_bytes_core(
+    bytes: &[u8],
+    use_sgf_ca_header: bool,
+) -> (String, &'static encoding_rs::Encoding) {
     if bytes.is_empty() {
         return (String::new(), encoding_rs::UTF_8);
     }
@@ -93,8 +112,12 @@ pub fn decode_sgf_bytes_with_encoding(bytes: &[u8]) -> (String, &'static encodin
         }
         return (clean.to_owned(), encoding_rs::UTF_8);
     }
-    // 3. Full root-node CA[...] label (ignoring stale windows-1252 on CJK streams)
-    let ca_enc = find_root_ca_label(bytes).and_then(|label| lookup_sgf_encoding(&label));
+    // 3. Full root-node CA[...] label (SGF mode only; ignoring stale windows-1252 on CJK streams)
+    let ca_enc = if use_sgf_ca_header {
+        find_root_ca_label(bytes).and_then(|label| lookup_sgf_encoding(&label))
+    } else {
+        None
+    };
     if let Some(encoding) = ca_enc
         && encoding != encoding_rs::WINDOWS_1252
     {

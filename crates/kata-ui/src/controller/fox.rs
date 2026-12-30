@@ -1,7 +1,6 @@
 //! FoxWQ public game search & batch download controller state machine (ZERO `cpui`).
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,8 +21,9 @@ pub struct PendingFoxSearchJob {
 pub struct PendingFoxDownloadJob {
     pub epoch: u64,
     pub entries: Vec<FoxGameEntry>,
-    pub library_root: PathBuf,
-    pub existing_names: Vec<String>,
+    pub db: Arc<kata_db::GoDatabase>,
+    pub fox_collection: String,
+    pub default_ruleset: kata_core::Ruleset,
     pub open_after: bool,
     pub cancel: Arc<AtomicBool>,
 }
@@ -35,6 +35,7 @@ pub struct FoxControllerState {
     pub user: Option<FoxUser>,
     pub results: Vec<FoxGameEntry>,
     pub selected_ids: BTreeSet<String>,
+    pub downloaded_chessids: HashSet<String>,
     pub opponent_filter: String,
     pub search_status: String,
     pub last_error: Option<String>,
@@ -79,12 +80,15 @@ pub fn matches_opponent_filter(entry: &FoxGameEntry, filter_lower: &str) -> bool
 
 impl AppController {
     pub fn fox_is_downloaded(&self, chessid: &str) -> bool {
-        let suffix = format!("_{chessid}.sgf");
-        let exact = format!("fox_{chessid}.sgf");
-        self.records
-            .entries
-            .iter()
-            .any(|e| e.name == exact || e.name.ends_with(&suffix))
+        self.fox.downloaded_chessids.contains(chessid)
+    }
+
+    pub(crate) fn refresh_fox_downloaded_ids(&mut self) {
+        if let Some(db) = self.records.db.as_ref()
+            && let Ok(ids) = db.list_fox_chessids()
+        {
+            self.fox.downloaded_chessids = ids;
+        }
     }
 
     pub(crate) fn fox_start_search(&mut self, query: String, opponent: String, full_history: bool) {
@@ -201,20 +205,26 @@ impl AppController {
         if entries.is_empty() {
             return;
         }
+        let db = match self.records_db() {
+            Ok(d) => d,
+            Err(e) => {
+                self.fox.last_error = Some(e.clone());
+                self.set_status_bi(format!("野狐入库失败：{e}"), format!("FoxWQ DB error: {e}"));
+                return;
+            }
+        };
         if let Some(flag) = self.fox.download_cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
-        self.refresh_records();
+        self.refresh_fox_downloaded_ids();
         self.fox.download_epoch = self.fox.download_epoch.wrapping_add(1);
         let epoch = self.fox.download_epoch;
         let cancel = Arc::new(AtomicBool::new(false));
-        let library_root = self.records_library().root;
-        let existing_names: Vec<String> = self
-            .records
-            .entries
-            .iter()
-            .map(|e| e.name.clone())
-            .collect();
+        let fox_collection = crate::i18n::tr_ui(
+            self.config.general.parsed_lang(),
+            "records:db_coll_fox",
+        );
+        let default_ruleset = self.config.game.ruleset();
         self.fox.download_done = 0;
         self.fox.download_total = entries.len();
         self.fox.download_skipped = 0;
@@ -227,8 +237,9 @@ impl AppController {
         self.fox.pending_download_job = Some(PendingFoxDownloadJob {
             epoch,
             entries,
-            library_root,
-            existing_names,
+            db,
+            fox_collection,
+            default_ruleset,
             open_after,
             cancel,
         });
@@ -257,7 +268,8 @@ impl AppController {
         total: usize,
         skipped: usize,
         failed: usize,
-        saved_name: Option<String>,
+        saved_game: Option<(u64, u16)>,
+        saved_chessids: Vec<String>,
         open_after: bool,
         finished: bool,
         error: Option<String>,
@@ -270,46 +282,34 @@ impl AppController {
         self.fox.download_skipped = skipped;
         self.fox.download_failed = failed;
         self.fox.download_status = format!("{done}/{total}");
+        for cid in saved_chessids {
+            self.fox.downloaded_chessids.insert(cid);
+        }
         if let Some(ref err) = error {
             self.fox.last_error = Some(err.clone());
         }
-        if let Some(name) = saved_name {
-            // Best-effort ingest into the fjall GoDatabase under localized FoxWQ collection.
-            let sgf_path = self.records_library().root.join(&name);
-            let fox_coll = crate::i18n::tr_ui(
-                self.config.general.parsed_lang(),
-                "records:db_coll_fox",
-            );
-            if sgf_path.is_file()
-                && let Ok(db) = self.records_db()
-            {
-                let _ = kata_db::import_path(&db, &sgf_path, Some(&fox_coll));
-            }
-            // P1-5: only rescan immediately for single-game actions; batches refresh once at `finished`.
-            if total == 1 {
-                self.refresh_records();
-            }
-            if open_after {
-                if self.is_ogs_analysis_blocked() {
-                    let msg = self.ogs_lock_message();
-                    self.fox.last_error = Some(msg.clone());
-                    self.set_status(msg);
-                } else {
-                    // Always open FoxWQ review at the final move (`rewind = false`) so the board is never empty.
-                    let ok = self.open_record_with_rewind(&name, false);
-                    self.fox.opened_review_this_job = ok;
-                    if !ok
-                        && let Some(err) = self.records.last_error.clone()
-                    {
-                        self.fox.last_error = Some(err);
-                    }
+        if let Some((gid, ed)) = saved_game
+            && open_after
+        {
+            if self.is_ogs_analysis_blocked() {
+                let msg = self.ogs_lock_message();
+                self.fox.last_error = Some(msg.clone());
+                self.set_status(msg);
+            } else {
+                // Always open FoxWQ review at the final move (`rewind = false`) so the board is never empty.
+                let ok = self.open_db_game_with_rewind(gid, ed, false);
+                self.fox.opened_review_this_job = ok;
+                if !ok
+                    && let Some(err) = self.records.last_error.clone()
+                {
+                    self.fox.last_error = Some(err);
                 }
             }
         }
         if finished {
             self.fox.downloading = false;
-            if total > 1 {
-                self.refresh_records();
+            if done > 0 {
+                self.refresh_db();
             }
             if let Some(err) = error
                 && !self.fox.opened_review_this_job

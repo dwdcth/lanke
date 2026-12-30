@@ -212,6 +212,11 @@ impl AppController {
 
     pub(crate) fn refresh_dojo_db(&mut self) {
         const PAGE_SIZE: usize = 50;
+        if self.records.db.is_none()
+            && (self.records.db_opening || self.maybe_start_async_db_open())
+        {
+            return;
+        }
         let Ok(db) = self.records_db() else {
             return;
         };

@@ -1084,3 +1084,53 @@ fn sample_calibrated_dojo_problems_matches_closest_kyu_and_excludes_used() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn decode_zip_entry_name_and_fox_chessid_index() {
+    use kata_db::decode_zip_entry_name;
+
+    // UTF-8, GBK, Shift-JIS, Big5 ZIP filenames
+    assert_eq!(decode_zip_entry_name("烂柯棋道.sgf".as_bytes(), false), "烂柯棋道.sgf");
+    let (gbk, _, _) = encoding_rs::GBK.encode("围棋名人战决赛第一局.sgf");
+    assert_eq!(decode_zip_entry_name(&gbk, false), "围棋名人战决赛第一局.sgf");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("本因坊戦挑戦手合第一局.sgf");
+    assert_eq!(decode_zip_entry_name(&sjis, false), "本因坊戦挑戦手合第一局.sgf");
+    let (big5, _, _) = encoding_rs::BIG5.encode("圍棋棋聖戰決賽第一局.sgf");
+    assert_eq!(decode_zip_entry_name(&big5, false), "圍棋棋聖戰決賽第一局.sgf");
+
+    // FoxWQ pure-DB ingest, lookup, list, dedup, and trash filtering
+    let dir = std::env::temp_dir().join(format!("lanke-fox-db-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db = GoDatabase::open(&dir).unwrap();
+    let sgf = "(;GM[1]FF[4]SZ[19]PB[FoxA]PW[FoxB]RE[B+R];B[pd];W[dd];B[pp];W[dp])";
+    let (gid1, ed1, _) = db
+        .ingest_fox_game(
+            "fox_9001",
+            sgf,
+            "野狐下载",
+            "fox_9001.sgf".into(),
+            kata_core::Ruleset::Chinese,
+        )
+        .unwrap();
+    assert_eq!(db.lookup_fox_chessid("fox_9001").unwrap(), Some((gid1, ed1)));
+    assert!(db.list_fox_chessids().unwrap().contains("fox_9001"));
+
+    // Duplicate ingest maps to the same game_id without duplicating rows.
+    let (gid2, _, _) = db
+        .ingest_fox_game(
+            "fox_9001",
+            sgf,
+            "野狐下载",
+            "fox_9001.sgf".into(),
+            kata_core::Ruleset::Chinese,
+        )
+        .unwrap();
+    assert_eq!(gid1, gid2);
+
+    // Trashing removes the game from lookup_fox_chessid and list_fox_chessids.
+    db.trash_game(gid1).unwrap();
+    assert_eq!(db.lookup_fox_chessid("fox_9001").unwrap(), None);
+    assert!(!db.list_fox_chessids().unwrap().contains("fox_9001"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

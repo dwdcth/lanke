@@ -327,7 +327,7 @@ pub struct KataApp {
     coach_shutdown: Arc<std::sync::atomic::AtomicBool>,
     pub ui: AppUiState,
     /// Board view model snapshot computed in `ui` for `paint`.
-    board_vm: BoardViewModel,
+    board_vm: Arc<BoardViewModel>,
     /// SGF path given on the command line, loaded on the first frame.
     start_sgf: Option<PathBuf>,
     sound: SoundPlayer,
@@ -350,7 +350,7 @@ impl KataApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut controller = AppController::new(config);
         controller.records.db_async_import = true;
-        let board_vm = BoardViewModel::build(&controller);
+        let board_vm = Arc::new(BoardViewModel::build(&controller));
         Self {
             controller,
             tx,
@@ -906,6 +906,7 @@ impl KataApp {
             || self.controller.fox.downloading
             || self.controller.records.db_importing
             || self.controller.records.db_location_busy
+            || self.controller.records.db_opening
             || self.controller.records.translating
             || self.ui.modals.settings.download.running
             || self.controller.assessment.scan.active
@@ -1563,10 +1564,19 @@ impl KataApp {
                                     if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                         break;
                                     }
-                                    if page > 1 {
-                                        std::thread::sleep(Duration::from_millis(120));
+                                    if page > 1
+                                        && !kata_engine::sleep_interruptible(
+                                            kata_engine::fox_polite_delay(page as usize),
+                                            &job.cancel,
+                                        )
+                                    {
+                                        break;
                                     }
-                                    match client.fetch_qipu_search_page(&keyword, page) {
+                                    match client.fetch_qipu_search_page_with_retry(
+                                        &keyword,
+                                        page,
+                                        &job.cancel,
+                                    ) {
                                         Ok((entries, has_more)) => {
                                             let is_last = !has_more || page == 20;
                                             bus.send(AppMsg::FoxSearchBatch {
@@ -1905,6 +1915,52 @@ impl KataApp {
             }
         }
 
+        if let Some((epoch, dir, bundled)) = self.controller.records.pending_db_open.take()
+            && let Some(bus) = self.bus.clone()
+        {
+            let bus_err = bus.clone();
+            let spawned = std::thread::Builder::new()
+                .name("db-open".into())
+                .spawn(move || {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut seeded = false;
+                        if let Some(bundle_dir) = bundled.as_deref() {
+                            match kata_db::seed_db_from_bundle_if_empty(&dir, bundle_dir) {
+                                Ok(s) => seeded = s,
+                                Err(e) => return Err(e.to_string()),
+                            }
+                        }
+                        kata_db::GoDatabase::open(&dir)
+                            .map(|db| (seeded, Arc::new(db)))
+                            .map_err(|e| e.to_string())
+                    }));
+                    match res {
+                        Ok(Ok((seeded, db))) => bus.send(AppMsg::DbOpened {
+                            epoch,
+                            seeded,
+                            result: Ok(db),
+                        }),
+                        Ok(Err(e)) => bus.send(AppMsg::DbOpened {
+                            epoch,
+                            seeded: false,
+                            result: Err(e),
+                        }),
+                        Err(_) => bus.send(AppMsg::DbOpened {
+                            epoch,
+                            seeded: false,
+                            result: Err("database open worker panicked".into()),
+                        }),
+                    }
+                });
+            if let Err(e) = spawned {
+                bus_err.send(AppMsg::DbOpened {
+                    epoch,
+                    seeded: false,
+                    result: Err(format!("failed to spawn db-open thread: {e}")),
+                });
+            }
+        }
+
         if let Some(job) = self.controller.fox.pending_download_job.take() {
             if let Some(bus) = self.bus.clone() {
                 let epoch = job.epoch;
@@ -1915,61 +1971,106 @@ impl KataApp {
                     .spawn(move || {
                         let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let client = kata_engine::FoxClient::new();
-                            let lib = kata_core::RecordLibrary::new(job.library_root);
                             let mut done = 0usize;
                             let mut skipped = 0usize;
                             let mut failed = 0usize;
+                            let mut consecutive_rate_limits = 0usize;
                             let mut failed_ids: Vec<String> = Vec::new();
                             let mut last_err: Option<String> = None;
                             let mut net_calls = 0usize;
+                            let mut pending_chessids: Vec<String> = Vec::new();
+                            let mut last_emit = Instant::now();
                             for entry in &job.entries {
                                 if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                     break;
                                 }
-                                let suffix = format!("_{}.sgf", entry.chessid);
-                                let exact = format!("fox_{}.sgf", entry.chessid);
-                                if let Some(existing) = job
-                                    .existing_names
-                                    .iter()
-                                    .find(|n| *n == &exact || n.ends_with(&suffix))
+                                if let Ok(Some((gid, ed))) =
+                                    job.db.lookup_fox_chessid(&entry.chessid)
                                 {
                                     skipped += 1;
-                                    bus.send(AppMsg::FoxDownloadProgress {
-                                        epoch,
-                                        done,
-                                        total,
-                                        skipped,
-                                        failed,
-                                        saved_name: (job.open_after && total == 1)
-                                            .then(|| existing.clone()),
-                                        open_after: job.open_after && total == 1,
-                                        finished: false,
-                                        error: None,
-                                    });
+                                    pending_chessids.push(entry.chessid.clone());
+                                    if job.open_after && total == 1 {
+                                        bus.send(AppMsg::FoxDownloadProgress {
+                                            epoch,
+                                            done,
+                                            total,
+                                            skipped,
+                                            failed,
+                                            saved_game: Some((gid, ed)),
+                                            saved_chessids: std::mem::take(&mut pending_chessids),
+                                            open_after: true,
+                                            finished: false,
+                                            error: None,
+                                        });
+                                        last_emit = Instant::now();
+                                    } else if total == 1
+                                        || last_emit.elapsed() >= Duration::from_millis(150)
+                                    {
+                                        bus.send(AppMsg::FoxDownloadProgress {
+                                            epoch,
+                                            done,
+                                            total,
+                                            skipped,
+                                            failed,
+                                            saved_game: None,
+                                            saved_chessids: std::mem::take(&mut pending_chessids),
+                                            open_after: false,
+                                            finished: false,
+                                            error: None,
+                                        });
+                                        last_emit = Instant::now();
+                                    }
                                     continue;
                                 }
-                                if net_calls > 0 {
-                                    std::thread::sleep(Duration::from_millis(120));
+                                if net_calls > 0
+                                    && !kata_engine::sleep_interruptible(
+                                        kata_engine::fox_polite_delay(net_calls),
+                                        &job.cancel,
+                                    )
+                                {
+                                    break;
                                 }
                                 net_calls += 1;
                                 let filename = kata_engine::safe_fox_filename(entry);
-                                match client.fetch_sgf(&entry.chessid).and_then(|raw| {
-                                    kata_engine::normalize_fox_sgf(&raw, Some(entry))
-                                }) {
-                                    Ok(sgf) => match lib.save(&filename, &sgf, encoding_rs::UTF_8) {
-                                        Ok(()) => {
+                                match client
+                                    .fetch_sgf_with_retry(&entry.chessid, &job.cancel)
+                                    .and_then(|raw| kata_engine::normalize_fox_sgf(&raw, Some(entry)))
+                                {
+                                    Ok(sgf) => match job.db.ingest_fox_game(
+                                        &entry.chessid,
+                                        &sgf,
+                                        &job.fox_collection,
+                                        filename,
+                                        job.default_ruleset.clone(),
+                                    ) {
+                                        Ok((gid, ed, _)) => {
                                             done += 1;
-                                            bus.send(AppMsg::FoxDownloadProgress {
-                                                epoch,
-                                                done,
-                                                total,
-                                                skipped,
-                                                failed,
-                                                saved_name: Some(filename),
-                                                open_after: job.open_after && total == 1,
-                                                finished: false,
-                                                error: None,
-                                            });
+                                            consecutive_rate_limits = 0;
+                                            if done % 25 == 0 {
+                                                let _ = job.db.persist();
+                                            }
+                                            pending_chessids.push(entry.chessid.clone());
+                                            if (job.open_after && total == 1)
+                                                || total == 1
+                                                || last_emit.elapsed() >= Duration::from_millis(150)
+                                            {
+                                                bus.send(AppMsg::FoxDownloadProgress {
+                                                    epoch,
+                                                    done,
+                                                    total,
+                                                    skipped,
+                                                    failed,
+                                                    saved_game: (job.open_after && total == 1)
+                                                        .then_some((gid, ed)),
+                                                    saved_chessids: std::mem::take(
+                                                        &mut pending_chessids,
+                                                    ),
+                                                    open_after: job.open_after && total == 1,
+                                                    finished: false,
+                                                    error: None,
+                                                });
+                                                last_emit = Instant::now();
+                                            }
                                         }
                                         Err(e) => {
                                             failed += 1;
@@ -1977,38 +2078,70 @@ impl KataApp {
                                                 failed_ids.push(entry.chessid.clone());
                                             }
                                             last_err = Some(e.to_string());
+                                            if total == 1
+                                                || last_emit.elapsed() >= Duration::from_millis(150)
+                                            {
+                                                bus.send(AppMsg::FoxDownloadProgress {
+                                                    epoch,
+                                                    done,
+                                                    total,
+                                                    skipped,
+                                                    failed,
+                                                    saved_game: None,
+                                                    saved_chessids: std::mem::take(
+                                                        &mut pending_chessids,
+                                                    ),
+                                                    open_after: false,
+                                                    finished: false,
+                                                    error: last_err.clone(),
+                                                });
+                                                last_emit = Instant::now();
+                                            }
+                                        }
+                                    },
+                                    Err(e) => {
+                                        let msg = e.to_string();
+                                        let is_rl = kata_engine::is_fox_rate_limited_error(&msg);
+                                        failed += 1;
+                                        if failed_ids.len() < 5 {
+                                            failed_ids.push(entry.chessid.clone());
+                                        }
+                                        if is_rl {
+                                            consecutive_rate_limits += 1;
+                                        } else {
+                                            consecutive_rate_limits = 0;
+                                        }
+                                        last_err = Some(msg);
+                                        if total == 1
+                                            || last_emit.elapsed() >= Duration::from_millis(150)
+                                        {
                                             bus.send(AppMsg::FoxDownloadProgress {
                                                 epoch,
                                                 done,
                                                 total,
                                                 skipped,
                                                 failed,
-                                                saved_name: None,
+                                                saved_game: None,
+                                                saved_chessids: std::mem::take(
+                                                    &mut pending_chessids,
+                                                ),
                                                 open_after: false,
                                                 finished: false,
                                                 error: last_err.clone(),
                                             });
+                                            last_emit = Instant::now();
                                         }
-                                    },
-                                    Err(e) => {
-                                        failed += 1;
-                                        if failed_ids.len() < 5 {
-                                            failed_ids.push(entry.chessid.clone());
+                                        if consecutive_rate_limits >= 3 {
+                                            last_err = Some(
+                                                "野狐服务器限流 (HTTP 429)，已自动暂停，请稍后再试 / FoxWQ rate limited (HTTP 429), paused automatically".into(),
+                                            );
+                                            break;
                                         }
-                                        last_err = Some(e.to_string());
-                                        bus.send(AppMsg::FoxDownloadProgress {
-                                            epoch,
-                                            done,
-                                            total,
-                                            skipped,
-                                            failed,
-                                            saved_name: None,
-                                            open_after: false,
-                                            finished: false,
-                                            error: last_err.clone(),
-                                        });
                                     }
                                 }
+                            }
+                            if done > 0 {
+                                let _ = job.db.persist();
                             }
                             let final_err = if !failed_ids.is_empty() {
                                 Some(format!(
@@ -2025,7 +2158,8 @@ impl KataApp {
                                 total,
                                 skipped,
                                 failed,
-                                saved_name: None,
+                                saved_game: None,
+                                saved_chessids: pending_chessids,
                                 open_after: false,
                                 finished: true,
                                 error: final_err,
@@ -2038,7 +2172,8 @@ impl KataApp {
                                 total,
                                 skipped: 0,
                                 failed: total,
-                                saved_name: None,
+                                saved_game: None,
+                                saved_chessids: Vec::new(),
                                 open_after: false,
                                 finished: true,
                                 error: Some("野狐下载线程异常退出".into()),
@@ -2199,6 +2334,7 @@ impl App for KataApp {
                     sink_bus.send(AppMsg::Engine { epoch, event });
                 }));
             self.bus = Some(bus);
+            self.controller.records.db_async_open = true;
         }
         if self.waker.is_none() {
             self.waker = Some(app.waker());
@@ -2390,7 +2526,8 @@ impl App for KataApp {
                     total,
                     skipped,
                     failed,
-                    saved_name,
+                    saved_game,
+                    saved_chessids,
                     open_after,
                     finished,
                     error,
@@ -2401,11 +2538,19 @@ impl App for KataApp {
                         total,
                         skipped,
                         failed,
-                        saved_name,
+                        saved_game,
+                        saved_chessids,
                         open_after,
                         finished,
                         error,
                     );
+                }
+                AppMsg::DbOpened {
+                    epoch,
+                    seeded,
+                    result,
+                } => {
+                    self.controller.on_db_opened(epoch, seeded, result);
                 }
                 AppMsg::DbImportFinished {
                     epoch,
@@ -2477,7 +2622,9 @@ impl App for KataApp {
                             );
                             ds.last_summary = None;
                             ds.last_error = Some(msg.clone());
-                            self.controller.status_message = msg;
+                            if !silent {
+                                self.controller.status_message = msg;
+                            }
                         }
                     }
                 }
@@ -2571,8 +2718,8 @@ impl App for KataApp {
         // M9-47 zen mode: 1 hides the right studio panel (board spans the
         // window), 2 reduces to a centered, enlarged board only.
         let zen = self.ui.zen_mode;
-        let vm = BoardViewModel::build(&self.controller);
-        self.board_vm = vm.clone();
+        let vm = Arc::new(BoardViewModel::build(&self.controller));
+        self.board_vm = Arc::clone(&vm);
         let background = ui.theme().background;
         let mut sidebar_w = self.sidebar_w;
         self.controller.begin_deferred_frame();
@@ -2595,7 +2742,7 @@ impl App for KataApp {
                                 crate::views::board::declare(
                                     ui,
                                     &mut self.controller,
-                                    vm.clone(),
+                                    &vm,
                                     &mut self.ui.board,
                                 );
                                 controls::playback::playback_bar(
@@ -2614,7 +2761,7 @@ impl App for KataApp {
                         crate::views::board::declare(
                             ui,
                             &mut self.controller,
-                            vm.clone(),
+                            &vm,
                             &mut self.ui.board,
                         );
                         controls::playback::playback_bar(ui, &mut self.controller, &mut self.ui);
@@ -2636,7 +2783,7 @@ impl App for KataApp {
                                 crate::views::board::declare(
                                     ui,
                                     &mut self.controller,
-                                    vm.clone(),
+                                    &vm,
                                     &mut self.ui.board,
                                 );
                             });
@@ -2813,5 +2960,28 @@ mod tests {
             probe.shortcut_open,
             "desktop shortcut dialog should open after onboarding"
         );
+    }
+
+    #[test]
+    fn test_hover_does_not_bump_tree_view_rev() {
+        let mut cfg = Config::default();
+        cfg.engine.katago = "/nonexistent/katago".into();
+        let mut ctrl = AppController::new(cfg);
+        let b0 = ctrl.board_rev;
+        let t0 = ctrl.tree_view_rev;
+        ctrl.set_hover_coord(Some(kata_core::Coord::new(3, 3)));
+        assert!(ctrl.board_rev > b0);
+        assert_eq!(ctrl.tree_view_rev, t0, "hover must not invalidate tree/report cache");
+
+        ctrl.dispatch(crate::actions::UserAction::PlayIntersection(
+            kata_core::Coord::new(3, 3),
+        ));
+        ctrl.dispatch(crate::actions::UserAction::PlayIntersection(
+            kata_core::Coord::new(15, 15),
+        ));
+        let t1 = ctrl.tree_view_rev;
+        let cur = ctrl.game.current;
+        ctrl.dispatch(crate::actions::UserAction::ToggleCollapseBranch(cur));
+        assert!(ctrl.tree_view_rev > t1, "collapse must invalidate tree cache");
     }
 }
