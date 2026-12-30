@@ -920,6 +920,7 @@ impl AppController {
             } => self.save_current_to_db(collection_name, label),
             UserAction::ImportPathsToDb(paths) => self.import_paths_to_db(&paths),
             UserAction::MigrateLegacyRecordsToDb => self.migrate_legacy_records_to_db(),
+            UserAction::MergeBundledSeedDb => self.merge_bundled_seed_db(),
             UserAction::TrashDbGame(id) => self.trash_db_game(id),
             UserAction::RestoreDbGame(id) => self.restore_db_game(id),
             UserAction::PurgeDbGame(id) => self.purge_db_game(id),

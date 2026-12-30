@@ -133,6 +133,9 @@ pub struct RecordsControllerState {
     // --- Phase 6 deep L2 stats & background single-engine backfill queue ---
     pub db_player_l2_deep: Option<kata_db::PlayerL2DeepStats>,
     pub l2_backfill: DbL2BackfillState,
+    // --- Bundled DB merge offer & inline player recent games ---
+    pub bundled_seed_available: bool,
+    pub db_player_recent_games: Vec<kata_db::GameListItem>,
 }
 
 impl Default for RecordsControllerState {
@@ -186,6 +189,8 @@ impl Default for RecordsControllerState {
             db_player_game_stats: None,
             db_player_l2_deep: None,
             l2_backfill: DbL2BackfillState::default(),
+            bundled_seed_available: false,
+            db_player_recent_games: Vec::new(),
         }
     }
 }
@@ -269,6 +274,10 @@ impl AppController {
         if let Ok(stats) = db.stats() {
             self.records.db_stats = stats;
         }
+        self.records.bundled_seed_available = self.records.dir_override.is_none()
+            && kata_engine::local::find_bundled_seed_db().is_some()
+            && self.records.db_stats.total_games < 10_000
+            && !db.is_bundled_seed_merged();
         self.records.db_players = db.list_players(&self.records.db_player_query, 150);
         self.refresh_player_analytics();
     }
@@ -315,12 +324,20 @@ impl AppController {
             self.records.db_player_trend = bundle.trend;
             self.records.db_player_game_stats = Some(bundle.game_stats);
             self.records.db_player_l2_deep = Some(bundle.l2_deep);
+            self.records.db_player_recent_games = db
+                .list_games(&kata_db::GameQuery {
+                    player_id: Some(pid),
+                    limit: 15,
+                    ..kata_db::GameQuery::default()
+                })
+                .unwrap_or_default();
         } else {
             self.records.db_player_h2h = None;
             self.records.db_player_openings.clear();
             self.records.db_player_trend.clear();
             self.records.db_player_game_stats = None;
             self.records.db_player_l2_deep = None;
+            self.records.db_player_recent_games.clear();
         }
     }
 
@@ -375,11 +392,57 @@ impl AppController {
     }
 
     pub(crate) fn filter_db_by_player(&mut self, player_id: Option<u32>) {
-        if self.records.db_filter_player != player_id {
+        if player_id.is_some() {
+            self.records.db_filter_collection = None;
+            self.records.db_filter_opening = None;
+            self.records.db_filter_commented = false;
+            self.records.db_filter_board = None;
+            self.records.db_query_text.clear();
+        } else if self.records.db_filter_player != player_id {
             self.records.db_filter_opening = None;
         }
         self.records.db_filter_player = player_id;
         self.refresh_db();
+    }
+
+    pub(crate) fn merge_bundled_seed_db(&mut self) {
+        if self.records.dir_override.is_some() {
+            return;
+        }
+        let Some(bundled) = kata_engine::local::find_bundled_seed_db() else {
+            return;
+        };
+        let dir = self.records_db_dir();
+        // Release active `fjall` & `.lanke.lock` handles before swapping directories.
+        self.records.db = None;
+        match kata_db::merge_user_db_onto_bundled(&dir, &bundled) {
+            Ok(rep) => {
+                self.records.last_error = None;
+                self.refresh_db();
+                self.refresh_db_players();
+                self.dojo.db_total_all = rep.total_dojo as usize;
+                if self.dojo.use_db_source {
+                    self.refresh_dojo_db();
+                }
+                self.set_status_bi(
+                    format!(
+                        "已合并内置棋谱库（共 {} 局 / {} 题，保留原有 {} 局）",
+                        rep.total_games, rep.total_dojo, rep.preserved_games
+                    ),
+                    format!(
+                        "Merged bundled DB ({} games / {} dojo, preserved {} existing games)",
+                        rep.total_games, rep.total_dojo, rep.preserved_games
+                    ),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(
+                    format!("合并内置棋谱库失败: {e}"),
+                    format!("Failed to merge bundled DB: {e}"),
+                );
+            }
+        }
     }
 
     // --- Phase 6 background single-engine KataGo L2 backfill queue ---
@@ -2505,12 +2568,23 @@ mod db_tests {
         assert_eq!(ctrl.records.db_player_h2h.as_ref().unwrap().total_games, 1);
         ctrl.dispatch(UserAction::CalibrateDbStyleBaseline);
 
-        // Opening filter narrows DB game list; switching player clears it (P1-5).
+        // Opening filter narrows DB game list; switching player clears stale filters (P1-5).
         let op = ctrl.records.db_player_openings[0].opening_code;
         ctrl.dispatch(UserAction::SetDbFilterOpening(Some(op)));
         assert!(ctrl.records.db_items.iter().all(|it| it.meta.opening_code == op));
+        ctrl.records.db_filter_collection = Some(999);
+        ctrl.records.db_filter_board = Some(9);
+        ctrl.records.db_filter_commented = true;
+        ctrl.records.db_query_text = "stale-query".into();
+        ctrl.dispatch(UserAction::SelectDbPlayer(Some(28)));
+        assert!(!ctrl.records.db_player_recent_games.is_empty());
         ctrl.dispatch(UserAction::FilterDbByPlayer(Some(28)));
         assert_eq!(ctrl.records.db_filter_opening, None);
+        assert_eq!(ctrl.records.db_filter_collection, None);
+        assert_eq!(ctrl.records.db_filter_board, None);
+        assert!(!ctrl.records.db_filter_commented);
+        assert!(ctrl.records.db_query_text.is_empty());
+        assert!(!ctrl.records.db_items.is_empty());
 
         // Empty due review path sets status cleanly without opening a problem.
         ctrl.dojo.active_db_dojo_id = None;

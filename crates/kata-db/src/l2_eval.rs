@@ -91,6 +91,18 @@ pub struct L2StylePatch {
     pub top1_match_ratio: f32,
 }
 
+impl Default for L2StylePatch {
+    fn default() -> Self {
+        Self {
+            avg_delta_stdev: f32::NAN,
+            opening_acpl: f32::NAN,
+            middlegame_acpl: f32::NAN,
+            endgame_acpl: f32::NAN,
+            top1_match_ratio: f32::NAN,
+        }
+    }
+}
+
 #[derive(Default)]
 struct SideL2Accum {
     open_loss_sum: f64,

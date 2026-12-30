@@ -1159,5 +1159,9 @@
   "style:l2_top1": "KI Top-1",
   "style:l2_est_rank": "Schätz.",
   "style:l2_comeback": "Aufhol./Versp.",
-  "style:l2_solidity": "Festigkeit"
+  "style:l2_solidity": "Festigkeit",
+  "records:db_bundled_banner": "Integrierte Partie- & Dojo-Datenbank erkannt ({n} lokal) — unter Beibehaltung eigener Partien zusammenführen",
+  "records:db_bundled_merge_btn": "Integrierte DB zusammenführen",
+  "records:db_player_view_games": "Alle Partien ansehen ({n})",
+  "records:db_player_recent_games": "Letzte Partien"
 }

@@ -1159,5 +1159,9 @@
   "style:l2_top1": "AI一致",
   "style:l2_est_rank": "推定",
   "style:l2_comeback": "逆転/逆転負",
-  "style:l2_solidity": "確定度"
+  "style:l2_solidity": "確定度",
+  "records:db_bundled_banner": "内蔵の棋譜・詰碁データベースを検出しました（現在 {n} 局）。既存の棋譜を保持したまま統合できます",
+  "records:db_bundled_merge_btn": "内蔵DBを統合",
+  "records:db_player_view_games": "全対局を表示 ({n})",
+  "records:db_player_recent_games": "最近の対局"
 }

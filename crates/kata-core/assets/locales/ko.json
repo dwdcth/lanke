@@ -1159,5 +1159,9 @@
   "style:l2_top1": "AI일치",
   "style:l2_est_rank": "추정",
   "style:l2_comeback": "역전/역전패",
-  "style:l2_solidity": "정형도"
+  "style:l2_solidity": "정형도",
+  "records:db_bundled_banner": "내장 기보·사활 데이터베이스가 감지되었습니다 (현재 {n}국). 기존 기보를 유지하며 병합할 수 있습니다",
+  "records:db_bundled_merge_btn": "내장 DB 병합",
+  "records:db_player_view_games": "전체 대국 보기 ({n})",
+  "records:db_player_recent_games": "최근 대국"
 }

@@ -361,6 +361,7 @@ pub enum UserAction {
     },
     ImportPathsToDb(Vec<PathBuf>),
     MigrateLegacyRecordsToDb,
+    MergeBundledSeedDb,
     TrashDbGame(u64),
     RestoreDbGame(u64),
     PurgeDbGame(u64),

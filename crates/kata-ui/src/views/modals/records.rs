@@ -223,6 +223,47 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     });
                 }
 
+                // Bundled DB merge offer banner when an existing non-empty local DB
+                // prevented automatic first-launch seeding.
+                if ctrl.records.bundled_seed_available {
+                    let banner_txt = tr_format(
+                        lang,
+                        "records:db_bundled_banner",
+                        &[(
+                            "n",
+                            FmtArg::Int(ctrl.records.db_stats.total_games as i64),
+                        )],
+                    );
+                    ui.container(
+                        Style::row()
+                            .w_fill()
+                            .px(10)
+                            .py(8)
+                            .gap(8)
+                            .items_center()
+                            .bg(t.accent.alpha(0.12))
+                            .border(1, t.accent.alpha(0.45))
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(banner_txt)
+                            .selectable()
+                            .text_sm()
+                            .text_color(t.foreground)
+                            .truncate();
+                        ui.spacer();
+                        if ui
+                            .button(tr_ui(lang, "records:db_bundled_merge_btn"))
+                            .small()
+                            .primary()
+                            .disabled(is_importing)
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::MergeBundledSeedDb);
+                        }
+                    });
+                }
+
                 // Segmented view switch: Library (0) | Trash (1) | FoxWQ (2) | Collections (3).
                 let mut tab = state.modals.records.tab;
                 let db_active = ctrl
@@ -1375,13 +1416,17 @@ fn db_players_tab(
                 });
             });
         state.modals.records.selected_player_row = selected;
-        if pending_compare.is_none()
-            && pending_filter.is_none()
-            && let Some(idx) = table_resp.activated().or(selected)
-            && let Some(entry) = players.get(idx)
-            && sel_pid != Some(entry.entity.player_id)
-        {
-            pending_select = Some(entry.entity.player_id);
+        if pending_compare.is_none() && pending_filter.is_none() {
+            if let Some(idx) = table_resp.activated()
+                && let Some(entry) = players.get(idx)
+            {
+                pending_filter = Some(entry.entity.player_id);
+            } else if let Some(idx) = selected
+                && let Some(entry) = players.get(idx)
+                && sel_pid != Some(entry.entity.player_id)
+            {
+                pending_select = Some(entry.entity.player_id);
+            }
         }
     }
 
@@ -1393,6 +1438,8 @@ fn db_players_tab(
         ctrl.dispatch(UserAction::CompareDbPlayer(next));
     }
     if let Some(pid) = pending_filter {
+        state.modals.records.search.clear();
+        state.modals.records.search_dirty_since = None;
         state.modals.records.tab = 0;
         state.modals.records.selected_library = None;
         ctrl.dispatch(UserAction::FilterDbByPlayer(Some(pid)));
@@ -1490,6 +1537,19 @@ fn db_players_tab(
             ],
         );
 
+        let total_player_games = players
+            .iter()
+            .find(|e| e.entity.player_id == prof.player_id)
+            .map(|e| e.game_count)
+            .unwrap_or_else(|| u64::from(prof.games_scanned));
+        let view_games_lbl = tr_format(
+            lang,
+            "records:db_player_view_games",
+            &[("n", FmtArg::Int(total_player_games as i64))],
+        );
+        let mut pending_view_all: Option<u32> = None;
+        let mut pending_open_recent: Option<(u64, u16)> = None;
+
         ui.container(
             Style::column()
                 .w_fill()
@@ -1514,6 +1574,9 @@ fn db_players_tab(
                 };
                 ui.text(header).selectable().text_sm().font_semibold().truncate();
                 ui.spacer();
+                if ui.button(&view_games_lbl).small().primary().clicked() {
+                    pending_view_all = Some(prof.player_id);
+                }
                 if ctrl.records.l2_backfill.active {
                     ui.spinner();
                     let run_lbl = tr_format(
@@ -1829,8 +1892,12 @@ fn db_players_tab(
                     });
                 });
                 if let Some(op_code) = jump_opening {
+                    state.modals.records.search.clear();
+                    state.modals.records.search_dirty_since = None;
                     state.modals.records.tab = 0;
                     state.modals.records.selected_library = None;
+                    ctrl.records.db_filter_collection = None;
+                    ctrl.records.db_query_text.clear();
                     ctrl.records.db_filter_player = Some(prof.player_id);
                     ctrl.dispatch(UserAction::SetDbFilterOpening(Some(op_code)));
                 }
@@ -1865,7 +1932,109 @@ fn db_players_tab(
                     );
                 });
             }
+
+            // Inline Recent Games list (kept BELOW the Career Trend sparkline).
+            let recent = ctrl.records.db_player_recent_games.clone();
+            if !recent.is_empty() {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "records:db_player_recent_games"))
+                        .text_sm()
+                        .font_semibold();
+                    ui.spacer();
+                    if total_player_games > recent.len() as u64
+                        && ui.button(&view_games_lbl).small().ghost().clicked()
+                    {
+                        pending_view_all = Some(prof.player_id);
+                    }
+                });
+                let col_date = tr_ui(lang, "records:db_col_date");
+                let col_match = tr_ui(lang, "records:col_players");
+                let col_res = tr_ui(lang, "records:col_tags");
+                let col_ev = tr_ui(lang, "records:col_note");
+                let tip_open = tr_ui(lang, "records:open");
+                let cols = [
+                    TableColumn::new(&col_date).w(86.0),
+                    TableColumn::new(&col_match),
+                    TableColumn::new(&col_res).w(72.0),
+                    TableColumn::new(&col_ev).w(120.0),
+                    TableColumn::new("").w(44.0),
+                ];
+                let row_h = 30.0;
+                let tbl_h = ((recent.len() as f32) * row_h + 32.0).clamp(92.0, 220.0);
+                let mut recent_sel: Option<usize> = None;
+                let recent_resp = ui
+                    .table(&cols, recent.len())
+                    .h(tbl_h)
+                    .row_height(row_h)
+                    .selected(&mut recent_sel)
+                    .show(|row, idx| {
+                        let item = &recent[idx];
+                        let m = &item.meta;
+                        let date_str = if m.played_date > 0 {
+                            let y = m.played_date / 10_000;
+                            let mo = (m.played_date / 100) % 100;
+                            let d = m.played_date % 100;
+                            format!("{y:04}-{mo:02}-{d:02}")
+                        } else {
+                            "-".to_string()
+                        };
+                        let matchup = match (m.pb_raw.trim(), m.pw_raw.trim()) {
+                            ("", "") => format!("#{}", m.game_id),
+                            (b, w) => format!("{b} vs {w}"),
+                        };
+                        let res = if m.result_raw.trim().is_empty() {
+                            "-"
+                        } else {
+                            m.result_raw.trim()
+                        };
+                        let ev = if !m.event.trim().is_empty() {
+                            m.event.trim()
+                        } else if !m.game_name.trim().is_empty() {
+                            m.game_name.trim()
+                        } else {
+                            "-"
+                        };
+                        row.text(date_str).text_sm().mono().muted();
+                        row.text(matchup).text_sm().truncate();
+                        row.text(res).text_sm().mono();
+                        row.text(ev).text_sm().muted().truncate();
+                        row.cell(|ui| {
+                            ui.key(format!("pl-rg-{}", m.game_id), |ui| {
+                                if ui
+                                    .button("")
+                                    .icon(IconName::FolderOpen)
+                                    .small()
+                                    .ghost()
+                                    .tooltip(&tip_open)
+                                    .clicked()
+                                {
+                                    pending_open_recent = Some((m.game_id, item.edition_id));
+                                }
+                            });
+                        });
+                    });
+                if pending_open_recent.is_none()
+                    && let Some(idx) = recent_resp.activated()
+                    && let Some(item) = recent.get(idx)
+                {
+                    pending_open_recent = Some((item.meta.game_id, item.edition_id));
+                }
+            }
         });
+
+        if let Some((game_id, edition_id)) = pending_open_recent {
+            ctrl.dispatch(UserAction::OpenDbGame {
+                game_id,
+                edition_id,
+            });
+            ui.close_dialog(DLG_RECORDS);
+        } else if let Some(pid) = pending_view_all {
+            state.modals.records.search.clear();
+            state.modals.records.search_dirty_since = None;
+            state.modals.records.tab = 0;
+            state.modals.records.selected_library = None;
+            ctrl.dispatch(UserAction::FilterDbByPlayer(Some(pid)));
+        }
     }
 }
 

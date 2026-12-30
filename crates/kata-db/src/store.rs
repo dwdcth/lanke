@@ -569,6 +569,14 @@ impl GoDatabase {
             .is_some_and(|v| v.as_ref() == [1u8])
     }
 
+    pub fn is_bundled_seed_merged(&self) -> bool {
+        self.ks_sys
+            .get(sys_meta_key("bundled_db_merged_v1"))
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.as_ref() == [1u8])
+    }
+
     pub fn mark_legacy_migrated(&self) -> DbResult<()> {
         let _g = self.lock_write();
         self.ks_sys
@@ -3338,4 +3346,278 @@ pub fn seed_db_from_bundle_if_empty(target_dir: &Path, bundled_dir: &Path) -> Db
     }
 
     Ok(true)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MergeBundledReport {
+    pub preserved_games: usize,
+    pub preserved_dojo: usize,
+    pub total_games: u64,
+    pub total_dojo: u64,
+}
+
+fn read_l2_patch_from_player_games(
+    db: &GoDatabase,
+    player_id: u32,
+    played_date: u32,
+    is_white: bool,
+    game_id: u64,
+) -> crate::l2_eval::L2StylePatch {
+    if player_id == UNKNOWN_PLAYER_ID {
+        return crate::l2_eval::L2StylePatch::default();
+    }
+    let key = player_game_key(player_id, played_date, is_white, game_id);
+    db.ks_player_games
+        .get(key)
+        .ok()
+        .flatten()
+        .and_then(|raw| postcard::from_bytes::<PerGameStyleVec>(&raw).ok())
+        .map(|sv| crate::l2_eval::L2StylePatch {
+            avg_delta_stdev: sv.avg_delta_stdev,
+            opening_acpl: sv.opening_acpl,
+            middlegame_acpl: sv.middlegame_acpl,
+            endgame_acpl: sv.endgame_acpl,
+            top1_match_ratio: sv.top1_match_ratio,
+        })
+        .unwrap_or_default()
+}
+
+/// Losslessly merge an existing user database at `target_dir` onto a fresh copy
+/// of the bundled seed database at `bundled_dir`, preserving user collections,
+/// game editions, coach JSON, AI evals, translations, trashed state, dojo packs,
+/// and dojo SRS progress.
+pub fn merge_user_db_onto_bundled(
+    target_dir: &Path,
+    bundled_dir: &Path,
+) -> DbResult<MergeBundledReport> {
+    if !bundled_dir.join("version").is_file() || !bundled_dir.join("keyspaces").is_dir() {
+        return Err(DbError::Invalid(format!(
+            "invalid bundled db dir: {}",
+            bundled_dir.display()
+        )));
+    }
+    if target_dir.exists()
+        && let (Ok(t_canon), Ok(b_canon)) = (
+            std::fs::canonicalize(target_dir),
+            std::fs::canonicalize(bundled_dir),
+        )
+        && t_canon == b_canon
+    {
+        return Err(DbError::Invalid(
+            "target_dir and bundled_dir must be distinct".to_string(),
+        ));
+    }
+
+    if !target_dir.exists() || !target_dir.join("version").is_file() {
+        seed_db_from_bundle_if_empty(target_dir, bundled_dir)?;
+        let db = GoDatabase::open(target_dir)?;
+        db.ks_sys
+            .insert(sys_meta_key("bundled_db_merged_v1"), [1u8])?;
+        let st = db.stats()?;
+        db.persist()?;
+        return Ok(MergeBundledReport {
+            preserved_games: 0,
+            preserved_dojo: 0,
+            total_games: st.total_games,
+            total_dojo: st.total_dojo_problems,
+        });
+    }
+
+    let parent = match target_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+
+    let staging = parent.join(format!(".db_merge_tmp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+
+    if let Err(e) = copy_db_tree_no_locks(bundled_dir, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+
+    let merge_res: DbResult<MergeBundledReport> = (|| {
+        let old_db = GoDatabase::open(target_dir)?;
+        let new_db = GoDatabase::open(&staging)?;
+
+        let mut coll_map: HashMap<u32, u32> = HashMap::new();
+        for c in old_db.list_collections() {
+            let new_cid = new_db.create_or_get_collection(&c.name, c.kind)?;
+            coll_map.insert(c.id, new_cid);
+        }
+
+        let mut preserved_games = 0usize;
+        let old_metas: Vec<GameMeta> = old_db
+            .ks_meta
+            .iter()
+            .filter_map(|g| g.into_inner().ok())
+            .filter_map(|(_k, v)| postcard::from_bytes::<GameMeta>(&v).ok())
+            .collect();
+
+        for meta in old_metas {
+            let editions = old_db.list_editions(meta.game_id)?;
+            let mut target_gid: Option<u64> = None;
+            let mut linked_cids: HashSet<u32> = HashSet::new();
+            let mut first_pg: Option<PreparedGame> = None;
+
+            for ed_sum in editions {
+                let Some(ed) = old_db.get_game_edition(meta.game_id, ed_sum.edition_id)? else {
+                    continue;
+                };
+                let sgf_str = String::from_utf8_lossy(&ed.utf8_sgf);
+                let Ok(tree) = kata_core::parse_sgf(&sgf_str) else {
+                    continue;
+                };
+                let pg = PreparedGame::from_tree(
+                    &tree,
+                    &ed.utf8_sgf,
+                    sgf_str.into_owned(),
+                    meta.source,
+                    ed.source_label.clone(),
+                );
+                let mapped_cid = ed
+                    .collection_id
+                    .and_then(|old_cid| coll_map.get(&old_cid).copied());
+                if let Some(mc) = mapped_cid {
+                    linked_cids.insert(mc);
+                }
+                if first_pg.is_none() {
+                    first_pg = Some(pg.clone());
+                }
+                let out = new_db.ingest_game(pg, mapped_cid)?;
+                let gid = match out {
+                    IngestOutcome::Inserted(id)
+                    | IngestOutcome::DedupRaw(id)
+                    | IngestOutcome::DedupMetaMerged(id)
+                    | IngestOutcome::NewEdition(id, _)
+                    | IngestOutcome::UpgradedPartial(id) => id,
+                };
+                if target_gid.is_none() {
+                    target_gid = Some(gid);
+                }
+            }
+
+            if let Some(gid) = target_gid {
+                if let Some(pg0) = first_pg {
+                    for old_cid in &meta.collections {
+                        if let Some(&new_cid) = coll_map.get(old_cid)
+                            && linked_cids.insert(new_cid)
+                        {
+                            let _ = new_db.ingest_game(pg0.clone(), Some(new_cid))?;
+                        }
+                    }
+                }
+                if let Some(coach_bytes) = old_db.get_game_coach_json(meta.game_id)? {
+                    let _ = new_db.put_game_coach_json(gid, &coach_bytes)?;
+                }
+                if let Some(eval) = old_db.get_game_ai_eval(meta.game_id)? {
+                    let b_patch = read_l2_patch_from_player_games(
+                        &old_db,
+                        meta.black_id,
+                        meta.played_date,
+                        false,
+                        meta.game_id,
+                    );
+                    let w_patch = read_l2_patch_from_player_games(
+                        &old_db,
+                        meta.white_id,
+                        meta.played_date,
+                        true,
+                        meta.game_id,
+                    );
+                    let _ = new_db.put_game_ai_eval_and_backfill(gid, &eval, b_patch, w_patch)?;
+                }
+                for guard in old_db.ks_ext.prefix(ext_key(EXT_TRANSLATION, meta.game_id)) {
+                    let (k, v) = guard.into_inner()?;
+                    if k.len() == 10 {
+                        new_db.put_translation(gid, k[9], &v)?;
+                    }
+                }
+                if meta.is_trashed() {
+                    let _ = new_db.trash_game(gid);
+                }
+                preserved_games += 1;
+            }
+        }
+
+        let mut pack_map: HashMap<u32, u32> = HashMap::new();
+        for p in old_db.list_dojo_packs()? {
+            let new_pid = new_db.create_or_get_dojo_pack(&p.name, p.ai_judge_only)?;
+            pack_map.insert(p.id, new_pid);
+        }
+
+        let mut preserved_dojo = 0usize;
+        for guard in old_db.ks_sys.prefix([SYS_DOJO_ITEM]) {
+            let (_k, v) = guard.into_inner()?;
+            let Ok(stored) = postcard::from_bytes::<crate::schema::StoredDojoProblem>(&v) else {
+                continue;
+            };
+            let mapped_pid = match pack_map.get(&stored.pack_id).copied() {
+                Some(pid) => pid,
+                None => new_db.create_or_get_dojo_pack("Imported", stored.ai_judge_only)?,
+            };
+            let has_srs = stored.problem.srs.reps > 0 || stored.problem.srs.lapses > 0;
+            match new_db.ingest_dojo_problem(
+                mapped_pid,
+                stored.problem.clone(),
+                stored.ai_judge_only,
+            )? {
+                Some(_) => {
+                    preserved_dojo += 1;
+                }
+                None if has_srs => {
+                    let hash = crate::dedup::canonical_dojo_hash(&stored.problem);
+                    if let Some(raw_id) =
+                        new_db.ks_sys.get(crate::schema::dojo_dedup_key(&hash))?
+                        && raw_id.len() == 8
+                    {
+                        let mut b = [0u8; 8];
+                        b.copy_from_slice(&raw_id);
+                        let existing_id = u64::from_be_bytes(b);
+                        let _ = new_db.update_dojo_srs(existing_id, stored.problem.srs.clone());
+                    }
+                }
+                None => {}
+            }
+        }
+
+        new_db
+            .ks_sys
+            .insert(sys_meta_key("bundled_db_merged_v1"), [1u8])?;
+        let st = new_db.stats()?;
+        new_db.persist()?;
+        drop(new_db);
+        drop(old_db);
+        Ok(MergeBundledReport {
+            preserved_games,
+            preserved_dojo,
+            total_games: st.total_games,
+            total_dojo: st.total_dojo_problems,
+        })
+    })();
+
+    let report = match merge_res {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+
+    let backup = parent.join(format!(".db_pre_merge_bak_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup);
+    if let Err(e) = std::fs::rename(target_dir, &backup) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+    if let Err(e) = std::fs::rename(&staging, target_dir) {
+        let _ = std::fs::rename(&backup, target_dir);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+
+    Ok(report)
 }

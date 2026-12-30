@@ -1159,5 +1159,9 @@
   "style:l2_top1": "Збіг ШІ",
   "style:l2_est_rank": "Оц.",
   "style:l2_comeback": "Камбек/Зрив",
-  "style:l2_solidity": "Щільність"
+  "style:l2_solidity": "Щільність",
+  "records:db_bundled_banner": "Виявлено вбудовану базу партій і задач ({n} локально) — об'єднати зі збереженням ваших партій",
+  "records:db_bundled_merge_btn": "Об'єднати базу",
+  "records:db_player_view_games": "Усі партії ({n})",
+  "records:db_player_recent_games": "Останні партії"
 }

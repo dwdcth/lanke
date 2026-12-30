@@ -1159,5 +1159,9 @@
   "style:l2_top1": "AI Top-1",
   "style:l2_est_rank": "Est.",
   "style:l2_comeback": "Comeback/Blown",
-  "style:l2_solidity": "Solidity"
+  "style:l2_solidity": "Solidity",
+  "records:db_bundled_banner": "Bundled game & dojo database detected ({n} games locally) — merge while keeping your existing games",
+  "records:db_bundled_merge_btn": "Merge Bundled DB",
+  "records:db_player_view_games": "View All Games ({n})",
+  "records:db_player_recent_games": "Recent Games"
 }

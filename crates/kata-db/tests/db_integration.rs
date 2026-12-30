@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use kata_core::{BoardSize, Color, DojoProblem, DojoTopic, Move, SrsCard, parse_sgf};
 use kata_db::{
     CollectionKind, DbError, EXT_COACH, GameQuery, GameSource, GoDatabase, IngestOutcome,
-    PreparedGame, export_collection_zip, export_game_sgf, import_path, migrate_legacy_records,
-    seed_db_from_bundle_if_empty,
+    PreparedGame, export_collection_zip, export_game_sgf, import_path, merge_user_db_onto_bundled,
+    migrate_legacy_records, seed_db_from_bundle_if_empty,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -609,5 +609,63 @@ fn seed_db_from_bundle_if_empty_cases() {
     assert!(!seed_db_from_bundle_if_empty(&t6, &root.join("does_not_exist")).unwrap());
     assert!(!t6.exists());
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn merge_user_db_onto_bundled_preserves_user_games_and_extensions() {
+    let root = temp_dir("merge_bundled");
+    let bundled = root.join("bundled_db");
+    {
+        let db = GoDatabase::open(&bundled).unwrap();
+        let bc = db.create_or_get_collection("ProGames", CollectionKind::Book).unwrap();
+        let g1 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[柯洁]PW[AlphaGo];B[pd];W[dd];B[pp];W[dp])";
+        let g2 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[吴清源]PW[木谷实];B[qd];W[dc];B[pq];W[dq];B[co])";
+        assert!(matches!(db.ingest_game(prep(g1, "b1.sgf"), Some(bc)).unwrap(), IngestOutcome::Inserted(_)));
+        assert!(matches!(db.ingest_game(prep(g2, "b2.sgf"), Some(bc)).unwrap(), IngestOutcome::Inserted(_)));
+        let pid = db.create_or_get_dojo_pack("BundledDojo", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("bd1", 2, 2), false).unwrap().is_some());
+        db.compact().unwrap();
+    }
+
+    let user_dir = root.join("user_db");
+    {
+        let db = GoDatabase::open(&user_dir).unwrap();
+        let uc = db.create_or_get_collection("MyCustom", CollectionKind::UserFolder).unwrap();
+        let ug = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[wonfun]PW[柯洁];B[cp];W[ep];B[eq];W[dq];B[fq];W[fp])";
+        let IngestOutcome::Inserted(ugid) =
+            db.ingest_game(prep(ug, "user1.sgf"), Some(uc)).unwrap()
+        else {
+            panic!("expected user game insert");
+        };
+        assert!(db.put_game_coach_json(ugid, br#"{"summary":"good"}"#).unwrap());
+        let up = db.create_or_get_dojo_pack("MyDojo", false).unwrap();
+        assert!(db.ingest_dojo_problem(up, sample_dojo("ud1", 5, 5), false).unwrap().is_some());
+    }
+
+    let rep = merge_user_db_onto_bundled(&user_dir, &bundled).unwrap();
+    assert_eq!(rep.preserved_games, 1);
+    assert_eq!(rep.preserved_dojo, 1);
+    assert_eq!(rep.total_games, 3);
+    assert_eq!(rep.total_dojo, 2);
+
+    let merged = GoDatabase::open(&user_dir).unwrap();
+    assert!(merged.is_bundled_seed_merged());
+    let st = merged.stats().unwrap();
+    assert_eq!(st.total_games, 3);
+    assert_eq!(st.total_dojo_problems, 2);
+    let colls = merged.list_collections();
+    assert!(colls.iter().any(|c| c.name == "ProGames"));
+    assert!(colls.iter().any(|c| c.name == "MyCustom"));
+    let user_items = merged
+        .list_games(&GameQuery {
+            text: "wonfun".into(),
+            limit: 10,
+            ..GameQuery::default()
+        })
+        .unwrap();
+    assert_eq!(user_items.len(), 1);
+    let coach = merged.get_game_coach_json(user_items[0].meta.game_id).unwrap();
+    assert_eq!(coach.as_deref(), Some(br#"{"summary":"good"}"#.as_slice()));
     let _ = std::fs::remove_dir_all(&root);
 }

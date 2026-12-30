@@ -1159,5 +1159,9 @@
   "style:l2_top1": "Совп. ИИ",
   "style:l2_est_rank": "Оц.",
   "style:l2_comeback": "Камбэк/Срыв",
-  "style:l2_solidity": "Плотность"
+  "style:l2_solidity": "Плотность",
+  "records:db_bundled_banner": "Обнаружена встроенная база партий и задач ({n} локально) — объединить с сохранением ваших партий",
+  "records:db_bundled_merge_btn": "Объединить базу",
+  "records:db_player_view_games": "Все партии ({n})",
+  "records:db_player_recent_games": "Недавние партии"
 }
