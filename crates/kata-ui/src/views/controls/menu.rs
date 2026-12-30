@@ -318,6 +318,15 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         }
         if menu_action_row(
             ui,
+            IconName::Sparkle,
+            &tr_ui(lang, "assess:title"),
+            "",
+        ) {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::Assessment);
+        }
+        if menu_action_row(
+            ui,
             IconName::Diagram,
             &tr_ui(lang, "battle_card:title"),
             &sc(SA::OpenBattleCard),

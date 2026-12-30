@@ -79,6 +79,8 @@ pub struct FileUiState {
     pub joseki_import_request: bool,
     /// Phase C: one-shot trigger for battle card PNG export.
     pub export_battle_card_request: bool,
+    /// Assessment certificate PNG export trigger.
+    pub export_assessment_card_request: bool,
     /// Edit mode board diagram PNG export.
     pub export_board_png_request: bool,
     /// P1-1: one-shot triggers for dojo SGF collection import & directory selection.
@@ -575,6 +577,37 @@ impl KataApp {
                 }
             }
         }
+        // Unconditional polling for Assessment certificate PNG export.
+        if let Some(paths) = ui.file_dialog_result(modals::assessment::FD_EXPORT_ASSESSMENT_CARD)
+            && let Some(p) = paths.first()
+            && let Some(rec) = self
+                .controller
+                .assessment
+                .latest_report
+                .clone()
+                .or_else(|| self.controller.rating.profile.assessments.last().cloned())
+        {
+            let lang = self.controller.config.general.parsed_lang();
+            let dark = self.controller.config.ui_state.dark_mode;
+            match modals::assessment::export_assessment_certificate_png(
+                &rec,
+                &self.controller.rating.profile.player_name,
+                p,
+                lang,
+                dark,
+            ) {
+                Ok(()) => {
+                    let msg = format!("测评证书已导出：{}", p.display());
+                    self.ui.modals.assessment.last_export_status = msg.clone();
+                    self.controller.set_status_pub(msg);
+                }
+                Err(e) => {
+                    let msg = format!("导出测评证书失败：{e}");
+                    self.ui.modals.assessment.last_export_status = msg.clone();
+                    self.controller.set_status_pub(msg);
+                }
+            }
+        }
         // Unconditional polling for Edit Mode board diagram PNG export.
         if let Some(paths) = ui.file_dialog_result(board::export::FD_EXPORT_BOARD_PNG)
             && let Some(p) = paths.first()
@@ -722,6 +755,14 @@ impl KataApp {
                 cpui::FileDialog::save_file()
                     .title(crate::i18n::tr_ui(lang, "battle_card:export_png"))
                     .file_name("battle_card.png"),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.export_assessment_card_request) {
+            ui.show_file_dialog(
+                modals::assessment::FD_EXPORT_ASSESSMENT_CARD,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_ui(lang, "assess:export_png"))
+                    .file_name("lanke_assessment.png"),
             );
         }
         if std::mem::take(&mut self.ui.file.export_board_png_request) {
@@ -2380,6 +2421,7 @@ impl App for KataApp {
             app.quit();
         }
         self.controller.poll_db_l2_backfill_watchdog();
+        self.controller.poll_assessment_watchdog();
         self.flush_pending_sounds();
     }
 
@@ -2394,6 +2436,11 @@ impl App for KataApp {
 
         // 1. File dialogs / drag-drop plumbing (unconditional polling first).
         self.poll_file_dialogs(ui);
+        if self.controller.assessment.open_report_requested {
+            self.controller.assessment.open_report_requested = false;
+            self.ui.modals.assessment.tab = 3;
+            self.ui.modals.request(modals::ModalId::Assessment);
+        }
 
         // 2. Load a command-line SGF once, on the first frame, honoring the
         // user's `load_sgf_rewind` preference (default `false`: final move).
@@ -2525,6 +2572,7 @@ impl App for KataApp {
         self.poll_ogs_jobs();
         self.poll_fox_jobs();
         self.controller.poll_db_l2_backfill_watchdog();
+        self.controller.poll_assessment_watchdog();
         self.flush_pending_sounds();
     }
 

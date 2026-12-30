@@ -421,4 +421,31 @@ pub enum UserAction {
         visits: u32,
     },
     StopDbL2Backfill,
+    // --- Go Strength Assessment (Modes A / B / C) ---
+    StartAdaptiveAssessment {
+        start_kyu: f64,
+        question_count: usize,
+    },
+    SubmitAssessmentMove(Coord),
+    NextAssessmentItem,
+    SkipAssessmentItem,
+    ExitAssessmentExam,
+    AddAssessmentWrongToDojo,
+    SyncAssessmentToGlicko,
+    ToggleAssessmentCheckupGame(u64),
+    StartBatchGameCheckup {
+        game_ids: Vec<u64>,
+        player_name_hint: String,
+        visits: u32,
+    },
+    StopAssessmentScan,
+    StartPlacementMatch {
+        start_kyu: f64,
+        board_size: u8,
+        total_games: u8,
+    },
+    FinishPlacementRound(Option<f64>),
+    CancelPlacementMatch,
+    RequestAssessmentCoachDiagnosis,
+    SelectAssessmentReport(String),
 }

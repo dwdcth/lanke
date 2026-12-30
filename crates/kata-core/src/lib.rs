@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod assessment;
 pub mod board;
 pub mod config;
 pub mod dojo;
@@ -16,6 +17,14 @@ pub mod types;
 pub use analysis::{
     ANALYSIS_FORMAT_VERSION, AnalysisData, AnalysisResponse, CandidateMove, MoveInfo, RootInfo,
     decode_kt_analysis, encode_kt_analysis, pack_floats, unpack_floats, var_to_grid,
+};
+pub use assessment::{
+    AdaptiveCatEngine, AssessmentConfidence, AssessmentDimension, AssessmentItemResult,
+    AssessmentMode, AssessmentRecord, ChoiceCandidate, ChoiceQuestion, GameCheckupSample,
+    MAX_ASSESSMENT_RECORDS, PlacementRoundResult, PlacementSession, acpl_to_kyu,
+    aggregate_batch_checkup, builtin_choice_questions, extract_weaknesses, format_rank_band,
+    kyu_to_glicko_rating, offline_assessment_diagnosis, parse_rank_label_to_kyu,
+    score_choice_point_loss,
 };
 pub use board::BoardState;
 pub use config::{

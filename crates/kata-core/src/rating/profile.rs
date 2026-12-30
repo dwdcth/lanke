@@ -62,6 +62,8 @@ pub struct PlayerProfile {
     pub campaigns: BTreeMap<String, CampaignState>,
     #[serde(default)]
     pub badges: Vec<String>,
+    #[serde(default)]
+    pub assessments: Vec<crate::assessment::AssessmentRecord>,
 }
 
 const fn default_version() -> u32 {
@@ -85,6 +87,7 @@ impl Default for PlayerProfile {
             history: Vec::new(),
             campaigns: BTreeMap::new(),
             badges: Vec::new(),
+            assessments: Vec::new(),
         }
     }
 }
@@ -183,6 +186,30 @@ impl PlayerProfile {
             stability: avg(|p| p.stability),
             estimated_rank_label: points[0].estimated_rank_label.clone(),
         })
+    }
+
+    /// Store an assessment report, capped at `MAX_ASSESSMENT_RECORDS`.
+    pub fn record_assessment(&mut self, rec: crate::assessment::AssessmentRecord) {
+        self.assessments.push(rec);
+        let cap = crate::assessment::MAX_ASSESSMENT_RECORDS;
+        if self.assessments.len() > cap {
+            let overflow = self.assessments.len() - cap;
+            self.assessments.drain(0..overflow);
+        }
+    }
+
+    /// Apply an assessment estimate to the player's Glicko-2 profile:
+    /// initializes directly when `< 3` rated games played, otherwise blends conservatively.
+    pub fn apply_assessment_to_glicko(&mut self, rec: &crate::assessment::AssessmentRecord) {
+        let target_r = rec.rating.clamp(200.0, 2850.0);
+        let target_rd = rec.rd.clamp(55.0, 300.0);
+        if self.games_played < 3 {
+            self.glicko.rating = target_r;
+            self.glicko.rd = target_rd;
+        } else {
+            self.glicko.rating = (self.glicko.rating * 0.65 + target_r * 0.35).clamp(200.0, 2850.0);
+            self.glicko.rd = self.glicko.rd.min((self.glicko.rd + target_rd) * 0.5);
+        }
     }
 
     /// Load a profile from `path`, returning `Default` when the file does not exist.

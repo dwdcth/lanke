@@ -635,6 +635,9 @@ impl AppController {
                 if self.on_l2_backfill_result(&query_id, &response, partial) {
                     return;
                 }
+                if self.on_assessment_analysis_result(&query_id, &response, partial) {
+                    return;
+                }
                 self.on_analysis_result(
                     node_id,
                     generation,
@@ -678,6 +681,9 @@ impl AppController {
                     return;
                 }
                 if self.on_l2_backfill_query_error(&query_id, &message) {
+                    return;
+                }
+                if self.on_assessment_query_error(&query_id, &message) {
                     return;
                 }
                 if let Some(id) = ai_request_id
@@ -727,6 +733,7 @@ impl AppController {
                 self.pondering = false;
                 self.coach.waiting_for_review_before_batch = false;
                 self.stop_db_l2_backfill();
+                self.stop_assessment_scan();
                 self.clear_pending_ai();
                 self.engine_status = EngineStatus::Error(message.clone());
                 if allow_recovery && self.config.engine.allow_recovery {
@@ -766,7 +773,9 @@ impl AppController {
             }
             EngineEvent::QueriesRemaining(n) => {
                 self.on_l2_backfill_queue_count(n);
-                let bf_pending = self.records.l2_backfill.pending_queries.len();
+                self.on_assessment_queue_count(n);
+                let bf_pending = self.records.l2_backfill.pending_queries.len()
+                    + self.assessment.scan.pending_queries.len();
                 self.queries_remaining = n.saturating_sub(bf_pending);
             }
             EngineEvent::RemoteWarning(message) => {

@@ -92,6 +92,7 @@ pub enum CoachContextKind {
     Joseki,
     GameSummary,
     Draft,
+    AssessmentDiagnosis,
 }
 
 #[derive(Debug, Default)]
@@ -1045,6 +1046,9 @@ impl AppController {
         if let Some(err) = error {
             self.coach.running = false;
             self.coach.cancel = None;
+            if self.coach.context_kind == CoachContextKind::AssessmentDiagnosis {
+                self.assessment.coach_diag_running = false;
+            }
             let safe = redact_secrets(&err);
             self.coach.last_error = Some(safe.clone());
             let mut flush_file = None;
@@ -1076,6 +1080,11 @@ impl AppController {
                 }
                 _ => live,
             };
+            if self.coach.context_kind == CoachContextKind::AssessmentDiagnosis
+                && !self.coach.display_text.is_empty()
+            {
+                self.assessment.coach_diag_text = self.coach.display_text.clone();
+            }
         }
         if done {
             self.coach.running = false;
@@ -1130,6 +1139,31 @@ impl AppController {
                 }
             };
             self.coach.display_text = assembled.clone();
+            if self.coach.context_kind == CoachContextKind::AssessmentDiagnosis {
+                self.assessment.coach_diag_running = false;
+                if !assembled.trim().is_empty() {
+                    self.assessment.coach_diag_text = assembled.clone();
+                    let rec_id = self
+                        .assessment
+                        .latest_report
+                        .as_ref()
+                        .map(|r| r.id.clone());
+                    if let Some(r) = self.assessment.latest_report.as_mut() {
+                        r.coach_summary = Some(assembled.clone());
+                    }
+                    if let Some(id) = rec_id
+                        && let Some(p) = self
+                            .rating
+                            .profile
+                            .assessments
+                            .iter_mut()
+                            .find(|a| a.id == id)
+                    {
+                        p.coach_summary = Some(assembled.clone());
+                    }
+                    self.save_rating_profile();
+                }
+            }
             if self.coach.save_to_node && !assembled.trim().is_empty() {
                 self.coach.saved_entries.insert(node_id, assembled.clone());
             }
@@ -1834,5 +1868,119 @@ impl AppController {
         } else {
             self.explain_top_picks();
         }
+    }
+
+    /// Generate an AI Coach diagnostic letter for `self.assessment.latest_report`
+    /// (always sets an immediate offline baseline summary when LLM is disabled).
+    pub(crate) fn request_assessment_coach_diagnosis(&mut self) {
+        let Some(rec) = self.assessment.latest_report.clone() else {
+            return;
+        };
+        let is_zh = matches!(
+            self.config.general.parsed_lang(),
+            kata_core::Lang::ZhCn | kata_core::Lang::ZhTw
+        );
+        let offline = kata_core::offline_assessment_diagnosis(&rec, is_zh);
+        self.assessment.coach_diag_text = offline.clone();
+        if let Some(r) = self.assessment.latest_report.as_mut() {
+            r.coach_summary = Some(offline.clone());
+        }
+        if let Some(p) = self
+            .rating
+            .profile
+            .assessments
+            .iter_mut()
+            .find(|a| a.id == rec.id)
+        {
+            p.coach_summary = Some(offline.clone());
+        }
+        self.save_rating_profile();
+
+        if self.config.coach.backend == CoachBackend::Disabled {
+            self.assessment.coach_diag_running = false;
+            self.set_status_bi(
+                "已生成离线测评诊断报告（未启用 LLM 后端）",
+                "Generated offline assessment diagnosis (LLM disabled)",
+            );
+            return;
+        }
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(self.ogs_lock_message());
+            return;
+        }
+        let audience = self.config.coach.audience_level;
+        let sys = coach_system_prompt_for(
+            &self.config.coach.prompt_lang,
+            CoachPromptProfile::GeneralLlm,
+            audience,
+        );
+        let weak_list: Vec<&str> = rec
+            .weaknesses
+            .iter()
+            .map(|d| if is_zh { d.label_zh() } else { d.label_en() })
+            .collect();
+        let usr = if is_zh {
+            format!(
+                "请以专业围棋教练口吻，根据以下测评数据为棋手撰写一段 150-260 字的诊断书与针对性训练建议（避免空话，不要编造未出现的坐标）：\n\
+                - 测评方式：{}\n\
+                - 预估段级位：{}（区间 {}，{}，样本 {}）\n\
+                - 五维能力：布局 {:.0}、战斗 {:.0}、大局 {:.0}、官子 {:.0}、稳定 {:.0}\n\
+                - 平均目损：{}\n\
+                - 首选吻合度：{}\n\
+                - 百手大恶手：{}\n\
+                - 重点短板：{}\n",
+                rec.mode.label_zh(),
+                rec.estimated_rank_zh,
+                rec.band_zh,
+                rec.confidence.label_zh(),
+                rec.sample_count,
+                rec.radar.opening,
+                rec.radar.fighting,
+                rec.radar.whole_board,
+                rec.radar.endgame,
+                rec.radar.stability,
+                rec.avg_acpl.map(|v| format!("{v:.2} 目")).unwrap_or_else(|| "无".into()),
+                rec.top1_rate.map(|v| format!("{:.1}%", v * 100.0)).unwrap_or_else(|| "无".into()),
+                rec.blunders_per_100.map(|v| format!("{v:.1} 次")).unwrap_or_else(|| "无".into()),
+                if weak_list.is_empty() { "较均衡".into() } else { weak_list.join("、") },
+            )
+        } else {
+            format!(
+                "As a Go coach, write a concise 120-200 word strength diagnosis and training plan strictly grounded in:\n\
+                - Mode: {}\n\
+                - Rank: {} (range {}, {}, {} samples)\n\
+                - 5-axis radar: Opening {:.0}, Fighting {:.0}, Whole-board {:.0}, Endgame {:.0}, Stability {:.0}\n\
+                - Avg loss: {}\n\
+                - Top-1 match: {}\n\
+                - Blunders/100: {}\n\
+                - Focus areas: {}\n",
+                rec.mode.label_en(),
+                rec.estimated_rank_en,
+                rec.band_en,
+                rec.confidence.label_en(),
+                rec.sample_count,
+                rec.radar.opening,
+                rec.radar.fighting,
+                rec.radar.whole_board,
+                rec.radar.endgame,
+                rec.radar.stability,
+                rec.avg_acpl.map(|v| format!("{v:.2}")).unwrap_or_else(|| "N/A".into()),
+                rec.top1_rate.map(|v| format!("{:.1}%", v * 100.0)).unwrap_or_else(|| "N/A".into()),
+                rec.blunders_per_100.map(|v| format!("{v:.1}")).unwrap_or_else(|| "N/A".into()),
+                if weak_list.is_empty() { "balanced".into() } else { weak_list.join(", ") },
+            )
+        };
+        self.assessment.coach_diag_running = true;
+        self.dispatch_contextual_coach_job(
+            CoachContextKind::AssessmentDiagnosis,
+            "围棋水平测评诊断".into(),
+            offline,
+            None,
+            sys,
+            usr,
+            Vec::new(),
+            "已生成离线测评诊断报告（未启用 LLM 后端）",
+            "正在生成 AI 教练水平诊断书…",
+        );
     }
 }

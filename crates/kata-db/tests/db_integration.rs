@@ -1033,3 +1033,54 @@ fn paged_games_and_players_filters_and_sorting() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sample_calibrated_dojo_problems_matches_closest_kyu_and_excludes_used() {
+    let dir = temp_dir("dojo_sample");
+    let db = GoDatabase::open(&dir).unwrap();
+    let pid = db.create_or_get_dojo_pack("Calib", false).unwrap();
+
+    let mk = |id: &str, x: u8, y: u8, rank: &str, topic: DojoTopic, sgf: &str| {
+        let mut p = sample_dojo(id, x, y);
+        p.rank_label = rank.into();
+        p.topic = topic;
+        p.solution_tree_sgf = sgf.into();
+        p
+    };
+    let d1 = db
+        .ingest_dojo_problem(pid, mk("c1", 2, 2, "10k", DojoTopic::LifeDeath, "(;GM[1]SZ[9];B[cd]C[【正解】])"), false)
+        .unwrap()
+        .unwrap();
+    let _d2 = db
+        .ingest_dojo_problem(pid, mk("c2", 3, 2, "2d", DojoTopic::LifeDeath, "(;GM[1]SZ[9];B[dd]C[【正解】])"), false)
+        .unwrap()
+        .unwrap();
+    let _d3 = db
+        .ingest_dojo_problem(pid, mk("c3", 4, 2, "10k", DojoTopic::Tesuji, "(;GM[1]SZ[9];B[ee]C[【正解】])"), false)
+        .unwrap()
+        .unwrap();
+    // Unparseable rank or empty solution tree must be skipped.
+    let _d4 = db
+        .ingest_dojo_problem(pid, mk("c4", 5, 2, "???", DojoTopic::LifeDeath, "(;GM[1]SZ[9];B[ff]C[【正解】])"), false)
+        .unwrap();
+    let _d5 = db
+        .ingest_dojo_problem(pid, mk("c5", 6, 2, "10k", DojoTopic::LifeDeath, ""), false)
+        .unwrap();
+
+    let mut excl = std::collections::HashSet::new();
+    let res = db
+        .sample_calibrated_dojo_problems(9.5, Some(DojoTopic::LifeDeath), &excl, 2)
+        .unwrap();
+    assert_eq!(res.len(), 2);
+    assert_eq!(res[0].0, d1);
+    assert!((res[0].1 - 10.0).abs() < 1e-9);
+
+    excl.insert(d1);
+    let res2 = db
+        .sample_calibrated_dojo_problems(9.5, Some(DojoTopic::LifeDeath), &excl, 2)
+        .unwrap();
+    assert_eq!(res2.len(), 1);
+    assert_ne!(res2[0].0, d1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

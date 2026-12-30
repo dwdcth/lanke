@@ -348,4 +348,54 @@ impl GoDatabase {
         }
         Ok(out)
     }
+
+    /// Sample calibrated dojo problems with non-empty solution trees and
+    /// parseable rank labels closest to `target_kyu` (for adaptive Mode A exams).
+    pub fn sample_calibrated_dojo_problems(
+        &self,
+        target_kyu: f64,
+        topic: Option<DojoTopic>,
+        exclude_ids: &std::collections::HashSet<u64>,
+        limit: usize,
+    ) -> DbResult<Vec<(u64, f64, StoredDojoProblem)>> {
+        const MAX_SCAN: usize = 8_000;
+        let cap = if limit == 0 { 5 } else { limit };
+        let mut cands: Vec<(f64, u64, f64, StoredDojoProblem)> = Vec::new();
+        for (scanned, guard) in self.ks_sys.prefix([SYS_DOJO_ITEM]).enumerate() {
+            if scanned >= MAX_SCAN {
+                break;
+            }
+            let (k, v) = guard.into_inner()?;
+            if k.len() != 9 {
+                continue;
+            }
+            let mut id_b = [0u8; 8];
+            id_b.copy_from_slice(&k[1..9]);
+            let dojo_id = u64::from_be_bytes(id_b);
+            if exclude_ids.contains(&dojo_id) {
+                continue;
+            }
+            let Ok(stored) = postcard::from_bytes::<StoredDojoProblem>(&v) else {
+                continue;
+            };
+            if let Some(t) = topic
+                && stored.problem.topic != t
+            {
+                continue;
+            }
+            if stored.problem.solution_tree_sgf.trim().is_empty() {
+                continue;
+            }
+            let Some(kyu) = kata_core::parse_rank_label_to_kyu(&stored.problem.rank_label) else {
+                continue;
+            };
+            cands.push(((kyu - target_kyu).abs(), dojo_id, kyu, stored));
+        }
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        cands.truncate(cap);
+        Ok(cands
+            .into_iter()
+            .map(|(_, id, kyu, st)| (id, kyu, st))
+            .collect())
+    }
 }

@@ -572,6 +572,13 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             if item.clicked() {
                 state.modals.request(ModalId::Rating);
             }
+            if ui
+                .menu_item(tr_ui(lang, "assess:title"))
+                .icon(IconName::Award)
+                .clicked()
+            {
+                state.modals.request(ModalId::Assessment);
+            }
             let mut item = ui.menu_item(tr_ui(lang, "battle_card:title")).icon(IconName::Diagram);
             if let Some(s) = sc(SA::OpenBattleCard) { item = item.shortcut(s); }
             if item.clicked() {

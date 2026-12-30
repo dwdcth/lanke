@@ -230,7 +230,7 @@ pub fn declare(
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
     // badukpan.py:1033-1036 / on_mouse_pos:150-162).
-    if !ctrl.selecting_roi && !ctrl.dojo.board_mode && !ctrl.edit.active {
+    if !ctrl.selecting_roi && !ctrl.dojo.board_mode && !ctrl.edit.active && !ctrl.assessment.board_exam_active {
         let hovered_candidate =
             hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
         let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
@@ -275,7 +275,7 @@ pub fn declare(
     }
 
     // Mouse wheel: step the animated PV, else navigate Redo/Undo (P1-11).
-    if resp.hovered() && !ctrl.dojo.board_mode && !ctrl.edit.active {
+    if resp.hovered() && !ctrl.dojo.board_mode && !ctrl.edit.active && !ctrl.assessment.board_exam_active {
         let scroll = ui.input().scroll;
         if scroll != 0.0 {
             if ctrl.animating_pv.is_some() {
@@ -406,6 +406,12 @@ pub fn declare(
                 coord,
                 right_click: false,
             });
+        } else if ctrl.assessment.board_exam_active {
+            if !occupied {
+                interaction.stone_click = None;
+                interaction.stone_click_node = None;
+                ctrl.dispatch(UserAction::SubmitAssessmentMove(coord));
+            }
         } else if ctrl.dojo.board_mode {
             if !occupied {
                 interaction.stone_click = None;
@@ -466,7 +472,7 @@ pub fn declare(
         } else {
             ctrl.stop_pv_animation();
             interaction.hover_pv_target = None;
-            if !ctrl.dojo.board_mode && vm.roi.is_some() {
+            if !ctrl.dojo.board_mode && !ctrl.assessment.board_exam_active && vm.roi.is_some() {
                 ctrl.dispatch(UserAction::SelectRoi(None));
             }
         }

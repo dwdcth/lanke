@@ -116,6 +116,18 @@ impl AppController {
         }
     }
 
+    /// Persist `self.rating.profile` atomically when not marked corrupt.
+    pub(crate) fn save_rating_profile(&mut self) {
+        if self.rating.profile_corrupt {
+            return;
+        }
+        if let Some(path) = self.resolved_profile_path()
+            && let Err(e) = self.rating.profile.save_atomic(&path)
+        {
+            self.rating.last_error = Some(format!("保存段位档案失败: {e}"));
+        }
+    }
+
     pub(crate) fn record_rated_game(
         &mut self,
         player_color: Color,

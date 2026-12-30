@@ -51,6 +51,13 @@ impl AppController {
             self.set_status_bi("贡献模式已锁定", "Locked while contributing");
             return;
         }
+        if self.assessment.board_exam_active && blocked_during_dojo_board(&action) {
+            self.set_status_bi(
+                "当前处于水平测评作答模式，请先完成或退出测评",
+                "In assessment exam mode; finish or exit exam first",
+            );
+            return;
+        }
         if self.dojo.board_mode && blocked_during_dojo_board(&action) {
             self.set_status_bi(
                 "当前处于死活道场作答模式，请先退出做题再操作主对局",
@@ -74,7 +81,9 @@ impl AppController {
         }
         match action {
             UserAction::PlayIntersection(coord) => {
-                if self.dojo.board_mode && self.dojo.active_problem.is_some() {
+                if self.assessment.board_exam_active {
+                    self.submit_assessment_move(coord);
+                } else if self.dojo.board_mode && self.dojo.active_problem.is_some() {
                     self.play_dojo_move(coord);
                 } else if self.joseki.drill.is_some() {
                     self.play_joseki_branch(coord);
@@ -137,6 +146,20 @@ impl AppController {
                 self.clear_pending_ai();
                 let player = self.game.next_player();
                 self.game.resign(player);
+                if self.assessment.placement_active {
+                    let human_color = self
+                        .assessment
+                        .placement
+                        .as_ref()
+                        .map(|s| s.human_color_for_round());
+                    let human_score = if human_color == Some(player) {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    self.finish_placement_round(Some(human_score));
+                    return;
+                }
                 let lang = self.config.general.parsed_lang();
                 let winner = player.opponent();
                 let result = crate::i18n::format_end_result(lang, &format!("{}+R", winner.as_str()));
@@ -987,6 +1010,34 @@ impl AppController {
                 visits,
             } => self.start_db_l2_backfill(player_id, limit, visits),
             UserAction::StopDbL2Backfill => self.stop_db_l2_backfill(),
+            UserAction::StartAdaptiveAssessment {
+                start_kyu,
+                question_count,
+            } => self.start_adaptive_assessment(start_kyu, question_count),
+            UserAction::SubmitAssessmentMove(coord) => self.submit_assessment_move(coord),
+            UserAction::NextAssessmentItem => self.next_assessment_item(),
+            UserAction::SkipAssessmentItem => self.skip_assessment_item(),
+            UserAction::ExitAssessmentExam => self.exit_assessment_exam(false),
+            UserAction::AddAssessmentWrongToDojo => self.add_assessment_wrong_to_dojo(),
+            UserAction::SyncAssessmentToGlicko => self.sync_assessment_to_glicko(),
+            UserAction::ToggleAssessmentCheckupGame(gid) => {
+                self.toggle_assessment_checkup_game(gid);
+            }
+            UserAction::StartBatchGameCheckup {
+                game_ids,
+                player_name_hint,
+                visits,
+            } => self.start_batch_game_checkup(game_ids, player_name_hint, visits),
+            UserAction::StopAssessmentScan => self.stop_assessment_scan(),
+            UserAction::StartPlacementMatch {
+                start_kyu,
+                board_size,
+                total_games,
+            } => self.start_placement_match(start_kyu, board_size, total_games),
+            UserAction::FinishPlacementRound(sc) => self.finish_placement_round(sc),
+            UserAction::CancelPlacementMatch => self.cancel_placement_match(),
+            UserAction::RequestAssessmentCoachDiagnosis => self.request_assessment_coach_diagnosis(),
+            UserAction::SelectAssessmentReport(id) => self.select_assessment_report(&id),
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());

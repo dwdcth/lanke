@@ -1098,6 +1098,7 @@ impl DraftComparisonView {
             || ctrl.joseki.drill.is_some()
             || ctrl.joseki.explore_mode
             || ctrl.dojo.board_mode
+            || ctrl.assessment.board_exam_active
         {
             return None;
         }

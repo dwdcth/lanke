@@ -13,6 +13,7 @@
 //! `.w_fill().items_center()`, and every button footer is
 //! `.w_fill().gap(8).justify_end()`.
 
+pub mod assessment;
 pub mod battle_card;
 pub mod coach;
 pub mod coach_ask;
@@ -67,6 +68,8 @@ pub const DLG_JOSEKI: &str = "joseki";
 pub const DLG_DOJO: &str = "dojo";
 /// Phase C: Glicko-2 Rating, Campaigns & Self-play presets right sheet (760px).
 pub const DLG_RATING: &str = "rating";
+/// Go Strength Assessment right sheet (780px).
+pub const DLG_ASSESSMENT: &str = "assessment";
 /// Phase C: Pure-CPU vector 5-axis radar Battle Card right sheet (720px).
 pub const DLG_BATTLE_CARD: &str = "battle-card";
 /// Phase C: Optional OGS spectator & active-game lock right sheet (680px).
@@ -102,6 +105,7 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_JOSEKI,
     DLG_DOJO,
     DLG_RATING,
+    DLG_ASSESSMENT,
     DLG_BATTLE_CARD,
     DLG_OGS,
     DLG_BATCH_ASK_REVIEW,
@@ -134,6 +138,7 @@ pub enum ModalId {
     Joseki,
     Dojo,
     Rating,
+    Assessment,
     BattleCard,
     Ogs,
     BatchAskReview,
@@ -273,6 +278,7 @@ pub struct ModalState {
     pub joseki: joseki::JosekiDraft,
     pub dojo: dojo::DojoDraft,
     pub rating: rating::RatingDraft,
+    pub assessment: assessment::AssessmentDraft,
     pub ogs: ogs::OgsDraft,
     pub game_info: game_info::GameInfoDraft,
     pub engine_log: engine_log::EngineLogDraft,
@@ -329,6 +335,7 @@ impl ModalState {
             joseki: joseki::JosekiDraft::default(),
             dojo: dojo::DojoDraft::default(),
             rating: rating::RatingDraft::default(),
+            assessment: assessment::AssessmentDraft::default(),
             ogs: ogs::OgsDraft::default(),
             game_info: game_info::GameInfoDraft::default(),
             engine_log: engine_log::EngineLogDraft::default(),
@@ -504,6 +511,10 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ctrl.dispatch(UserAction::RefreshRatingProfile);
         ui.open_dialog(DLG_RATING);
     }
+    if state.modals.consume_open(ModalId::Assessment) {
+        ctrl.dispatch(UserAction::RefreshRatingProfile);
+        ui.open_dialog(DLG_ASSESSMENT);
+    }
     if state.modals.consume_open(ModalId::BattleCard) {
         ctrl.rating.last_battle_card_status.clear();
         ui.open_dialog(DLG_BATTLE_CARD);
@@ -597,6 +608,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     joseki::joseki_sheet(ui, ctrl, state);
     dojo::dojo_sheet(ui, ctrl, state);
     rating::rating_sheet(ui, ctrl, state);
+    assessment::assessment_sheet(ui, ctrl, state);
     battle_card::battle_card_sheet(ui, ctrl, state);
     ogs::ogs_sheet(ui, ctrl, state);
     coach_ask::batch_ask_review_dialog(ui, ctrl);

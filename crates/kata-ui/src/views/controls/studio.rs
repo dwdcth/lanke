@@ -99,6 +99,15 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6))
         .children(|ui| {
             ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
+                // Dedicated Go Strength Assessment Exam HUD while Mode A is running.
+                if ctrl.assessment.board_exam_active {
+                    assessment_exam_panel(ui, ctrl);
+                    return;
+                }
+                // Compact Placement Match banner while Mode C is running.
+                if ctrl.assessment.placement_active {
+                    assessment_placement_banner(ui, ctrl);
+                }
                 // Dedicated Dojo solver workspace while solving on the main board.
                 if ctrl.dojo.board_mode && ctrl.dojo.active_problem.is_some() {
                     dojo_studio_panel(ui, ctrl, state);
@@ -2345,7 +2354,6 @@ fn edit_note_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
     }
 }
-
 fn mini_eval_board_card(
     ui: &mut Ui<'_>,
     ctrl: &mut AppController,
@@ -2941,4 +2949,174 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     if state.note_draft != ctrl.current_note() {
         ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
     }
+}
+
+fn assessment_exam_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
+    let lang = ctrl.config.general.parsed_lang();
+    let zh = matches!(lang, kata_core::Lang::ZhCn | kata_core::Lang::ZhTw);
+    let t = ui.theme();
+    let (cur_idx, total, est_lbl) = match ctrl.assessment.cat.as_ref() {
+        Some(cat) => {
+            let est = kata_core::format_go_rank_zh(cat.theta.rating);
+            (cat.current_index(), cat.target_count.max(1), est)
+        }
+        None => (0, 1, String::new()),
+    };
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(12)
+            .gap(10)
+            .bg(t.muted)
+            .border(1, t.border)
+            .rounded(t.radius_lg),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(tr_ui(lang, "assess:exam_hud_title"))
+                .text_sm()
+                .font_semibold();
+            ui.spacer();
+            badge_pill(
+                ui,
+                &format!("{} / {total}", (cur_idx + 1).min(total)),
+                t.accent,
+                t.foreground,
+            );
+        });
+        ui.progress((cur_idx as f64 / total as f64).clamp(0.0, 1.0))
+            .w_fill();
+        if !est_lbl.is_empty() {
+            ui.text(format!("{} {est_lbl}", tr_ui(lang, "assess:current_est")))
+                .text_sm()
+                .mono()
+                .muted();
+        }
+        if let Some(item) = ctrl.assessment.current_item.clone() {
+            let kind_lbl = if item.is_choice() {
+                tr_ui(lang, "assess:item_choice")
+            } else {
+                tr_ui(lang, "assess:item_dojo")
+            };
+            let diff_lbl = kata_core::format_go_rank_zh(kata_core::kyu_to_glicko_rating(
+                item.difficulty_kyu(),
+            ));
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                badge_pill(ui, &kind_lbl, t.success, t.foreground);
+                badge_pill(ui, &diff_lbl, t.warning, t.foreground);
+            });
+            ui.text(item.title(zh))
+                .selectable()
+                .text_size(15.0)
+                .font_semibold();
+            let fb = item.feedback().to_string();
+            if !fb.is_empty() {
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(8)
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(t.radius_sm),
+                )
+                .children(|ui| {
+                    ui.text(fb).selectable().text_sm();
+                });
+            } else {
+                ui.text(tr_ui(lang, "assess:exam_prompt_click"))
+                    .text_sm()
+                    .muted();
+            }
+            let finished = item.is_finished();
+            ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                if finished {
+                    if ui
+                        .button(tr_ui(lang, "assess:next_item"))
+                        .small()
+                        .primary()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::NextAssessmentItem);
+                    }
+                } else if ui
+                    .button(tr_ui(lang, "assess:skip_item"))
+                    .small()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::SkipAssessmentItem);
+                }
+                if ui
+                    .button(tr_ui(lang, "assess:exit_exam"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::ExitAssessmentExam);
+                }
+            });
+        }
+    });
+}
+
+fn assessment_placement_banner(ui: &mut Ui<'_>, ctrl: &mut AppController) {
+    let lang = ctrl.config.general.parsed_lang();
+    let t = ui.theme();
+    let Some(s) = ctrl.assessment.placement.as_ref() else {
+        return;
+    };
+    let ai_lbl = kata_core::format_go_rank_zh(kata_core::kyu_to_glicko_rating(s.current_ai_kyu));
+    let round = s.current_round + 1;
+    let total = s.total_games;
+    ui.container(
+        Style::column()
+            .w_fill()
+            .p(8)
+            .gap(6)
+            .bg(t.accent.alpha(0.10))
+            .border(1, t.accent.alpha(0.45))
+            .rounded(t.radius_sm),
+    )
+    .children(|ui| {
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(format!(
+                "{} {round}/{total} · {ai_lbl}",
+                tr_ui(lang, "assess:placement_active_tag")
+            ))
+            .text_sm()
+            .font_semibold()
+            .truncate();
+        });
+        ui.flow().w_fill().gap(4).children(|ui| {
+            if ui
+                .button(tr_ui(lang, "assess:round_win"))
+                .small()
+                .primary()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FinishPlacementRound(Some(1.0)));
+            }
+            if ui
+                .button(tr_ui(lang, "assess:round_draw"))
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FinishPlacementRound(Some(0.5)));
+            }
+            if ui
+                .button(tr_ui(lang, "assess:round_loss"))
+                .small()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::FinishPlacementRound(Some(0.0)));
+            }
+            if ui
+                .button(tr_ui(lang, "assess:end_placement"))
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::CancelPlacementMatch);
+            }
+        });
+    });
 }

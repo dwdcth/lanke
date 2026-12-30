@@ -407,6 +407,14 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         state.modals.request(ModalId::CoachPanel);
                     }
                     if ui
+                        .button(tr_ui(lang, "assess:title"))
+                        .icon(IconName::Award)
+                        .clicked()
+                    {
+                        ui.close_dialog(DLG_RATING);
+                        state.modals.request(ModalId::Assessment);
+                    }
+                    if ui
                         .button(tr_ui(lang, "battle_card:open"))
                         .icon(IconName::FileText)
                         .clicked()

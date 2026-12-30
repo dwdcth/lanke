@@ -13,6 +13,7 @@ use crate::actions::UserAction;
 
 mod actions;
 mod analysis;
+mod assessment;
 mod coach;
 mod contribute;
 mod dojo;
@@ -26,6 +27,7 @@ mod ogs;
 mod rating;
 mod records;
 
+pub use assessment::{AssessmentBoardItem, AssessmentControllerState, AssessmentScanState};
 pub use coach::{
     BatchAskDialogPrompt, BatchAskModalKind, BatchCoachState, CoachChunkUpdate, CoachContextKind,
     CoachControllerState, PendingCoachJob,
@@ -209,6 +211,8 @@ pub struct AppController {
     // --- Phase C (Glicko-2 Rating, Campaigns, Battle Card, OGS Guard) ---
     pub rating: RatingControllerState,
     pub ogs: OgsControllerState,
+    // --- Go Strength Assessment (Modes A / B / C) ---
+    pub assessment: AssessmentControllerState,
     // --- Phase E (Edit Mode, Engine Log, FoxWQ Search/Download) ---
     pub edit: EditControllerState,
     pub engine_log: EngineLogState,
@@ -286,6 +290,7 @@ impl AppController {
             tree_analysis_rev: 0,
             rating: RatingControllerState::default(),
             ogs: OgsControllerState::default(),
+            assessment: AssessmentControllerState::default(),
             edit: EditControllerState::default(),
             engine_log: EngineLogState::default(),
             fox: FoxControllerState::default(),
@@ -498,6 +503,7 @@ impl AppController {
             || self.joseki.explore_mode
             || self.game.is_in_draft()
             || self.edit.active
+            || self.assessment.board_exam_active
     }
 
     pub fn is_play_clock_running(&self) -> bool {
@@ -513,6 +519,7 @@ impl AppController {
             && !self.joseki.explore_mode
             && !self.game.is_in_draft()
             && !self.edit.active
+            && !self.assessment.board_exam_active
             && self.setup_position.is_none()
     }
 

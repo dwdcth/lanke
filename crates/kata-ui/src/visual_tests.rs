@@ -2635,3 +2635,108 @@ fn visual_48_records_adaptive_pagination() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn visual_49_assessment_sheet_and_report() {
+    let mut ctrl = build_midgame_controller();
+    let mk_rec = |id: &str, ts: u64, rating: f64, rd: f64, mode: kata_core::AssessmentMode| {
+        let (rz, re, bz, be) = kata_core::format_rank_band(rating, rd);
+        kata_core::AssessmentRecord {
+            id: id.into(),
+            timestamp_ms: ts,
+            mode,
+            rating,
+            rd,
+            estimated_rank_zh: rz.clone(),
+            estimated_rank_en: re,
+            band_zh: bz,
+            band_en: be,
+            confidence: kata_core::AssessmentConfidence::from_rd(rd),
+            sample_count: 12,
+            avg_acpl: Some(2.1),
+            top1_rate: Some(0.54),
+            blunders_per_100: Some(3.2),
+            radar: kata_core::SkillRadarPoint {
+                timestamp_ms: ts,
+                opening: 78.0,
+                fighting: 61.0,
+                whole_board: 72.0,
+                endgame: 66.0,
+                stability: 74.0,
+                estimated_rank_label: rz,
+            },
+            weaknesses: vec![
+                kata_core::AssessmentDimension::Fighting,
+                kata_core::AssessmentDimension::Endgame,
+            ],
+            coach_summary: Some(
+                "【实战棋谱体检】预估棋力：业余 1 段。建议重点强化中盘战斗计算与官子先手判断。"
+                    .into(),
+            ),
+            synced_to_glicko: false,
+        }
+    };
+    let r1 = mk_rec("a1", 1, 1780.0, 145.0, kata_core::AssessmentMode::AdaptiveExam);
+    let r2 = mk_rec("a2", 2, 1890.0, 115.0, kata_core::AssessmentMode::PlacementMatch);
+    let r3 = mk_rec("a3", 3, 2010.0, 88.0, kata_core::AssessmentMode::BatchGamesCheckup);
+    ctrl.rating.profile.record_assessment(r1);
+    ctrl.rating.profile.record_assessment(r2);
+    ctrl.rating.profile.record_assessment(r3.clone());
+    ctrl.assessment.latest_report = Some(r3.clone());
+    ctrl.assessment.coach_diag_text = r3.coach_summary.clone().unwrap();
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.assessment.tab = 3;
+    app.ui.modals.request(ModalId::Assessment);
+    for _ in 0..5 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("49_assessment_sheet_and_report.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // Verify pure-CPU certificate PNG export produces a valid non-blank PNG.
+    let cert_path = std::env::temp_dir().join(format!("lanke-cert-{}.png", std::process::id()));
+    crate::views::modals::assessment::export_assessment_certificate_png(
+        &r3,
+        "测试棋手",
+        &cert_path,
+        kata_core::Lang::ZhCn,
+        false,
+    )
+    .expect("certificate PNG export");
+    let bytes = std::fs::read(&cert_path).expect("read cert PNG");
+    assert!(bytes.len() > 8_000, "cert PNG unexpectedly small: {}", bytes.len());
+    assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    let _ = std::fs::remove_file(&cert_path);
+}
+
+#[test]
+fn visual_50_assessment_board_exam() {
+    let mut ctrl = build_midgame_controller();
+    ctrl.dispatch(crate::actions::UserAction::StartAdaptiveAssessment {
+        start_kyu: 8.0,
+        question_count: 12,
+    });
+    assert!(ctrl.assessment.board_exam_active);
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("50_assessment_board_exam.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+}
