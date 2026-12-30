@@ -21,6 +21,7 @@ pub use aggregator::{
 };
 pub use analytics::{
     CareerBucket, HeadToHeadReport, OpeningStat, PlayerAnalyticsBundle, PlayerGameProfileStats,
+    PlayerL2DeepStats, estimate_rank_band_from_acpl,
 };
 pub use dedup::{GameFingerprints, canonical_dojo_hash, compute_fingerprints, detect_lang_hint};
 pub use error::{DbError, DbResult};

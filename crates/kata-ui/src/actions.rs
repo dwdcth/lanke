@@ -408,4 +408,11 @@ pub enum UserAction {
         std19_only: bool,
     },
     CalibrateDbStyleBaseline,
+    // --- Phase 6 background single-engine KataGo L2 backfill queue ---
+    StartDbL2Backfill {
+        player_id: Option<u32>,
+        limit: usize,
+        visits: u32,
+    },
+    StopDbL2Backfill,
 }

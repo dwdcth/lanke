@@ -632,6 +632,9 @@ impl AppController {
                 if self.on_joseki_health_result(&query_id, &response, partial) {
                     return;
                 }
+                if self.on_l2_backfill_result(&query_id, &response, partial) {
+                    return;
+                }
                 self.on_analysis_result(
                     node_id,
                     generation,
@@ -674,6 +677,9 @@ impl AppController {
                     self.bump_board();
                     return;
                 }
+                if self.on_l2_backfill_query_error(&query_id, &message) {
+                    return;
+                }
                 if let Some(id) = ai_request_id
                     && self
                         .pending_ai_query
@@ -714,8 +720,13 @@ impl AppController {
                     format!("Engine error ({engine_type}): {message}"),
                     code.clone(),
                 );
+                let bf_interrupted = self.records.l2_backfill.active.then_some((
+                    self.records.l2_backfill.completed_games,
+                    self.records.l2_backfill.total_games,
+                ));
                 self.pondering = false;
                 self.coach.waiting_for_review_before_batch = false;
+                self.stop_db_l2_backfill();
                 self.clear_pending_ai();
                 self.engine_status = EngineStatus::Error(message.clone());
                 if allow_recovery && self.config.engine.allow_recovery {
@@ -725,6 +736,11 @@ impl AppController {
                         engine_type,
                         allow_recovery: true,
                     });
+                } else if let Some((done, total)) = bf_interrupted {
+                    self.set_status_bi(
+                        format!("引擎错误导致 AI 补算中断（已完成 {done}/{total} 局）：{message}"),
+                        format!("AI backfill interrupted by engine error ({done}/{total}): {message}"),
+                    );
                 } else {
                     self.set_status_bi(
                         format!("引擎错误: {message}"),
@@ -749,7 +765,9 @@ impl AppController {
                 }
             }
             EngineEvent::QueriesRemaining(n) => {
-                self.queries_remaining = n;
+                self.on_l2_backfill_queue_count(n);
+                let bf_pending = self.records.l2_backfill.pending_queries.len();
+                self.queries_remaining = n.saturating_sub(bf_pending);
             }
             EngineEvent::RemoteWarning(message) => {
                 self.engine_log.push(

@@ -21,6 +21,47 @@ const OPENING_MAX_CONTRIB: usize = 500;
 const OPENING_MAX_CHECKED: usize = 2_500;
 const TREND_MAX_ROWS: usize = 800;
 const PROFILE_MAX_GAMES: u32 = 500;
+const L2_DEEP_MAX_GAMES: u32 = 100;
+const L2_DEEP_MAX_SCAN_ROWS: usize = 2_000;
+
+/// Advanced L2 KataGo analytics derived from `PerGameStyleVec` + `GameAiEval` archives.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayerL2DeepStats {
+    pub ai_games: u32,
+    /// Games where the player trailed `< 20%` winrate at or after ply 40 and won.
+    pub comeback_wins: u32,
+    /// Games where the player led `> 80%` winrate at or after ply 40 and lost.
+    pub blown_leads: u32,
+    pub deep_deficit_games: u32,
+    pub big_lead_games: u32,
+    pub top1_match_rate: Option<f32>,
+    /// Moves with `point_loss >= 6.0` in competitive positions per 100 evaluated player moves
+    /// (counts pass moves when competitive).
+    pub blunders_per_100: Option<f32>,
+    /// Mean `|ownership|` (`0.0..=100.0`) from the midgame snapshot closest to ply 100.
+    pub territory_solidity: Option<f32>,
+    pub overall_acpl: Option<f32>,
+    pub estimated_rank_band: Option<String>,
+}
+
+/// Rough human rank band heuristic from competitive-position average centipoint/point loss.
+pub fn estimate_rank_band_from_acpl(acpl: f32) -> &'static str {
+    if acpl < 0.55 {
+        "Pro / 9d+"
+    } else if acpl < 0.95 {
+        "6d–8d"
+    } else if acpl < 1.45 {
+        "3d–5d"
+    } else if acpl < 2.10 {
+        "1d–2d"
+    } else if acpl < 3.00 {
+        "1k–3k"
+    } else if acpl < 4.50 {
+        "4k–7k"
+    } else {
+        "8k+"
+    }
+}
 
 /// Combined single-pass analytics bundle returned for the selected player.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -29,6 +70,7 @@ pub struct PlayerAnalyticsBundle {
     pub openings: Vec<OpeningStat>,
     pub trend: Vec<CareerBucket>,
     pub game_stats: PlayerGameProfileStats,
+    pub l2_deep: PlayerL2DeepStats,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -336,6 +378,123 @@ impl StatsAccum {
     }
 }
 
+#[derive(Default)]
+struct L2DeepAccum {
+    ai_games: u32,
+    comeback_wins: u32,
+    blown_leads: u32,
+    deep_deficit_games: u32,
+    big_lead_games: u32,
+    top1_sum: f64,
+    top1_n: u32,
+    acpl_sum: f64,
+    acpl_n: u32,
+    blunder_cnt: u64,
+    comp_moves: u64,
+    solidity_sum: f64,
+    solidity_n: u32,
+}
+
+impl L2DeepAccum {
+    fn push(&mut self, is_white: bool, v: &PerGameStyleVec, eval: Option<&crate::l2_eval::GameAiEval>) {
+        self.ai_games += 1;
+        if v.top1_match_ratio.is_finite() {
+            self.top1_sum += f64::from(v.top1_match_ratio);
+            self.top1_n += 1;
+        }
+        let mut s_sum = 0.0_f64;
+        let mut s_n = 0u32;
+        for acpl in [v.opening_acpl, v.middlegame_acpl, v.endgame_acpl] {
+            if acpl.is_finite() {
+                s_sum += f64::from(acpl);
+                s_n += 1;
+            }
+        }
+        if s_n > 0 {
+            self.acpl_sum += s_sum / f64::from(s_n);
+            self.acpl_n += 1;
+        }
+        let Some(eval) = eval else {
+            return;
+        };
+        let won = (v.flags & STYLE_FLAG_WIN) != 0;
+        let lost = (v.flags & STYLE_FLAG_LOSS) != 0;
+        let is_handicap = (v.flags & STYLE_FLAG_HANDICAP) != 0;
+        let n_turns = eval.turns.len();
+        let mut ever_below_20 = false;
+        let mut ever_above_80 = false;
+        for (ply, turn) in eval.turns.iter().enumerate() {
+            let p_wr = if is_white {
+                1.0 - turn.black_winrate
+            } else {
+                turn.black_winrate
+            };
+            if ply >= 40 {
+                if p_wr < 0.20 {
+                    ever_below_20 = true;
+                }
+                if p_wr > 0.80 {
+                    ever_above_80 = true;
+                }
+            }
+            if !is_handicap
+                && ply + 1 < n_turns
+                && (ply % 2 == 1) == is_white
+                && (0.02..=0.98).contains(&p_wr)
+            {
+                self.comp_moves += 1;
+                if turn.point_loss >= 6.0 {
+                    self.blunder_cnt += 1;
+                }
+            }
+        }
+        if ever_below_20 {
+            self.deep_deficit_games += 1;
+            if won {
+                self.comeback_wins += 1;
+            }
+        }
+        if ever_above_80 {
+            self.big_lead_games += 1;
+            if lost {
+                self.blown_leads += 1;
+            }
+        }
+        if let Some((_, grid)) = eval
+            .ownership_snapshots
+            .iter()
+            .filter(|(ply, g)| (50..=150).contains(ply) && !g.is_empty())
+            .min_by_key(|(ply, _)| ply.abs_diff(100))
+        {
+            let mean_abs = grid
+                .iter()
+                .map(|&val| f64::from(i32::from(val).abs()))
+                .sum::<f64>()
+                / (grid.len() as f64);
+            self.solidity_sum += mean_abs.clamp(0.0, 100.0);
+            self.solidity_n += 1;
+        }
+    }
+
+    fn finish(self) -> PlayerL2DeepStats {
+        let overall_acpl = (self.acpl_n > 0).then_some((self.acpl_sum / f64::from(self.acpl_n)) as f32);
+        PlayerL2DeepStats {
+            ai_games: self.ai_games,
+            comeback_wins: self.comeback_wins,
+            blown_leads: self.blown_leads,
+            deep_deficit_games: self.deep_deficit_games,
+            big_lead_games: self.big_lead_games,
+            top1_match_rate: (self.top1_n > 0).then_some((self.top1_sum / f64::from(self.top1_n)) as f32),
+            blunders_per_100: (self.comp_moves > 0)
+                .then_some((self.blunder_cnt as f64 / self.comp_moves as f64 * 100.0) as f32),
+            territory_solidity: (self.solidity_n > 0)
+                .then_some((self.solidity_sum / f64::from(self.solidity_n)) as f32),
+            overall_acpl,
+            estimated_rank_band: overall_acpl.map(|a| estimate_rank_band_from_acpl(a).to_string()),
+        }
+    }
+}
+
 fn finalize_career_trend(
     db: &GoDatabase,
     rows: Vec<(u16, PerGameStyleVec)>,
@@ -481,6 +640,8 @@ impl GoDatabase {
         let mut min_y = u16::MAX;
         let mut max_y = 0u16;
         let mut stats_acc = StatsAccum::default();
+        let mut l2_acc = L2DeepAccum::default();
+        let mut l2_scanned = 0usize;
         let mut meta_cache: HashMap<u64, Option<GameMeta>> = HashMap::new();
 
         let (min_d, max_d) = cfg.date_range.unwrap_or((0, u32::MAX));
@@ -491,7 +652,8 @@ impl GoDatabase {
             let do_open = open_contrib < OPENING_MAX_CONTRIB && open_checked < OPENING_MAX_CHECKED;
             let do_trend = trend_rows.len() < TREND_MAX_ROWS;
             let do_stats = stats_acc.out.games < PROFILE_MAX_GAMES;
-            if !do_h2h && !do_open && !do_trend && !do_stats {
+            let do_l2 = l2_acc.ai_games < L2_DEEP_MAX_GAMES && l2_scanned < L2_DEEP_MAX_SCAN_ROWS;
+            if !do_h2h && !do_open && !do_trend && !do_stats && !do_l2 {
                 break;
             }
             let (k, val) = guard.into_inner()?;
@@ -521,6 +683,16 @@ impl GoDatabase {
                     trend_rows.push((y, v.clone()));
                 }
             }
+            let mut gb = [0u8; 8];
+            gb.copy_from_slice(&k[9..17]);
+            let gid = u64::from_be_bytes(gb);
+            if do_l2 {
+                l2_scanned += 1;
+                if v.ai_analyzed {
+                    let eval = self.get_game_ai_eval(gid).ok().flatten();
+                    l2_acc.push(is_white, &v, eval.as_ref());
+                }
+            }
             if !do_h2h && !do_open && !do_stats {
                 continue;
             }
@@ -530,9 +702,6 @@ impl GoDatabase {
             if do_open {
                 open_checked += 1;
             }
-            let mut gb = [0u8; 8];
-            gb.copy_from_slice(&k[9..17]);
-            let gid = u64::from_be_bytes(gb);
             let meta_opt = match meta_cache.get(&gid) {
                 Some(m) => m.as_ref(),
                 None => {
@@ -564,7 +733,58 @@ impl GoDatabase {
             openings: finalize_openings(open_map),
             trend: finalize_career_trend(self, trend_rows, min_y, max_y, None, cfg),
             game_stats: stats_acc.finish(),
+            l2_deep: l2_acc.finish(),
         })
+    }
+
+    /// Compute advanced L2 metrics (comeback/blown leads, blunders/100, midgame
+    /// territory solidity, top-1 match rate, ACPL rank band) over up to `L2_DEEP_MAX_GAMES`
+    /// KataGo-analyzed games for `pid`.
+    pub fn player_l2_deep_stats(
+        &self,
+        pid: u32,
+        cfg: &StyleQueryConfig,
+    ) -> DbResult<PlayerL2DeepStats> {
+        if pid == 0 {
+            return Ok(PlayerL2DeepStats::default());
+        }
+        let mut acc = L2DeepAccum::default();
+        let mut scanned = 0usize;
+        let (min_d, max_d) = cfg.date_range.unwrap_or((0, u32::MAX));
+        let (start_k, end_k) = player_game_range(pid, min_d, max_d);
+        for guard in self.ks_player_games.range(start_k..=end_k).rev() {
+            let (k, val) = guard.into_inner()?;
+            if k.len() != 17 {
+                continue;
+            }
+            let is_white = k[8] != 0;
+            if let Some(fw) = cfg.filter_white
+                && is_white != fw
+            {
+                continue;
+            }
+            let Ok(v) = postcard::from_bytes::<PerGameStyleVec>(&val) else {
+                continue;
+            };
+            if !passes_filters(&v, cfg) {
+                continue;
+            }
+            scanned += 1;
+            if v.ai_analyzed {
+                let mut gb = [0u8; 8];
+                gb.copy_from_slice(&k[9..17]);
+                let gid = u64::from_be_bytes(gb);
+                let eval = self.get_game_ai_eval(gid).ok().flatten();
+                acc.push(is_white, &v, eval.as_ref());
+                if acc.ai_games >= L2_DEEP_MAX_GAMES {
+                    break;
+                }
+            }
+            if scanned >= L2_DEEP_MAX_SCAN_ROWS {
+                break;
+            }
+        }
+        Ok(acc.finish())
     }
 
     /// Compute head-to-head matchup stats between `pid_a` and `pid_b`

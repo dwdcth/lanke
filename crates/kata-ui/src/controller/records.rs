@@ -4,6 +4,7 @@ use kata_core::{
     AppMode, Game, RecordEntry, RecordLibrary, patch_comment_at_node, write_file_atomic,
     write_sgf_preserving_encoding,
 };
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,33 @@ pub struct PendingDbImportJob {
     pub epoch: u64,
     pub db: Arc<kata_db::GoDatabase>,
     pub kind: DbImportJobKind,
+}
+
+/// Low-priority single-engine KataGo L2 backfill queue (zero `tokio`,
+/// zero second KataGo process, never mutates `self.game.tree`).
+#[derive(Debug, Default)]
+pub struct DbL2BackfillState {
+    pub active: bool,
+    pub epoch: u64,
+    pub engine_epoch: u64,
+    pub visits: u32,
+    pub total_games: usize,
+    pub completed_games: usize,
+    pub failed_games: usize,
+    pub queue: VecDeque<u64>,
+    pub current_game_id: Option<u64>,
+    pub current_edition_id: u16,
+    pub current_tree: Option<kata_core::GameTree>,
+    pub current_mainline: Vec<kata_core::NodeId>,
+    pub next_node_idx: usize,
+    /// `QueryId -> (epoch, engine_epoch, game_id, node_id)`
+    pub pending_queries: HashMap<kata_engine::QueryId, (u64, u64, u64, kata_core::NodeId)>,
+    /// Recently terminated/cancelled query IDs swallowed so late engine events
+    /// never fall through into `on_analysis_result` and pollute `self.game.tree` (P0-4).
+    pub dead_queries: HashSet<kata_engine::QueryId>,
+    /// Timestamp of last dispatch/completion for stuck-query watchdog recovery (P1-5).
+    pub last_progress_at: Option<std::time::Instant>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -102,6 +130,9 @@ pub struct RecordsControllerState {
     pub db_player_openings: Vec<kata_db::OpeningStat>,
     pub db_player_trend: Vec<kata_db::CareerBucket>,
     pub db_player_game_stats: Option<kata_db::PlayerGameProfileStats>,
+    // --- Phase 6 deep L2 stats & background single-engine backfill queue ---
+    pub db_player_l2_deep: Option<kata_db::PlayerL2DeepStats>,
+    pub l2_backfill: DbL2BackfillState,
 }
 
 impl Default for RecordsControllerState {
@@ -153,6 +184,8 @@ impl Default for RecordsControllerState {
             db_player_openings: Vec::new(),
             db_player_trend: Vec::new(),
             db_player_game_stats: None,
+            db_player_l2_deep: None,
+            l2_backfill: DbL2BackfillState::default(),
         }
     }
 }
@@ -252,6 +285,7 @@ impl AppController {
             self.records.db_player_openings.clear();
             self.records.db_player_trend.clear();
             self.records.db_player_game_stats = None;
+            self.records.db_player_l2_deep = None;
             return;
         };
         let cfg = self.active_style_query_config();
@@ -268,11 +302,13 @@ impl AppController {
             self.records.db_player_openings = bundle.openings;
             self.records.db_player_trend = bundle.trend;
             self.records.db_player_game_stats = Some(bundle.game_stats);
+            self.records.db_player_l2_deep = Some(bundle.l2_deep);
         } else {
             self.records.db_player_h2h = None;
             self.records.db_player_openings.clear();
             self.records.db_player_trend.clear();
             self.records.db_player_game_stats = None;
+            self.records.db_player_l2_deep = None;
         }
     }
 
@@ -332,6 +368,424 @@ impl AppController {
         }
         self.records.db_filter_player = player_id;
         self.refresh_db();
+    }
+
+    // --- Phase 6 background single-engine KataGo L2 backfill queue ---
+
+    pub(crate) fn start_db_l2_backfill(
+        &mut self,
+        player_id: Option<u32>,
+        limit: usize,
+        visits: u32,
+    ) {
+        if self.is_ogs_analysis_blocked() {
+            self.set_status(self.ogs_lock_message());
+            return;
+        }
+        if !self.ensure_engine() {
+            self.set_status_bi(
+                "引擎未启动，无法执行 AI 补算",
+                "Engine stopped; cannot run AI L2 backfill",
+            );
+            return;
+        }
+        if self.records.l2_backfill.active {
+            self.stop_db_l2_backfill();
+        }
+        let Ok(db) = self.records_db() else {
+            return;
+        };
+        let cap = limit.clamp(1, 200);
+        let q = kata_db::GameQuery {
+            player_id,
+            limit: cap.saturating_mul(4).max(200),
+            ..kata_db::GameQuery::default()
+        };
+        let Ok(items) = db.list_games(&q) else {
+            return;
+        };
+        let mut queue = VecDeque::new();
+        for it in items {
+            if !it.meta.is_trashed()
+                && (it.meta.flags & kata_db::FLAG_AI_ANALYZED) == 0
+            {
+                queue.push_back(it.meta.game_id);
+                if queue.len() >= cap {
+                    break;
+                }
+            }
+        }
+        if queue.is_empty() {
+            self.set_status_bi(
+                "没有待补算的未分析对局",
+                "No unanalyzed games pending L2 backfill",
+            );
+            return;
+        }
+        let total = queue.len();
+        let next_epoch = self.records.l2_backfill.epoch.wrapping_add(1);
+        self.records.l2_backfill = DbL2BackfillState {
+            active: true,
+            epoch: next_epoch,
+            engine_epoch: self.engine_instance_epoch,
+            visits: visits.max(10),
+            total_games: total,
+            completed_games: 0,
+            failed_games: 0,
+            queue,
+            current_game_id: None,
+            current_edition_id: 0,
+            current_tree: None,
+            current_mainline: Vec::new(),
+            next_node_idx: 0,
+            pending_queries: HashMap::new(),
+            dead_queries: HashSet::new(),
+            last_progress_at: Some(std::time::Instant::now()),
+            last_error: None,
+        };
+        self.set_status_bi(
+            format!("开始后台 AI 补算：{total} 局"),
+            format!("Started background AI backfill: {total} games"),
+        );
+        self.pump_db_l2_backfill();
+    }
+
+    fn mark_dead_backfill_query(&mut self, qid: kata_engine::QueryId) {
+        if self.records.l2_backfill.dead_queries.len() >= 512 {
+            self.records.l2_backfill.dead_queries.clear();
+        }
+        self.records.l2_backfill.dead_queries.insert(qid);
+    }
+
+    fn fail_current_l2_backfill_game(&mut self, msg: Option<String>) {
+        if let Some(m) = msg {
+            self.records.l2_backfill.last_error = Some(m);
+        }
+        let stale: Vec<kata_engine::QueryId> = self
+            .records
+            .l2_backfill
+            .pending_queries
+            .keys()
+            .cloned()
+            .collect();
+        if let Some(engine) = &self.engine {
+            for qid in &stale {
+                engine.terminate_query(qid);
+            }
+        }
+        self.records.l2_backfill.pending_queries.clear();
+        for qid in stale {
+            self.mark_dead_backfill_query(qid);
+        }
+        self.records.l2_backfill.failed_games += 1;
+        self.records.l2_backfill.current_game_id = None;
+        self.records.l2_backfill.current_tree = None;
+        self.records.l2_backfill.current_mainline.clear();
+        self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+    }
+
+    /// Reconcile active backfill when the engine queue drops to `0` (e.g. after
+    /// `on_new_game()` or `terminate_all()` silently cleared engine registrations, P0-3).
+    pub(crate) fn on_l2_backfill_queue_count(&mut self, engine_remaining: usize) {
+        if engine_remaining == 0
+            && self.records.l2_backfill.active
+            && !self.records.l2_backfill.pending_queries.is_empty()
+        {
+            self.fail_current_l2_backfill_game(Some(
+                "engine queue cleared before backfill queries completed".into(),
+            ));
+            self.pump_db_l2_backfill();
+        }
+    }
+
+    /// Watchdog recovery for silent engine drops (`AE` paths, `noResults`, generation races, P1-5).
+    pub fn poll_db_l2_backfill_watchdog(&mut self) {
+        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        if !self.records.l2_backfill.active || self.records.l2_backfill.pending_queries.is_empty() {
+            return;
+        }
+        if self
+            .records
+            .l2_backfill
+            .last_progress_at
+            .is_some_and(|t| t.elapsed() >= TIMEOUT)
+        {
+            self.fail_current_l2_backfill_game(Some("backfill query timed out".into()));
+            self.pump_db_l2_backfill();
+        }
+    }
+
+    pub(crate) fn stop_db_l2_backfill(&mut self) {
+        if !self.records.l2_backfill.active
+            && self.records.l2_backfill.pending_queries.is_empty()
+        {
+            return;
+        }
+        let pending_ids: Vec<kata_engine::QueryId> = self
+            .records
+            .l2_backfill
+            .pending_queries
+            .keys()
+            .cloned()
+            .collect();
+        if let Some(engine) = &self.engine {
+            for qid in &pending_ids {
+                engine.terminate_query(qid);
+            }
+        }
+        self.records.l2_backfill.pending_queries.clear();
+        for qid in pending_ids {
+            self.mark_dead_backfill_query(qid);
+        }
+        let completed = self.records.l2_backfill.completed_games;
+        let next_epoch = self.records.l2_backfill.epoch.wrapping_add(1);
+        self.records.l2_backfill.active = false;
+        self.records.l2_backfill.epoch = next_epoch;
+        self.records.l2_backfill.queue.clear();
+        self.records.l2_backfill.current_game_id = None;
+        self.records.l2_backfill.current_tree = None;
+        self.records.l2_backfill.current_mainline.clear();
+        self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.last_progress_at = None;
+        if completed > 0 {
+            if let Ok(db) = self.records_db() {
+                let _ = db.persist();
+            }
+            self.refresh_db();
+        }
+        self.set_status_bi(
+            format!("已停止 AI 补算（已完成 {completed} 局）"),
+            format!("Stopped AI backfill ({completed} completed)"),
+        );
+    }
+
+    fn finish_db_l2_backfill(&mut self) {
+        let completed = self.records.l2_backfill.completed_games;
+        let failed = self.records.l2_backfill.failed_games;
+        let pending_ids: Vec<kata_engine::QueryId> = self
+            .records
+            .l2_backfill
+            .pending_queries
+            .keys()
+            .cloned()
+            .collect();
+        self.records.l2_backfill.pending_queries.clear();
+        for qid in pending_ids {
+            self.mark_dead_backfill_query(qid);
+        }
+        self.records.l2_backfill.active = false;
+        self.records.l2_backfill.current_game_id = None;
+        self.records.l2_backfill.current_tree = None;
+        self.records.l2_backfill.current_mainline.clear();
+        self.records.l2_backfill.next_node_idx = 0;
+        self.records.l2_backfill.last_progress_at = None;
+        if completed > 0 {
+            if let Ok(db) = self.records_db() {
+                let _ = db.persist();
+            }
+            self.refresh_db();
+        }
+        self.set_status_bi(
+            format!("AI 补算完成：成功 {completed} · 失败 {failed}"),
+            format!("AI backfill done: {completed} ok · {failed} failed"),
+        );
+    }
+
+    pub(crate) fn pump_db_l2_backfill(&mut self) {
+        const MAX_IN_FLIGHT: usize = 4;
+        if !self.records.l2_backfill.active || self.is_ogs_analysis_blocked() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.stop_db_l2_backfill();
+            return;
+        };
+        let Ok(db) = self.records_db() else {
+            self.stop_db_l2_backfill();
+            return;
+        };
+
+        loop {
+            if !self.records.l2_backfill.active {
+                return;
+            }
+            // Load the next game when idle.
+            if self.records.l2_backfill.current_tree.is_none() {
+                let Some(next_gid) = self.records.l2_backfill.queue.pop_front() else {
+                    if self.records.l2_backfill.pending_queries.is_empty() {
+                        self.finish_db_l2_backfill();
+                    }
+                    return;
+                };
+                let loaded = db.get_game_meta(next_gid).ok().flatten().and_then(|meta| {
+                    if meta.is_trashed() {
+                        return None;
+                    }
+                    let ed_id = meta.default_edition_id;
+                    let ed = db.get_game_edition(next_gid, ed_id).ok().flatten()?;
+                    let sgf = String::from_utf8_lossy(&ed.utf8_sgf);
+                    let tree = kata_core::parse_sgf(&sgf).ok()?;
+                    let mainline = kata_db::collect_mainline_nodes(&tree);
+                    (mainline.len() >= 2).then_some((ed_id, tree, mainline))
+                });
+                match loaded {
+                    Some((ed_id, tree, mainline)) => {
+                        self.records.l2_backfill.current_game_id = Some(next_gid);
+                        self.records.l2_backfill.current_edition_id = ed_id;
+                        self.records.l2_backfill.current_tree = Some(tree);
+                        self.records.l2_backfill.current_mainline = mainline;
+                        self.records.l2_backfill.next_node_idx = 0;
+                    }
+                    None => {
+                        self.records.l2_backfill.failed_games += 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Dispatch up to MAX_IN_FLIGHT low-priority queries for the current game.
+            while self.records.l2_backfill.pending_queries.len() < MAX_IN_FLIGHT {
+                let idx = self.records.l2_backfill.next_node_idx;
+                let total_nodes = self.records.l2_backfill.current_mainline.len();
+                if idx >= total_nodes {
+                    break;
+                }
+                let nid = self.records.l2_backfill.current_mainline[idx];
+                let gid = self.records.l2_backfill.current_game_id.unwrap_or(0);
+                let epoch = self.records.l2_backfill.epoch;
+                let eng_epoch = self.records.l2_backfill.engine_epoch;
+                let visits = self.records.l2_backfill.visits;
+                let mut opts = kata_engine::QueryOptions::standard();
+                opts.priority = kata_core::PRIORITY_GAME_ANALYSIS - 100;
+                opts.visits = Some(visits);
+                opts.analyze_fast = true;
+                opts.time_limit = false;
+                opts.ownership = Some(idx == 70 || idx + 1 == total_nodes || idx % 50 == 0);
+                let req = self
+                    .records
+                    .l2_backfill
+                    .current_tree
+                    .as_ref()
+                    .map(|t| engine.request_analysis(t, nid, opts, None));
+                match req {
+                    Some(Ok(qid)) => {
+                        self.records
+                            .l2_backfill
+                            .pending_queries
+                            .insert(qid, (epoch, eng_epoch, gid, nid));
+                        self.records.l2_backfill.next_node_idx = idx + 1;
+                        self.records.l2_backfill.last_progress_at =
+                            Some(std::time::Instant::now());
+                    }
+                    Some(Err(e)) => {
+                        self.fail_current_l2_backfill_game(Some(e.to_string()));
+                        break;
+                    }
+                    None => break,
+                }
+            }
+
+            // Finalize current game if every node has been dispatched and answered.
+            let done_game = self.records.l2_backfill.current_tree.is_some()
+                && self.records.l2_backfill.next_node_idx
+                    >= self.records.l2_backfill.current_mainline.len()
+                && self.records.l2_backfill.pending_queries.is_empty();
+            if done_game {
+                let gid = self.records.l2_backfill.current_game_id.take().unwrap_or(0);
+                let ed_id = self.records.l2_backfill.current_edition_id;
+                if let Some(tree) = self.records.l2_backfill.current_tree.take() {
+                    let cfg = kata_db::L2EvalConfig::default();
+                    let still_valid = db
+                        .get_game_meta(gid)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| !m.is_trashed() && m.default_edition_id == ed_id);
+                    if still_valid
+                        && let Some((eval, b_patch, w_patch)) =
+                            kata_db::extract_l2_from_analyzed_tree(&tree, ed_id, &cfg)
+                        && matches!(
+                            db.put_game_ai_eval_and_backfill(gid, &eval, b_patch, w_patch),
+                            Ok(true)
+                        )
+                    {
+                        self.records.l2_backfill.completed_games += 1;
+                    } else {
+                        self.records.l2_backfill.failed_games += 1;
+                    }
+                }
+                self.records.l2_backfill.current_mainline.clear();
+                self.records.l2_backfill.next_node_idx = 0;
+                self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+                continue;
+            }
+            return;
+        }
+    }
+
+    pub(crate) fn on_l2_backfill_result(
+        &mut self,
+        query_id: &kata_engine::QueryId,
+        response: &kata_core::AnalysisResponse,
+        partial: bool,
+    ) -> bool {
+        if self.records.l2_backfill.dead_queries.contains(query_id) {
+            if !partial {
+                self.records.l2_backfill.dead_queries.remove(query_id);
+            }
+            return true;
+        }
+        let Some(&(epoch, eng_epoch, gid, nid)) =
+            self.records.l2_backfill.pending_queries.get(query_id)
+        else {
+            return false;
+        };
+        if partial {
+            return true;
+        }
+        self.records.l2_backfill.pending_queries.remove(query_id);
+        self.records.l2_backfill.last_progress_at = Some(std::time::Instant::now());
+        if !self.records.l2_backfill.active
+            || epoch != self.records.l2_backfill.epoch
+            || eng_epoch != self.engine_instance_epoch
+        {
+            return true;
+        }
+        if self.records.l2_backfill.current_game_id != Some(gid) {
+            self.pump_db_l2_backfill();
+            return true;
+        }
+        if let Some(tree) = self.records.l2_backfill.current_tree.as_mut()
+            && nid.0 < tree.nodes.len()
+        {
+            tree.set_analysis(nid, response, None, false, None, false);
+        }
+        self.pump_db_l2_backfill();
+        true
+    }
+
+    pub(crate) fn on_l2_backfill_query_error(
+        &mut self,
+        query_id: &kata_engine::QueryId,
+        message: &str,
+    ) -> bool {
+        if self.records.l2_backfill.dead_queries.remove(query_id) {
+            return true;
+        }
+        let Some((epoch, _eng_epoch, gid, _nid)) =
+            self.records.l2_backfill.pending_queries.remove(query_id)
+        else {
+            return false;
+        };
+        if !self.records.l2_backfill.active || epoch != self.records.l2_backfill.epoch {
+            return true;
+        }
+        self.records.l2_backfill.last_error = Some(message.to_string());
+        if self.records.l2_backfill.current_game_id == Some(gid) {
+            self.fail_current_l2_backfill_game(None);
+        }
+        self.pump_db_l2_backfill();
+        true
     }
 
     pub(crate) fn bind_db_player_alias(&mut self, alias: &str, player_id: u32) {
@@ -2075,6 +2529,172 @@ mod db_tests {
         );
         assert!(!ctrl.records.db_importing);
         assert!(ctrl.dojo.use_db_source);
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_l2_backfill_queue_and_stop_hygiene() {
+        use std::sync::{Arc, Mutex};
+        let dir = temp_dir("p6_bf");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(dir.clone());
+        let db = ctrl.records_db().unwrap();
+
+        let sgf = "(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[2024-03-01]RE[B+R];B[pd];W[dp];B[pp];W[dd])";
+        let t = kata_core::parse_sgf(sgf).unwrap();
+        let kata_db::IngestOutcome::Inserted(gid) = db
+            .ingest_game(
+                kata_db::PreparedGame::from_tree(&t, sgf.as_bytes(), sgf.into(), kata_db::GameSource::ImportFile, "g1".into()),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected insert");
+        };
+
+        let events: Arc<Mutex<Vec<kata_engine::EngineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev_sink = Arc::clone(&events);
+        let mock = crate::controller::tests::TestEngine::new(
+            Arc::new(move |ev| ev_sink.lock().unwrap().push(ev)),
+            Arc::new(|_| None),
+        );
+        ctrl.engine = Some(mock.clone());
+        ctrl.engine_status = kata_engine::EngineStatus::Ready;
+        ctrl.game.tree.node_mut(ctrl.game.tree.root).note = "untouched".into();
+
+        ctrl.dispatch(UserAction::StartDbL2Backfill {
+            player_id: Some(1),
+            limit: 5,
+            visits: 15,
+        });
+        assert!(ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.total_games, 1);
+        assert!(mock.requests().iter().all(|r| r.priority < kata_core::PRIORITY_GAME_ANALYSIS));
+
+        // Drive every dispatched query to completion with a valid RootInfo.
+        let mut answered = 0usize;
+        while ctrl.records.l2_backfill.active && answered < 32 {
+            let pending: Vec<_> = ctrl
+                .records
+                .l2_backfill
+                .pending_queries
+                .keys()
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            for qid in pending {
+                let resp = kata_core::AnalysisResponse {
+                    id: qid.0.clone(),
+                    root_info: Some(kata_core::RootInfo {
+                        current_player: "B".into(),
+                        winrate: 0.55,
+                        score_lead: 1.0,
+                        score_stdev: 10.0,
+                        visits: 15,
+                        ..kata_core::RootInfo::default()
+                    }),
+                    move_infos: Vec::new(),
+                    ownership: Some(vec![0.5; 361]),
+                    ..kata_core::AnalysisResponse::default()
+                };
+                assert!(ctrl.on_l2_backfill_result(&qid, &resp, false));
+                answered += 1;
+            }
+        }
+        assert!(!ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.completed_games, 1);
+        assert!(db.get_game_ai_eval(gid).unwrap().is_some());
+        assert!((db.get_game_meta(gid).unwrap().unwrap().flags & kata_db::FLAG_AI_ANALYZED) != 0);
+        // Active board tree is never mutated by background DB backfill.
+        assert_eq!(ctrl.game.tree.node(ctrl.game.tree.root).note, "untouched");
+        assert!(ctrl.game.tree.node(ctrl.game.tree.root).analysis.root.is_none());
+
+        // Start a second run against a fresh unanalyzed game and verify Stop + EngineError clean up.
+        let sgf2 = "(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[2024-04-01]RE[W+R];B[pd];W[dp];B[qp];W[dd])";
+        let t2 = kata_core::parse_sgf(sgf2).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(&t2, sgf2.as_bytes(), sgf2.into(), kata_db::GameSource::ImportFile, "g2".into()),
+            None,
+        )
+        .unwrap();
+        ctrl.dispatch(UserAction::StartDbL2Backfill {
+            player_id: Some(1),
+            limit: 5,
+            visits: 15,
+        });
+        assert!(ctrl.records.l2_backfill.active);
+        let stopped_qids: Vec<_> = ctrl
+            .records
+            .l2_backfill
+            .pending_queries
+            .keys()
+            .cloned()
+            .collect();
+        ctrl.dispatch(UserAction::StopDbL2Backfill);
+        assert!(!ctrl.records.l2_backfill.active);
+        assert!(ctrl.records.l2_backfill.pending_queries.is_empty());
+
+        // P0-4: late backfill event after Stop is swallowed by dead_queries and
+        // never falls through into handle_engine_event -> on_analysis_result.
+        let late_qid = stopped_qids[0].clone();
+        ctrl.handle_engine_event(kata_engine::EngineEvent::AnalysisResult {
+            query_id: late_qid,
+            node_id: ctrl.game.tree.root,
+            generation: 0,
+            response: Box::new(kata_core::AnalysisResponse {
+                id: "late".into(),
+                root_info: Some(kata_core::RootInfo {
+                    current_player: "B".into(),
+                    winrate: 0.99,
+                    score_lead: 50.0,
+                    score_stdev: 5.0,
+                    visits: 99,
+                    ..kata_core::RootInfo::default()
+                }),
+                ..kata_core::AnalysisResponse::default()
+            }),
+            partial: false,
+            refine_move: None,
+            find_alternatives: false,
+            region_of_interest: None,
+            ai_request_id: None,
+        });
+        assert!(ctrl.game.tree.node(ctrl.game.tree.root).analysis.root.is_none());
+
+        // P0-3: QueriesRemaining(0) reconciles silently cleared engine queue instead of hanging.
+        ctrl.dispatch(UserAction::StartDbL2Backfill {
+            player_id: Some(1),
+            limit: 5,
+            visits: 15,
+        });
+        assert!(ctrl.records.l2_backfill.active);
+        ctrl.handle_engine_event(kata_engine::EngineEvent::QueriesRemaining(0));
+        assert!(!ctrl.records.l2_backfill.active);
+        assert_eq!(ctrl.records.l2_backfill.failed_games, 1);
+
+        // EngineError also stops active backfill cleanly with interrupted status (P1-9).
+        ctrl.dispatch(UserAction::StartDbL2Backfill {
+            player_id: Some(1),
+            limit: 5,
+            visits: 15,
+        });
+        assert!(ctrl.records.l2_backfill.active);
+        ctrl.handle_engine_event(kata_engine::EngineEvent::EngineError {
+            message: "boom".into(),
+            code: None,
+            engine_type: "mock".into(),
+            allow_recovery: false,
+        });
+        assert!(!ctrl.records.l2_backfill.active);
+        assert!(
+            ctrl.status_message.contains("中断") || ctrl.status_message.contains("interrupted"),
+            "unexpected EngineError backfill status: {}",
+            ctrl.status_message
+        );
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);

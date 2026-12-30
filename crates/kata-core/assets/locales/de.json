@@ -1152,5 +1152,12 @@
   "style:profile_resign": "Aufgabe",
   "style:profile_counted": "Punkte",
   "style:profile_close": "Knapp ≤2.5",
-  "style:profile_avg_moves": "Ø Züge"
+  "style:profile_avg_moves": "Ø Züge",
+  "style:l2_backfill_btn": "KI-Nachlauf ({n})",
+  "style:l2_backfill_running": "KI-Lauf {done}/{total}",
+  "style:l2_backfill_stop": "Stopp",
+  "style:l2_top1": "KI Top-1",
+  "style:l2_est_rank": "Schätz.",
+  "style:l2_comeback": "Aufhol./Versp.",
+  "style:l2_solidity": "Festigkeit"
 }

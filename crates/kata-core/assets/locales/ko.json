@@ -1152,5 +1152,12 @@
   "style:profile_resign": "불계",
   "style:profile_counted": "계가",
   "style:profile_close": "미세≤2.5",
-  "style:profile_avg_moves": "평균 수"
+  "style:profile_avg_moves": "평균 수",
+  "style:l2_backfill_btn": "AI 분석 ({n}국)",
+  "style:l2_backfill_running": "AI 분석 {done}/{total}",
+  "style:l2_backfill_stop": "중지",
+  "style:l2_top1": "AI일치",
+  "style:l2_est_rank": "추정",
+  "style:l2_comeback": "역전/역전패",
+  "style:l2_solidity": "정형도"
 }

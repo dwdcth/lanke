@@ -1514,8 +1514,48 @@ fn db_players_tab(
                 };
                 ui.text(header).selectable().text_sm().font_semibold().truncate();
                 ui.spacer();
-                if prof.sharpness.is_none() {
-                    badge_pill(ui, &tr_ui(lang, "style:l2_pending"), t.warning, t.foreground);
+                if ctrl.records.l2_backfill.active {
+                    ui.spinner();
+                    let run_lbl = tr_format(
+                        lang,
+                        "style:l2_backfill_running",
+                        &[
+                            (
+                                "done",
+                                FmtArg::Int(ctrl.records.l2_backfill.completed_games as i64),
+                            ),
+                            (
+                                "total",
+                                FmtArg::Int(ctrl.records.l2_backfill.total_games as i64),
+                            ),
+                        ],
+                    );
+                    ui.text(run_lbl).text_sm().mono().muted();
+                    if ui
+                        .button(tr_ui(lang, "style:l2_backfill_stop"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::StopDbL2Backfill);
+                    }
+                } else {
+                    const L2_BACKFILL_BATCH: usize = 20;
+                    if prof.sharpness.is_none() {
+                        badge_pill(ui, &tr_ui(lang, "style:l2_pending"), t.warning, t.foreground);
+                    }
+                    let bf_lbl = tr_format(
+                        lang,
+                        "style:l2_backfill_btn",
+                        &[("n", FmtArg::Int(L2_BACKFILL_BATCH as i64))],
+                    );
+                    if ui.button(bf_lbl).small().ghost().clicked() {
+                        ctrl.dispatch(UserAction::StartDbL2Backfill {
+                            player_id: Some(prof.player_id),
+                            limit: L2_BACKFILL_BATCH,
+                            visits: 20,
+                        });
+                    }
                 }
             });
             ui.row().w_fill().gap(12).items_center().children(|ui| {
@@ -1602,6 +1642,54 @@ fn db_players_tab(
                     .selectable()
                     .text_sm()
                     .mono();
+                });
+            }
+
+            // Phase 6: Deep L2 stats (AI top-1 match, estimated rank band, comeback/blown, solidity).
+            if let Some(l2) = ctrl.records.db_player_l2_deep.as_ref()
+                && l2.ai_games > 0
+            {
+                ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                    if let Some(top1) = l2.top1_match_rate {
+                        ui.text(format!(
+                            "{} {:.0}%",
+                            tr_ui(lang, "style:l2_top1"),
+                            top1 * 100.0
+                        ))
+                        .selectable()
+                        .text_sm()
+                        .mono()
+                        .muted();
+                    }
+                    if let Some(rank) = l2.estimated_rank_band.as_deref() {
+                        ui.text(format!("{} {rank}", tr_ui(lang, "style:l2_est_rank")))
+                            .selectable()
+                            .text_sm()
+                            .mono()
+                            .muted();
+                    }
+                    if l2.deep_deficit_games > 0 || l2.big_lead_games > 0 {
+                        ui.text(format!(
+                            "{} {}/{}",
+                            tr_ui(lang, "style:l2_comeback"),
+                            l2.comeback_wins,
+                            l2.blown_leads
+                        ))
+                        .selectable()
+                        .text_sm()
+                        .mono()
+                        .muted();
+                    }
+                    if let Some(sol) = l2.territory_solidity {
+                        ui.text(format!(
+                            "{} {sol:.0}%",
+                            tr_ui(lang, "style:l2_solidity")
+                        ))
+                        .selectable()
+                        .text_sm()
+                        .mono()
+                        .muted();
+                    }
                 });
             }
 

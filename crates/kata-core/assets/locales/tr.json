@@ -1152,5 +1152,12 @@
   "style:profile_resign": "Terk",
   "style:profile_counted": "Puan",
   "style:profile_close": "Yakın ≤2.5",
-  "style:profile_avg_moves": "Ort. hamle"
+  "style:profile_avg_moves": "Ort. hamle",
+  "style:l2_backfill_btn": "YZ Tamamla ({n})",
+  "style:l2_backfill_running": "YZ {done}/{total}",
+  "style:l2_backfill_stop": "Durdur",
+  "style:l2_top1": "YZ İlk-1",
+  "style:l2_est_rank": "Tahm.",
+  "style:l2_comeback": "Geri Dön./Kayıp",
+  "style:l2_solidity": "Kesinlik"
 }

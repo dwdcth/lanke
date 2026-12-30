@@ -26,6 +26,8 @@ pub struct GraphState {
     pub show_winrate: bool,
     /// M9-38: per-move point loss curve (upstream `show_pointloss`).
     pub show_pointloss: bool,
+    /// Hovered sample index for crosshair readout pill.
+    pub hover_idx: Option<usize>,
 }
 
 impl GraphState {
@@ -34,6 +36,7 @@ impl GraphState {
             show_score: true,
             show_winrate: true,
             show_pointloss: false,
+            hover_idx: None,
         }
     }
 }
@@ -53,6 +56,7 @@ const POINTLOSS_MARKER: Color = Color::hex(0x8A7508);
 
 const BLUNDER_RING: Color = Color::hex(0xE03131);
 const MISTAKE_RING: Color = Color::hex(0xF59E0B);
+const INACCURACY_RING: Color = Color::hex(0x8B5CF6);
 const STONE_BLACK_CORE: Color = Color::hex(0x18181B);
 const STONE_WHITE_CORE: Color = Color::hex(0xF8FAFC);
 
@@ -163,12 +167,18 @@ pub fn declare(
             .canvas(Sizing::FILL, 128)
             .track_pointer()
             .paint(|p| paint_graph(&vm, &pointloss, &ann, state, lang, p));
+        let rect = canvas.rect();
+        state.hover_idx = if canvas.hovered() {
+            ui.pointer()
+                .and_then(|(px, _)| index_at_x(&vm, px - rect.x, rect.w))
+        } else {
+            None
+        };
         // Click or drag jumps to the move under the pointer (drag-scrub).
         let pointer_down = canvas.hovered() && ui.input().down;
         if (canvas.clicked() || pointer_down)
             && let Some((px, _py)) = ui.pointer()
         {
-            let rect = canvas.rect();
             let local_x = px - rect.x;
             if let Some(node) = node_at_x(&vm, local_x, rect.w)
                 && node != ctrl.game.current
@@ -179,17 +189,20 @@ pub fn declare(
     });
 }
 
-/// Map a pointer x position to the nearest graph point.
-fn node_at_x(vm: &GraphViewModel, local_x: f32, width: f32) -> Option<NodeId> {
+/// Shared pointer-x → sample-index mapping used by both click/scrub and hover readout.
+fn index_at_x(vm: &GraphViewModel, local_x: f32, width: f32) -> Option<usize> {
     if vm.points.is_empty() || width <= 0.0 {
         return None;
     }
-    // Same usable span as `x_of` in the painter (the right gutter is labels,
-    // not curve): without subtracting it, clicks in the gutter map past the
-    // last sample and drag-scrub skews against the drawn curve.
     let usable = (width - PAD * 2.0 - RIGHT_GUTTER).max(1.0);
     let t = ((local_x - PAD) / usable).clamp(0.0, 1.0);
     let idx = (t * (vm.points.len() - 1) as f32).round() as usize;
+    (idx < vm.points.len()).then_some(idx)
+}
+
+/// Map a pointer x position to the nearest graph point.
+fn node_at_x(vm: &GraphViewModel, local_x: f32, width: f32) -> Option<NodeId> {
+    let idx = index_at_x(vm, local_x, width)?;
     vm.points.get(idx).map(|p| p.node)
 }
 
@@ -224,7 +237,8 @@ fn paint_graph(
     p: &mut cpui::Painter<'_>,
 ) {
     let t = p.theme();
-    let (muted_fg, muted, grid_color) = (t.muted_foreground, t.muted, t.border);
+    let (surface_col, fg_col, muted_fg, muted, grid_color) =
+        (t.surface, t.foreground, t.muted_foreground, t.muted, t.border);
     let (w, h) = p.size();
     // M10-14: subtle paper-like background — a vertical surface→muted
     // gradient stands in for upstream `graph_bg.png`, drawn on the CPU.
@@ -232,7 +246,7 @@ fn paint_graph(
         Rect::new(0.0, 0.0, w, h),
         t.radius,
         GradientShape::Linear(90.0),
-        &[ColorStop::new(t.surface, 0.0), ColorStop::new(muted, 1.0)],
+        &[ColorStop::new(surface_col, 0.0), ColorStop::new(muted, 1.0)],
     );
     let pad = PAD;
     let right_gutter = RIGHT_GUTTER;
@@ -352,9 +366,9 @@ fn paint_graph(
     let b_short = kata_core::tr(lang, "short color B");
     let w_short = kata_core::tr(lang, "short color W");
     let (top_side, bot_side) = if invert {
-        (w_short, b_short)
+        (w_short.as_str(), b_short.as_str())
     } else {
-        (b_short, w_short)
+        (b_short.as_str(), w_short.as_str())
     };
     let jigo = kata_core::tr(lang, "Jigo");
     p.text(
@@ -455,7 +469,8 @@ fn paint_graph(
             let is_blunder = (pl.is_finite() && pl >= ann.blunder_points_lost)
                 || wr_drop >= ann.blunder_winrate_drop;
             let is_mistake = pl.is_finite() && pl >= ann.mistake_points_lost;
-            if !is_blunder && !is_mistake {
+            let is_inaccuracy = pl.is_finite() && pl >= ann.inaccuracy_points_lost;
+            if !is_blunder && !is_mistake && !is_inaccuracy {
                 continue;
             }
             let anchor_y = if state.show_score && pt.score_black.is_finite() {
@@ -466,21 +481,73 @@ fn paint_graph(
                 continue;
             };
             let x = xs[i];
-            let (ring_col, ring_r, ring_w) = if is_blunder {
-                (BLUNDER_RING, 4.6, 2.0)
+            let (ring_col, ring_r, ring_w, core_r) = if is_blunder {
+                (BLUNDER_RING, 4.6, 2.0, 2.2)
+            } else if is_mistake {
+                (MISTAKE_RING, 3.8, 1.6, 2.2)
             } else {
-                (MISTAKE_RING, 3.8, 1.6)
+                (INACCURACY_RING, 3.0, 1.2, 1.6)
             };
             let core_col = match color {
                 kata_core::Color::Black => STONE_BLACK_CORE,
                 kata_core::Color::White => STONE_WHITE_CORE,
             };
-            p.rounded(Rect::new(x - 2.2, anchor_y - 2.2, 4.4, 4.4), 2.2, core_col);
+            p.rounded(
+                Rect::new(x - core_r, anchor_y - core_r, core_r * 2.0, core_r * 2.0),
+                core_r,
+                core_col,
+            );
             if color == kata_core::Color::White {
-                p.circle((x, anchor_y), 2.2, 0.7, STONE_BLACK_CORE.alpha(0.65));
+                p.circle((x, anchor_y), core_r, 0.7, STONE_BLACK_CORE.alpha(0.65));
             }
             p.circle((x, anchor_y), ring_r, ring_w, ring_col);
         }
+    }
+
+    // Hover crosshair + compact readout pill.
+    if let Some(hi) = state.hover_idx
+        && let Some(hpt) = vm.points.get(hi)
+    {
+        let hx = xs[hi];
+        let mut ch = VectorPath::new();
+        ch.move_to(hx, pad);
+        ch.line_to(hx, h - pad);
+        p.stroke_path(
+            &ch,
+            StrokeStyle::new(1.0).dash(&[3.0, 2.0], 0.0),
+            muted_fg.alpha(0.65),
+        );
+        let s_val = score_of(hpt);
+        let w_val = wr_of(hpt);
+        let mut readout = format!("#{}", hpt.move_number);
+        if s_val.is_finite() {
+            readout.push_str(&format!(" · {}{s_val:+.1}", top_side));
+        }
+        if w_val.is_finite() {
+            readout.push_str(&format!(" · {:.0}%", w_val * 100.0));
+        }
+        if let Some(&pl) = pointloss.get(hi)
+            && pl.is_finite()
+            && pl >= ann.inaccuracy_points_lost
+        {
+            readout.push_str(&format!(" Δ-{pl:.1}"));
+        }
+        let rfont = Font::ui(9.0);
+        let pill_w = p.measure(rfont, &readout) + 10.0;
+        let pill_h = 15.0;
+        let pill_x =
+            (hx - pill_w * 0.5).clamp(pad + 30.0, (plot_right - pill_w - 2.0).max(pad + 30.0));
+        p.rounded(
+            Rect::new(pill_x - 1.0, pad, pill_w + 2.0, pill_h + 2.0),
+            5.0,
+            grid_color,
+        );
+        p.rounded(
+            Rect::new(pill_x, pad + 1.0, pill_w, pill_h),
+            4.0,
+            surface_col.alpha(0.95),
+        );
+        p.text(rfont, (pill_x + 5.0, pad + 3.0), &readout, fg_col);
     }
 
     // Current move: vertical cursor + dots on the enabled curves.

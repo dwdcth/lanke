@@ -1152,5 +1152,12 @@
   "style:profile_resign": "Resign",
   "style:profile_counted": "Counted",
   "style:profile_close": "Close ≤2.5",
-  "style:profile_avg_moves": "Avg moves"
+  "style:profile_avg_moves": "Avg moves",
+  "style:l2_backfill_btn": "AI Backfill ({n})",
+  "style:l2_backfill_running": "Backfilling {done}/{total}",
+  "style:l2_backfill_stop": "Stop",
+  "style:l2_top1": "AI Top-1",
+  "style:l2_est_rank": "Est.",
+  "style:l2_comeback": "Comeback/Blown",
+  "style:l2_solidity": "Solidity"
 }

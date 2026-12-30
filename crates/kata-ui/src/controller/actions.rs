@@ -971,6 +971,12 @@ impl AppController {
                 std19_only,
             } => self.set_db_player_style_filters(filter_white, era, std19_only),
             UserAction::CalibrateDbStyleBaseline => self.calibrate_db_style_baseline(),
+            UserAction::StartDbL2Backfill {
+                player_id,
+                limit,
+                visits,
+            } => self.start_db_l2_backfill(player_id, limit, visits),
+            UserAction::StopDbL2Backfill => self.stop_db_l2_backfill(),
             UserAction::UpdateAiStrategySettings { strategy, settings } => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());
@@ -1855,6 +1861,7 @@ impl AppController {
     /// a stale count), cancel a running setup-position self-play, and mark
     /// the engine stopped.
     pub(crate) fn teardown_engine(&mut self) {
+        self.stop_db_l2_backfill();
         if let Some(engine) = &self.engine {
             engine.shutdown();
         }

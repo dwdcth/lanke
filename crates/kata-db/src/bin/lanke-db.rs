@@ -21,6 +21,7 @@ fn usage() -> ! {
          \x20 lanke-db h2h <db_dir> <player_a> <player_b>\n\
          \x20 lanke-db openings <db_dir> <player_id>\n\
          \x20 lanke-db trend <db_dir> <player_id>\n\
+         \x20 lanke-db l2stats <db_dir> <player_id>\n\
          \x20 lanke-db export <db_dir> <game_id> <out.sgf> [--edition <id>]"
     );
     std::process::exit(2);
@@ -256,6 +257,34 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("openings failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "l2stats" => {
+            if args.len() != 3 {
+                usage();
+            }
+            let pid: u32 = args[2].parse().unwrap_or_else(|_| usage());
+            if db.get_player(pid).is_none() {
+                eprintln!("player #{pid} not found in registry");
+            }
+            match db.player_l2_deep_stats(pid, &StyleQueryConfig::default()) {
+                Ok(s) => println!(
+                    "l2stats #{pid}: ai_games={} comeback={}/{} blown={}/{} top1={:?} acpl={:?} rank={:?} blunders100={:?} solidity={:?}",
+                    s.ai_games,
+                    s.comeback_wins,
+                    s.deep_deficit_games,
+                    s.blown_leads,
+                    s.big_lead_games,
+                    s.top1_match_rate,
+                    s.overall_acpl,
+                    s.estimated_rank_band,
+                    s.blunders_per_100,
+                    s.territory_solidity
+                ),
+                Err(e) => {
+                    eprintln!("l2stats failed: {e}");
                     std::process::exit(1);
                 }
             }

@@ -2048,21 +2048,24 @@ fn visual_44_graph_blunder_rings() {
     let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[Shin]PW[Ke];B[pd];W[dd];B[pp];W[dp];B[fc];W[cf];B[nc];W[qf];B[qh];W[of];B[nd];W[rd])";
     ctrl.dispatch(crate::actions::UserAction::LoadSgfContent(sgf.into()));
     let nodes = kata_db::collect_mainline_nodes(&ctrl.game.tree);
-    // Construct a dramatic 45pt swing with finite score_stdev:
+    // Construct a dramatic 45pt swing with finite score_stdev.
+    // Note `collect_mainline_nodes` includes root at index 0:
+    //   nodes[0] = root, nodes[1] = B[pd], nodes[2] = W[dd], nodes[3] = B[pp],
+    //   nodes[4] = W[dp] -> White loses 3.3 pts => violet inaccuracy ring
     //   nodes[5] = B[fc] -> Black loses 6.0 pts (wr drop 0.12 < 0.15) => amber mistake ring
     //   nodes[6] = W[cf] -> White loses 14.0 pts (wr drop 0.36) => crimson blunder ring
     let series: &[(f64, f64, f64)] = &[
-        (0.50, 0.0, 12.0),
-        (0.51, 0.5, 12.0),
-        (0.52, 0.8, 12.5),
-        (0.49, -0.4, 13.0),
-        (0.50, 0.2, 12.8),
-        (0.38, -5.8, 14.0),  // nodes[5]: Black mistake (6.0 pt loss, amber ring)
-        (0.74, 8.2, 15.0),   // nodes[6]: White blunder (14.0 pt loss, crimson ring)
-        (0.82, 16.0, 14.0),
-        (0.84, 18.0, 13.0),
+        (0.50, 0.0, 12.0),   // nodes[0]: root
+        (0.51, 0.5, 12.0),   // nodes[1]: B[pd]
+        (0.52, 0.8, 12.5),   // nodes[2]: W[dd]
+        (0.52, 0.8, 12.5),   // nodes[3]: B[pp] (neutral)
+        (0.60, 4.1, 13.0),   // nodes[4]: W[dp] (White loses 3.3 pts -> violet inaccuracy ring)
+        (0.48, -1.9, 14.0),  // nodes[5]: B[fc] (Black loses 6.0 pts -> amber mistake ring)
+        (0.84, 12.1, 15.0),  // nodes[6]: W[cf] (White loses 14.0 pts -> crimson blunder ring)
+        (0.85, 16.0, 14.0),
+        (0.86, 17.5, 13.0),
         (0.91, 32.0, 11.0),
-        (0.93, 34.0, 9.0),
+        (0.93, 33.0, 9.0),
         (0.96, 45.0, 8.0),
         (0.96, 44.5, 7.5),
     ];
@@ -2087,10 +2090,11 @@ fn visual_44_graph_blunder_rings() {
         ctx.frame(&mut target, &mut app);
     }
     let snap = target.snapshot();
-    // Verify crimson blunder ring (0xE03131) and amber mistake ring (0xF59E0B) pixels
-    // are actually drawn in the right-side graph panel (x >= 960, y in 260..520).
+    // Verify crimson blunder ring (0xE03131), amber mistake ring (0xF59E0B),
+    // and violet inaccuracy ring (0x8B5CF6) pixels render in the graph panel.
     let mut crimson_px = 0usize;
     let mut amber_px = 0usize;
+    let mut violet_px = 0usize;
     for y in 260..520 {
         for x in 960..1340 {
             let p = snap.pixels[y * 1360 + x];
@@ -2105,10 +2109,14 @@ fn visual_44_graph_blunder_rings() {
             if r > 200 && (110..=200).contains(&g) && b < 80 {
                 amber_px += 1;
             }
+            if r > 100 && b > 190 && g < 150 && b > r + 40 {
+                violet_px += 1;
+            }
         }
     }
     assert!(crimson_px > 0, "expected crimson blunder ring pixels in graph");
     assert!(amber_px > 0, "expected amber mistake ring pixels in graph");
+    assert!(violet_px > 0, "expected violet inaccuracy ring pixels in graph");
     std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
     write_png(
         &output_dir().join("44_graph_blunder_rings.png"),
@@ -2383,6 +2391,103 @@ fn visual_47b_players_full_analytics() {
     assert!(
         teal_or_amber > 120,
         "expected Career Trend sparkline curves in 47b PNG, got only {teal_or_amber} colored pixels"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn visual_47c_players_l2_deep_stats() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis47c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let mut gids = Vec::new();
+    for (idx, (date, re, ds)) in [
+        ("2018-04-01", "B+R", ";B[pd];W[dp];B[pp];W[dd]"),
+        ("2021-08-15", "W+2.5", ";B[pd];W[dp];B[qp];W[dd]"),
+        ("2024-09-10", "B+R", ";B[pd];W[dp];B[pp];W[dd]"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut s = format!("(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[{date}]RE[{re}]{ds}");
+        let cols = b"abcdefghjklmnopqrst";
+        for k in 0..32usize {
+            let c = cols[(k + idx) % 15] as char;
+            let r = (b'a' + ((k / 15) * 3 + 1) as u8) as char;
+            let col = if k % 2 == 0 { "B" } else { "W" };
+            let mv = format!("{c}{r}");
+            if !["pd", "dp", "pp", "qp", "dd"].contains(&mv.as_str()) {
+                s.push_str(&format!(";{col}[{mv}]"));
+            }
+        }
+        s.push(')');
+        let t = kata_core::parse_sgf(&s).unwrap();
+        let kata_db::IngestOutcome::Inserted(gid) = db
+            .ingest_game(
+                kata_db::PreparedGame::from_tree(&t, s.as_bytes(), s.clone(), kata_db::GameSource::ImportFile, format!("g{idx}")),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected insert");
+        };
+        gids.push(gid);
+    }
+    let mk_eval = |mid_wr: f32, own_v: i8| kata_db::GameAiEval {
+        edition_id: 0,
+        mainline_sig: "vis".into(),
+        visits_per_turn: 200,
+        board_x: 19,
+        board_y: 19,
+        turns: (0..55)
+            .map(|ply| kata_db::TurnAiCompact {
+                black_winrate: if ply == 45 { mid_wr } else { 0.52 },
+                black_score_lead: 0.5,
+                score_stdev: 9.0,
+                point_loss: 0.4,
+                played_order: 0,
+                candidates: Vec::new(),
+            })
+            .collect(),
+        ownership_snapshots: vec![(100, vec![own_v; 361])],
+        updated_ms: 1,
+    };
+    let patch = |acpl: f32, top1: f32| kata_db::L2StylePatch {
+        avg_delta_stdev: 0.05,
+        opening_acpl: acpl,
+        middlegame_acpl: acpl + 0.25,
+        endgame_acpl: acpl + 0.1,
+        top1_match_ratio: top1,
+    };
+    db.put_game_ai_eval_and_backfill(gids[0], &mk_eval(0.14, 72), patch(0.45, 0.72), patch(0.85, 0.58))
+        .unwrap();
+    db.put_game_ai_eval_and_backfill(gids[1], &mk_eval(0.86, -68), patch(0.75, 0.62), patch(0.55, 0.68))
+        .unwrap();
+
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(Some(1)));
+    ctrl.dispatch(crate::actions::UserAction::CompareDbPlayer(Some(28)));
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 1040.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("47c_players_l2_deep_stats.png"),
+        1360,
+        1040,
+        &target.snapshot().pixels,
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

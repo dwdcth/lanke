@@ -1152,5 +1152,12 @@
   "style:profile_resign": "Сдача",
   "style:profile_counted": "Подсчёт",
   "style:profile_close": "Равная ≤2.5",
-  "style:profile_avg_moves": "Ср. ходов"
+  "style:profile_avg_moves": "Ср. ходов",
+  "style:l2_backfill_btn": "Досчёт ИИ ({n})",
+  "style:l2_backfill_running": "Досчёт {done}/{total}",
+  "style:l2_backfill_stop": "Стоп",
+  "style:l2_top1": "Совп. ИИ",
+  "style:l2_est_rank": "Оц.",
+  "style:l2_comeback": "Камбэк/Срыв",
+  "style:l2_solidity": "Плотность"
 }

@@ -31,12 +31,13 @@ use crate::schema::{
     FLAG_HAS_COACH, FLAG_HAS_COMMENTS, FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP,
     FLAG_TRASHED, GameEdition, GameListItem, GameMeta, GameQuery, GameResultCode, GameSource,
     GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX, KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF,
-    KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX, PerGameStyleVec, PlayerEntity, PlayerListEntry,
-    STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM, SYS_PLAYER_ALIAS,
-    SYS_TRASH_IDX, UNKNOWN_PLAYER_ID, coll_member_key, coll_member_prefix, coll_meta_key,
-    date_idx_key, dedup_key, edition_key, ext_key, ext_lang_key, game_key, lang_to_id,
-    now_unix_ms, parse_sgf_date, phrase_cache_key, player_alias_key, player_game_key,
-    player_game_range, player_key, ruleset_to_code, sys_meta_key, trash_idx_key,
+    KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX, OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity,
+    PlayerListEntry, STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM,
+    SYS_PLAYER_ALIAS, SYS_TRASH_IDX, UNKNOWN_PLAYER_ID, coll_member_key,
+    coll_member_prefix, coll_meta_key, date_idx_key, dedup_key, edition_key, ext_key,
+    ext_lang_key, game_key, lang_to_id, now_unix_ms, parse_sgf_date, phrase_cache_key,
+    player_alias_key, player_game_key, player_game_range, player_key, player_opening_key,
+    player_opening_range, ruleset_to_code, sys_meta_key, trash_idx_key,
 };
 use crate::style::extract_l1_style_and_opening;
 
@@ -476,7 +477,43 @@ impl GoDatabase {
         if need_player_backfill {
             this.backfill_players_and_styles()?;
         }
+        let op_idx_key = sys_meta_key("player_opening_idx_v1");
+        if this.ks_sys.get(&op_idx_key)?.is_none() {
+            if this.stat_total_games.load(Ordering::SeqCst) > 0 {
+                this.backfill_player_opening_idx()?;
+            } else {
+                this.ks_sys.insert(&op_idx_key, 1u64.to_be_bytes())?;
+            }
+        }
         Ok(this)
+    }
+
+    fn backfill_player_opening_idx(&self) -> DbResult<()> {
+        let _g = self.lock_write();
+        let op_idx_key = sys_meta_key("player_opening_idx_v1");
+        if self.ks_sys.get(&op_idx_key)?.is_some() {
+            return Ok(());
+        }
+        let mut batch = self.db.batch();
+        let mut pending = 0usize;
+        for guard in self.ks_meta.iter() {
+            let (_k, v) = guard.into_inner()?;
+            let Ok(meta) = postcard::from_bytes::<GameMeta>(&v) else {
+                continue;
+            };
+            if meta.opening_code != OPENING_UNKNOWN {
+                Self::insert_player_opening_idx(&mut batch, &self.ks_sys, &meta);
+                pending += 1;
+                if pending >= 2_000 {
+                    batch.commit()?;
+                    batch = self.db.batch();
+                    pending = 0;
+                }
+            }
+        }
+        batch.insert(&self.ks_sys, op_idx_key, 1u64.to_be_bytes());
+        batch.commit()?;
+        Ok(())
     }
 
     pub fn persist(&self) -> DbResult<()> {
@@ -664,7 +701,66 @@ impl GoDatabase {
                 *pcounts.entry(meta.white_id).or_insert(0) += 1;
             }
         }
+        Self::insert_player_opening_idx(batch, &self.ks_sys, meta);
         Ok(())
+    }
+
+    fn insert_player_opening_idx(batch: &mut OwnedWriteBatch, ks_sys: &Keyspace, meta: &GameMeta) {
+        if meta.opening_code == OPENING_UNKNOWN {
+            return;
+        }
+        if meta.black_id != UNKNOWN_PLAYER_ID {
+            batch.insert(
+                ks_sys,
+                player_opening_key(
+                    meta.black_id,
+                    meta.opening_code,
+                    meta.played_date,
+                    false,
+                    meta.game_id,
+                ),
+                [],
+            );
+        }
+        if meta.white_id != UNKNOWN_PLAYER_ID && meta.white_id != meta.black_id {
+            batch.insert(
+                ks_sys,
+                player_opening_key(
+                    meta.white_id,
+                    meta.opening_code,
+                    meta.played_date,
+                    true,
+                    meta.game_id,
+                ),
+                [],
+            );
+        }
+    }
+
+    fn remove_player_opening_idx(
+        batch: &mut OwnedWriteBatch,
+        ks_sys: &Keyspace,
+        black_id: u32,
+        white_id: u32,
+        opening_code: u16,
+        played_date: u32,
+        game_id: u64,
+    ) {
+        if opening_code == OPENING_UNKNOWN {
+            return;
+        }
+        if black_id != UNKNOWN_PLAYER_ID {
+            batch.remove(
+                ks_sys,
+                player_opening_key(black_id, opening_code, played_date, false, game_id),
+            );
+        }
+        if white_id != UNKNOWN_PLAYER_ID && white_id != black_id {
+            batch.remove(
+                ks_sys,
+                player_opening_key(white_id, opening_code, played_date, true, game_id),
+            );
+        }
     }
 
     fn save_stats_delta(
@@ -1249,6 +1345,7 @@ impl GoDatabase {
                     }
                     let old_bid = meta.black_id;
                     let old_wid = meta.white_id;
+                    let old_op = meta.opening_code;
                     merge_missing_meta(&mut meta, &pg);
                     meta.move_count = pg.fingerprints.move_count;
                     meta.richness_score = meta.richness_score.max(pg.fingerprints.richness_score);
@@ -1299,6 +1396,15 @@ impl GoDatabase {
                             *pending_pcounts.entry(old_wid).or_insert(0) -= 1;
                         }
                     }
+                    Self::remove_player_opening_idx(
+                        &mut batch,
+                        &self.ks_sys,
+                        old_bid,
+                        old_wid,
+                        old_op,
+                        old_date,
+                        gid,
+                    );
                     // Stage fresh style rows at new played_date; skip moving old disk style rows in reindex!
                     self.stage_style_rows(
                         &mut batch,
@@ -1489,6 +1595,7 @@ impl GoDatabase {
                     meta.played_date,
                 )?;
             }
+            let old_op = meta.opening_code;
             if meta.opening_code == 0 {
                 meta.opening_code = pg.opening_code;
             }
@@ -1504,6 +1611,22 @@ impl GoDatabase {
                     &pg.style_black,
                     &pg.style_white,
                 )?;
+            }
+            if old_op != meta.opening_code
+                || old_date != meta.played_date
+                || old_bid != meta.black_id
+                || old_wid != meta.white_id
+            {
+                Self::remove_player_opening_idx(
+                    &mut batch,
+                    &self.ks_sys,
+                    old_bid,
+                    old_wid,
+                    old_op,
+                    old_date,
+                    gid,
+                );
+                Self::insert_player_opening_idx(&mut batch, &self.ks_sys, meta);
             }
             if let Some(cid) = collection_id {
                 if !meta.collections.contains(&cid) {
@@ -1578,6 +1701,7 @@ impl GoDatabase {
                 meta.played_date,
             )?;
         }
+        let old_op = meta.opening_code;
         if meta.opening_code == 0 {
             meta.opening_code = pg.opening_code;
         }
@@ -1597,6 +1721,22 @@ impl GoDatabase {
                 &pg.style_black,
                 &pg.style_white,
             )?;
+        }
+        if old_op != meta.opening_code
+            || old_date != meta.played_date
+            || old_bid != meta.black_id
+            || old_wid != meta.white_id
+        {
+            Self::remove_player_opening_idx(
+                &mut batch,
+                &self.ks_sys,
+                old_bid,
+                old_wid,
+                old_op,
+                old_date,
+                gid,
+            );
+            Self::insert_player_opening_idx(&mut batch, &self.ks_sys, meta);
         }
         if let Some(cid) = collection_id {
             if !meta.collections.contains(&cid) {
@@ -1663,6 +1803,16 @@ impl GoDatabase {
                     );
                 }
             }
+            Self::remove_player_opening_idx(
+                batch,
+                &self.ks_sys,
+                meta.black_id,
+                meta.white_id,
+                meta.opening_code,
+                old_date,
+                meta.game_id,
+            );
+            Self::insert_player_opening_idx(batch, &self.ks_sys, meta);
         }
     }
 
@@ -1818,6 +1968,7 @@ impl GoDatabase {
             )?;
         }
         if old_bid != meta.black_id || old_wid != meta.white_id {
+            let old_op = meta.opening_code;
             let need_fallback = (old_bid == UNKNOWN_PLAYER_ID && meta.black_id != UNKNOWN_PLAYER_ID)
                 || (old_wid == UNKNOWN_PLAYER_ID && meta.white_id != UNKNOWN_PLAYER_ID);
             let (fb_b, fb_w) = if need_fallback
@@ -1842,6 +1993,16 @@ impl GoDatabase {
                 &fb_b,
                 &fb_w,
             )?;
+            Self::remove_player_opening_idx(
+                &mut batch,
+                &self.ks_sys,
+                old_bid,
+                old_wid,
+                old_op,
+                meta.played_date,
+                game_id,
+            );
+            Self::insert_player_opening_idx(&mut batch, &self.ks_sys, &meta);
         }
         meta.updated_ms = now_unix_ms();
         batch.insert(&self.ks_meta, game_key(game_id), postcard::to_allocvec(&meta)?);
@@ -1907,7 +2068,20 @@ impl GoDatabase {
             }
             meta.move_count = fp.move_count;
             let (mut sb, mut sw, opening) = extract_l1_style_and_opening(&tree, meta.result);
+            let old_op = meta.opening_code;
             meta.opening_code = opening;
+            if old_op != opening {
+                Self::remove_player_opening_idx(
+                    &mut batch,
+                    &self.ks_sys,
+                    meta.black_id,
+                    meta.white_id,
+                    old_op,
+                    meta.played_date,
+                    game_id,
+                );
+                Self::insert_player_opening_idx(&mut batch, &self.ks_sys, &meta);
+            }
             let trashed_bit = if meta.is_trashed() {
                 STYLE_FLAG_TRASHED
             } else {
@@ -2117,6 +2291,15 @@ impl GoDatabase {
                 *pending_pcounts.entry(pid).or_insert(0) -= 1;
             }
         }
+        Self::remove_player_opening_idx(
+            batch,
+            &self.ks_sys,
+            meta.black_id,
+            meta.white_id,
+            meta.opening_code,
+            meta.played_date,
+            game_id,
+        );
 
         for &cid in &meta.collections {
             batch.remove(&self.ks_sys, coll_member_key(cid, meta.played_date, game_id));
@@ -2285,12 +2468,55 @@ impl GoDatabase {
             return Ok(out);
         }
 
+        // Fast (player, opening) secondary index path once backfill marker is committed.
+        if let (Some(pid), Some(op)) = (q.player_id, q.opening_code)
+            && q.collection_id.is_none()
+            && op != OPENING_UNKNOWN
+            && self
+                .ks_sys
+                .get(sys_meta_key("player_opening_idx_v1"))?
+                .is_some()
+        {
+            let (start_k, end_k) = player_opening_range(pid, op);
+            let mut out = Vec::new();
+            let mut skipped = 0usize;
+            for guard in self.ks_sys.range(start_k..=end_k).rev() {
+                let (k, _) = guard.into_inner()?;
+                if k.len() != 20 {
+                    continue;
+                }
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[12..20]);
+                let gid = u64::from_be_bytes(gid_b);
+                let Some(meta) = self.get_game_meta(gid)? else {
+                    continue;
+                };
+                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                    continue;
+                }
+                if skipped < q.offset {
+                    skipped += 1;
+                    continue;
+                }
+                let ed = meta.default_edition_id;
+                out.push(GameListItem {
+                    meta,
+                    edition_id: ed,
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            return Ok(out);
+        }
+
         // Fast player covering index path (instant even at 500k+ games).
         if let Some(pid) = q.player_id
             && q.collection_id.is_none()
         {
             let (start_k, end_k) = player_game_range(pid, 0, u32::MAX);
             let mut out = Vec::new();
+            let mut seen_gids: HashSet<u64> = HashSet::new();
             let mut skipped = 0usize;
             for guard in self.ks_player_games.range(start_k..=end_k).rev() {
                 let (k, v) = guard.into_inner()?;
@@ -2307,6 +2533,9 @@ impl GoDatabase {
                 let mut gid_b = [0u8; 8];
                 gid_b.copy_from_slice(&k[9..17]);
                 let gid = u64::from_be_bytes(gid_b);
+                if !seen_gids.insert(gid) {
+                    continue;
+                }
                 let Some(meta) = self.get_game_meta(gid)? else {
                     continue;
                 };
@@ -2466,6 +2695,9 @@ impl GoDatabase {
         let Some(mut meta) = self.get_game_meta(game_id)? else {
             return Ok(false);
         };
+        if meta.default_edition_id != eval.edition_id {
+            return Ok(false);
+        }
         let patch_vec = |raw_opt: Option<fjall::Slice>,
                          patch: crate::l2_eval::L2StylePatch|
          -> DbResult<Option<Vec<u8>>> {
@@ -2760,10 +2992,24 @@ impl GoDatabase {
                 batch.remove(&self.ks_player_games, old_k);
                 let new_k = player_game_key(player_id, meta.played_date, is_white, gid);
                 batch.insert(&self.ks_player_games, new_k, val_bytes);
+                let old_bid = meta.black_id;
+                let old_wid = meta.white_id;
                 if is_white {
                     meta.white_id = player_id;
                 } else {
                     meta.black_id = player_id;
+                }
+                if meta.opening_code != OPENING_UNKNOWN {
+                    Self::remove_player_opening_idx(
+                        &mut batch,
+                        &self.ks_sys,
+                        old_bid,
+                        old_wid,
+                        meta.opening_code,
+                        meta.played_date,
+                        gid,
+                    );
+                    Self::insert_player_opening_idx(&mut batch, &self.ks_sys, &meta);
                 }
                 meta.updated_ms = now_unix_ms();
                 batch.insert(&self.ks_meta, game_key(gid), postcard::to_allocvec(&meta)?);

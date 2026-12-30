@@ -1152,5 +1152,12 @@
   "style:profile_resign": "Abandon",
   "style:profile_counted": "Points",
   "style:profile_close": "Serré ≤2.5",
-  "style:profile_avg_moves": "Moy. coups"
+  "style:profile_avg_moves": "Moy. coups",
+  "style:l2_backfill_btn": "Calcul IA ({n})",
+  "style:l2_backfill_running": "Calcul {done}/{total}",
+  "style:l2_backfill_stop": "Arrêter",
+  "style:l2_top1": "IA Top-1",
+  "style:l2_est_rank": "Est.",
+  "style:l2_comeback": "Renvers./Perdu",
+  "style:l2_solidity": "Solidité"
 }

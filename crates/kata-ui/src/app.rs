@@ -2261,6 +2261,7 @@ impl App for KataApp {
         if app.windows().is_empty() {
             app.quit();
         }
+        self.controller.poll_db_l2_backfill_watchdog();
         self.flush_pending_sounds();
     }
 
@@ -2405,6 +2406,7 @@ impl App for KataApp {
         self.poll_resource_pack_downloads();
         self.poll_ogs_jobs();
         self.poll_fox_jobs();
+        self.controller.poll_db_l2_backfill_watchdog();
         self.flush_pending_sounds();
     }
 

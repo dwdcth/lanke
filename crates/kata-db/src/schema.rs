@@ -46,6 +46,7 @@ pub const SYS_DOJO_TOPIC_IDX: u8 = b'j';
 pub const SYS_DOJO_DEDUP: u8 = b'H';
 pub const SYS_DOJO_PACK: u8 = b'k';
 pub const SYS_DOJO_DUE_IDX: u8 = b'u';
+pub const SYS_PLAYER_OPENING_IDX: u8 = b'o';
 
 // `GameMeta::flags` bit constants.
 pub const FLAG_HAS_COMMENTS: u32 = 1 << 0;
@@ -324,6 +325,32 @@ pub fn dojo_due_key(next_due_ms: u64, dojo_id: u64) -> [u8; 17] {
 #[inline]
 pub fn dojo_due_range(max_due_ms: u64) -> ([u8; 17], [u8; 17]) {
     (dojo_due_key(0, 0), dojo_due_key(max_due_ms, u64::MAX))
+}
+
+#[inline]
+pub fn player_opening_key(
+    pid: u32,
+    opening_code: u16,
+    yyyymmdd: u32,
+    is_white: bool,
+    game_id: u64,
+) -> [u8; 20] {
+    let mut k = [0u8; 20];
+    k[0] = SYS_PLAYER_OPENING_IDX;
+    k[1..5].copy_from_slice(&pid.to_be_bytes());
+    k[5..7].copy_from_slice(&opening_code.to_be_bytes());
+    k[7..11].copy_from_slice(&yyyymmdd.to_be_bytes());
+    k[11] = u8::from(is_white);
+    k[12..20].copy_from_slice(&game_id.to_be_bytes());
+    k
+}
+
+#[inline]
+pub fn player_opening_range(pid: u32, opening_code: u16) -> ([u8; 20], [u8; 20]) {
+    (
+        player_opening_key(pid, opening_code, 0, false, 0),
+        player_opening_key(pid, opening_code, u32::MAX, true, u64::MAX),
+    )
 }
 
 #[inline]

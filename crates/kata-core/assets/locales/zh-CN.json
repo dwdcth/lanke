@@ -1152,5 +1152,12 @@
   "style:profile_resign": "中盘",
   "style:profile_counted": "点数",
   "style:profile_close": "细棋≤2.5",
-  "style:profile_avg_moves": "均手"
+  "style:profile_avg_moves": "均手",
+  "style:l2_backfill_btn": "AI 补算 ({n}局)",
+  "style:l2_backfill_running": "AI 补算 {done}/{total}",
+  "style:l2_backfill_stop": "停止补算",
+  "style:l2_top1": "AI吻合",
+  "style:l2_est_rank": "估测",
+  "style:l2_comeback": "逆转/被翻",
+  "style:l2_solidity": "定型度"
 }

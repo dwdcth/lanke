@@ -1152,5 +1152,12 @@
   "style:profile_resign": "中押",
   "style:profile_counted": "目数",
   "style:profile_close": "半目/接戦≤2.5",
-  "style:profile_avg_moves": "平均手数"
+  "style:profile_avg_moves": "平均手数",
+  "style:l2_backfill_btn": "AI 補完 ({n}局)",
+  "style:l2_backfill_running": "AI 補完 {done}/{total}",
+  "style:l2_backfill_stop": "停止",
+  "style:l2_top1": "AI一致",
+  "style:l2_est_rank": "推定",
+  "style:l2_comeback": "逆転/逆転負",
+  "style:l2_solidity": "確定度"
 }
