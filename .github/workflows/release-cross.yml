@@ -344,7 +344,7 @@ jobs:
                 --arch x86_64 \
                 --engine-dir "$stage/engine-macos-x64" \
                 --audit
-              tar -C "$stage/macos-x64-bundle" -czf "dist/LanKe-${ref}-macos-x64-bundle.app.tar.gz" "LanKe.app"
+              tar -C "$stage/macos-x64-bundle" -czf "dist/LanKe-${ref}-macos-x86_64-bundle.app.tar.gz" "LanKe.app"
               built=$((built + 1))
             fi
           fi
