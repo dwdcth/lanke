@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "Нет весов KataGo — нажмите значок для загрузки",
   "engine_setup:title_config_missing": "Неполная конфигурация движка",
   "engine_setup:title_missing": "Движок KataGo не настроен",
-  "engine_setup:title_model_missing": "Отсутствуют веса KataGo"
+  "engine_setup:title_model_missing": "Отсутствуют веса KataGo",
+  "analysis:roi_zoom": "Увеличить область (ROI/VW)",
+  "analysis:zoom_reset": "Вся доска",
+  "cand:filter_all": "Все",
+  "cand:filter_off": "Выкл",
+  "cand:loss_filter": "Фильтр потерь: {val}",
+  "cand:max_count": "Топ ходов: {val}",
+  "crosscheck:run": "Проверить 2-м движком",
+  "crosscheck:running": "Проверка…",
+  "crosscheck:title": "Два движка",
+  "pv:commit_branch": "В ветку",
+  "pv:lock": "Закрепить PV",
+  "pv:locked": "Закреплено",
+  "report:ai_top3": "ИИ Топ-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "Все",
+  "sc:toggle_pv_lock": "Закрепить / открепить вариант",
+  "sc:toggle_roi_zoom": "Переключить масштаб области"
 }

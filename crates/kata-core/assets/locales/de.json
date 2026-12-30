@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "KataGo-Gewichte fehlen — Status-Badge zum Laden klicken",
   "engine_setup:title_config_missing": "Engine-Konfiguration unvollständig",
   "engine_setup:title_missing": "KataGo-Engine nicht eingerichtet",
-  "engine_setup:title_model_missing": "KataGo-Gewichte fehlen"
+  "engine_setup:title_model_missing": "KataGo-Gewichte fehlen",
+  "analysis:roi_zoom": "Bereich zoomen (ROI/VW)",
+  "analysis:zoom_reset": "Ganzes Brett",
+  "cand:filter_all": "Alle",
+  "cand:filter_off": "Aus",
+  "cand:loss_filter": "Verlustfilter: {val}",
+  "cand:max_count": "Top-Züge: {val}",
+  "crosscheck:run": "Gegenprüfung (2. Engine)",
+  "crosscheck:running": "Prüfe…",
+  "crosscheck:title": "Dual-Engine",
+  "pv:commit_branch": "Übernehmen",
+  "pv:lock": "PV anheften",
+  "pv:locked": "Angeheftet",
+  "report:ai_top3": "KI Top-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "Alle",
+  "sc:toggle_pv_lock": "PV anheften / lösen",
+  "sc:toggle_roi_zoom": "Bereichs-Zoom umschalten"
 }

@@ -427,6 +427,68 @@ fn analysis_options_menu(
             ctrl.selecting_roi = !ctrl.selecting_roi;
             ctrl.bump_board();
         }
+        let mut item = ui
+            .menu_item(tr_ui(lang, "analysis:roi_zoom"))
+            .icon(IconName::ZoomIn)
+            .checked(ctrl.zoom_to_roi);
+        if let Some(s) = sc(SA::ToggleRoiZoom) { item = item.shortcut(s); }
+        if item.clicked() {
+            ctrl.dispatch(UserAction::ToggleRoiZoom);
+        }
+        let mut item = ui
+            .menu_item(tr_ui(lang, "pv:lock"))
+            .icon(if ctrl.pv_locked { IconName::Lock } else { IconName::Unlock })
+            .checked(ctrl.pv_locked);
+        if let Some(s) = sc(SA::TogglePvLock) { item = item.shortcut(s); }
+        if item.clicked() {
+            ctrl.dispatch(UserAction::TogglePvLock);
+        }
+        let max_c = ctrl.config.ui_state.candidate_max_count;
+        let max_lbl = if max_c == 0 {
+            tr_ui(lang, "cand:filter_all")
+        } else {
+            max_c.to_string()
+        };
+        if ui
+            .menu_item(
+                tr_ui(lang, "cand:max_count").replace("{val}", &max_lbl),
+            )
+            .icon(IconName::Layers)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::CycleCandidateMaxCount);
+        }
+        let (pl, wl) = (
+            ctrl.config.ui_state.candidate_max_point_loss,
+            ctrl.config.ui_state.candidate_max_winrate_loss,
+        );
+        let loss_lbl = if pl > 0.0 {
+            format!("≤{pl:.0}")
+        } else if wl > 0.0 {
+            format!("≤{:.0}%", wl * 100.0)
+        } else {
+            tr_ui(lang, "cand:filter_off")
+        };
+        if ui
+            .menu_item(
+                tr_ui(lang, "cand:loss_filter").replace("{val}", &loss_lbl),
+            )
+            .icon(IconName::Filter)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::CycleCandidateLossFilter);
+        }
+        if let Some(sec_prof_id) = ctrl
+            .secondary_engine_profile("")
+            .map(|p| p.id.clone())
+            && ui
+                .menu_item(tr_ui(lang, "crosscheck:run"))
+                .icon(IconName::Compare)
+                .disabled(ctrl.cross_check.running)
+                .clicked()
+        {
+            ctrl.dispatch(UserAction::RequestCrossCheck(sec_prof_id));
+        }
         let mut item = ui.menu_item(tr_key(lang, "analysis:reset")).icon(IconName::RotateCcw);
         if let Some(s) = sc(SA::ResetAnalysis) { item = item.shortcut(s); }
         if item.clicked() {

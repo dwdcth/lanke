@@ -953,6 +953,7 @@ impl KataApp {
             || self.controller.records.translating
             || self.ui.modals.settings.download.running
             || self.controller.assessment.scan.active
+            || self.controller.cross_check.running
             || self.controller.records.l2_backfill.active
         {
             // M5-52 / Phase A: steady frame cadence for contribute, coach stream,
@@ -2416,6 +2417,35 @@ impl KataApp {
             }
         }
     }
+    fn poll_cross_check_jobs(&mut self) {
+        let Some(job) = self.controller.cross_check.pending_job.take() else {
+            return;
+        };
+        let Some(bus) = self.bus.clone() else {
+            self.controller.cross_check.running = false;
+            self.controller.cross_check.error = Some("UI bus not ready".into());
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("kata-cross-check".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_cross_check_worker(&job)
+                }))
+                .unwrap_or_else(|_| Err("cross-check worker panicked".into()));
+                bus.send(AppMsg::CrossCheckFinished {
+                    epoch: job.epoch,
+                    node_id: job.node_id,
+                    profile_name: job.profile_name,
+                    visits: job.visits,
+                    result: outcome,
+                });
+            });
+        if let Err(e) = spawned {
+            self.controller.cross_check.running = false;
+            self.controller.cross_check.error = Some(format!("failed to spawn worker: {e}"));
+        }
+    }
 }
 
 impl App for KataApp {
@@ -2740,6 +2770,44 @@ impl App for KataApp {
                         }
                     }
                 }
+                AppMsg::CrossCheckFinished {
+                    epoch,
+                    node_id,
+                    profile_name,
+                    visits,
+                    result,
+                } => {
+                    if epoch != self.controller.cross_check.epoch {
+                        continue;
+                    }
+                    self.controller.cross_check.running = false;
+                    self.controller.cross_check.node_id = Some(node_id);
+                    self.controller.cross_check.profile_name = profile_name.clone();
+                    self.controller.cross_check.visits = visits;
+                    match result {
+                        Ok((wr, score, moves)) => {
+                            self.controller.cross_check.winrate = Some(wr);
+                            self.controller.cross_check.score_lead = Some(score);
+                            self.controller.cross_check.top_moves = moves;
+                            self.controller.cross_check.error = None;
+                            let lang = self.controller.config.general.parsed_lang();
+                            self.controller.status_message = crate::i18n::tr_bi(
+                                lang,
+                                &format!("第二引擎「{profile_name}」复核完成"),
+                                &format!("Cross-check complete ({profile_name})"),
+                            );
+                        }
+                        Err(err) => {
+                            self.controller.cross_check.error = Some(err.clone());
+                            let lang = self.controller.config.general.parsed_lang();
+                            self.controller.status_message = crate::i18n::tr_bi(
+                                lang,
+                                &format!("第二引擎复核失败: {err}"),
+                                &format!("Cross-check failed: {err}"),
+                            );
+                        }
+                    }
+                }
             }
         }
         if let Some(silent) = self.ui.modals.desktop_shortcut.create_requested.take()
@@ -2770,6 +2838,7 @@ impl App for KataApp {
                 }),
             }
         }
+        self.poll_cross_check_jobs();
         if app.windows().is_empty() {
             app.quit();
         }
@@ -3095,6 +3164,72 @@ fn apply_windows_rsrc_icon(ui: &Ui<'_>) {
 
 #[cfg(not(windows))]
 fn apply_windows_rsrc_icon(_ui: &Ui<'_>) {}
+
+fn run_cross_check_worker(
+    job: &crate::controller::PendingCrossCheckJob,
+) -> Result<(f64, f64, Vec<crate::controller::CrossCheckMove>), String> {
+    let (tx, rx) = std::sync::mpsc::channel::<kata_engine::EngineEvent>();
+    let sink: kata_engine::EngineEventSink = Arc::new(move |ev| {
+        let _ = tx.send(ev);
+    });
+    let engine = kata_engine::create_engine(&job.config, sink).map_err(|e| e.to_string())?;
+    let mut opts = kata_engine::QueryOptions::standard();
+    opts.visits = Some(job.visits);
+    opts.priority = kata_core::PRIORITY_EXTRA_ANALYSIS;
+    let send_res = engine.request_analysis(&job.tree, job.node_id, opts, None);
+    if let Err(e) = send_res {
+        engine.shutdown();
+        return Err(e.to_string());
+    }
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut final_res: Result<(f64, f64, Vec<crate::controller::CrossCheckMove>), String> =
+        Err("timeout waiting for secondary engine".into());
+    while Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remain.min(Duration::from_millis(200))) {
+            Ok(kata_engine::EngineEvent::AnalysisResult {
+                response, partial, ..
+            }) => {
+                if !partial {
+                    let (wr, score) = if let Some(root) = response.root_info.as_ref() {
+                        (root.winrate, root.score_lead)
+                    } else if let Some(top) = response.move_infos.first() {
+                        (top.winrate, top.score_lead)
+                    } else {
+                        final_res = Err("secondary engine returned empty analysis".into());
+                        break;
+                    };
+                    let moves: Vec<_> = response
+                        .move_infos
+                        .iter()
+                        .take(3)
+                        .map(|m| crate::controller::CrossCheckMove {
+                            move_gtp: m.move_gtp.clone(),
+                            winrate: m.winrate,
+                            score_lead: m.score_lead,
+                            visits: m.visits,
+                        })
+                        .collect();
+                    final_res = Ok((wr, score, moves));
+                    break;
+                }
+            }
+            Ok(kata_engine::EngineEvent::EngineError { message, .. }) => {
+                final_res = Err(message);
+                break;
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                final_res = Err("secondary engine disconnected".into());
+                break;
+            }
+        }
+    }
+    engine.shutdown();
+    drop(engine);
+    final_res
+}
 
 #[cfg(test)]
 mod tests {

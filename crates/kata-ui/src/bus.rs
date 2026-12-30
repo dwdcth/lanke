@@ -108,6 +108,13 @@ pub enum AppMsg {
         silent: bool,
         result: Result<PathBuf, String>,
     },
+    CrossCheckFinished {
+        epoch: u64,
+        node_id: NodeId,
+        profile_name: String,
+        visits: u32,
+        result: Result<(f64, f64, Vec<crate::controller::CrossCheckMove>), String>,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

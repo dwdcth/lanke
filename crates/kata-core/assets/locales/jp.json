@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "KataGo の重みがありません — 右上バッジから取得",
   "engine_setup:title_config_missing": "エンジン設定が不完全です",
   "engine_setup:title_missing": "KataGo エンジン未設定",
-  "engine_setup:title_model_missing": "KataGo 重みファイル不足"
+  "engine_setup:title_model_missing": "KataGo 重みファイル不足",
+  "analysis:roi_zoom": "部分拡大 (ROI/VW)",
+  "analysis:zoom_reset": "全盤に戻す",
+  "cand:filter_all": "すべて",
+  "cand:filter_off": "オフ",
+  "cand:loss_filter": "損失フィルタ：{val}",
+  "cand:max_count": "候補上限：{val}",
+  "crosscheck:run": "第2エンジンで確認",
+  "crosscheck:running": "確認中…",
+  "crosscheck:title": "デュアル比較",
+  "pv:commit_branch": "分岐にする",
+  "pv:lock": "変化図固定",
+  "pv:locked": "固定中",
+  "report:ai_top3": "AI 上位3",
+  "report:hawk_eye": "ホークアイ",
+  "report:side_all": "全体",
+  "sc:toggle_pv_lock": "変化図を固定/解除",
+  "sc:toggle_roi_zoom": "部分拡大の切替"
 }

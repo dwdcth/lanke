@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "KataGo ağırlıkları eksik — indirmek için rozete tıklayın",
   "engine_setup:title_config_missing": "Motor yapılandırması eksik",
   "engine_setup:title_missing": "KataGo motoru yapılandırılmamış",
-  "engine_setup:title_model_missing": "KataGo ağırlıkları eksik"
+  "engine_setup:title_model_missing": "KataGo ağırlıkları eksik",
+  "analysis:roi_zoom": "Bölge yakınlaştır (ROI/VW)",
+  "analysis:zoom_reset": "Tam tahta",
+  "cand:filter_all": "Tümü",
+  "cand:filter_off": "Kapalı",
+  "cand:loss_filter": "Kayıp filtresi: {val}",
+  "cand:max_count": "Üst hamle: {val}",
+  "crosscheck:run": "2. motorla doğrula",
+  "crosscheck:running": "Doğrulanıyor…",
+  "crosscheck:title": "Çift Motor",
+  "pv:commit_branch": "Dala ekle",
+  "pv:lock": "PV sabitle",
+  "pv:locked": "Sabit",
+  "report:ai_top3": "YZ İlk-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "Tümü",
+  "sc:toggle_pv_lock": "Varyasyonu sabitle / bırak",
+  "sc:toggle_roi_zoom": "Bölge yakınlaştırmayı aç/kapat"
 }

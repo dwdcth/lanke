@@ -178,7 +178,7 @@ impl AppController {
             }
             UserAction::Undo(n) => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.undo(n);
@@ -189,7 +189,7 @@ impl AppController {
             }
             UserAction::Redo(n) => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.redo(n);
@@ -198,7 +198,7 @@ impl AppController {
             }
             UserAction::SwitchBranch(dir) => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.switch_branch(dir);
@@ -218,7 +218,7 @@ impl AppController {
             }
             UserAction::UndoToBranch => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.undo_to_branch();
@@ -227,7 +227,7 @@ impl AppController {
             }
             UserAction::UndoToMainBranch => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.game.undo_to_main_branch();
@@ -242,7 +242,7 @@ impl AppController {
                     );
                 } else {
                     self.clear_pending_ai();
-                    self.animating_pv = None;
+                    self.stop_pv_animation();
                     self.teaching_loss_grid = None;
                     self.setup_position = None;
                     self.after_board_change();
@@ -251,7 +251,7 @@ impl AppController {
             }
             UserAction::PrevMistake => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 let threshold = self.mistake_threshold();
@@ -262,7 +262,7 @@ impl AppController {
             }
             UserAction::NextMistake => {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 let threshold = self.mistake_threshold();
@@ -322,15 +322,98 @@ impl AppController {
             UserAction::SelectRoi(roi) => {
                 self.game.region_of_interest = roi;
                 self.selecting_roi = false;
+                if roi.is_none() {
+                    self.zoom_to_roi = false;
+                }
                 self.set_status("");
                 self.bump_board();
+            }
+            UserAction::TogglePvLock => self.toggle_pv_lock(),
+            UserAction::PlayLockedPv => self.play_locked_pv(),
+            UserAction::CycleCandidateMaxCount => {
+                let next = match self.config.ui_state.candidate_max_count {
+                    0 => 1,
+                    1 => 3,
+                    3 => 5,
+                    _ => 0,
+                };
+                self.config.ui_state.candidate_max_count = next;
+                self.persist_config();
+                self.bump_board();
+            }
+            UserAction::CycleCandidateLossFilter => {
+                let (pl, wl) = (
+                    self.config.ui_state.candidate_max_point_loss,
+                    self.config.ui_state.candidate_max_winrate_loss,
+                );
+                let (npl, nwl) = if pl <= 0.0 && wl <= 0.0 {
+                    (2.0, 0.0)
+                } else if (pl - 2.0).abs() < 0.01 && wl <= 0.0 {
+                    (5.0, 0.0)
+                } else if (pl - 5.0).abs() < 0.01 && wl <= 0.0 {
+                    (0.0, 0.05)
+                } else if pl <= 0.0 && (wl - 0.05).abs() < 0.001 {
+                    (0.0, 0.10)
+                } else {
+                    (0.0, 0.0)
+                };
+                self.config.ui_state.candidate_max_point_loss = npl;
+                self.config.ui_state.candidate_max_winrate_loss = nwl;
+                self.persist_config();
+                self.bump_board();
+            }
+            UserAction::ToggleRoiZoom => {
+                if self.zoom_to_roi {
+                    self.zoom_to_roi = false;
+                    self.bump_board();
+                } else {
+                    let size = self.game.tree.board_size;
+                    let has_region = self.game.region_of_interest.is_some()
+                        || crate::board_geometry::parse_sgf_view_region(
+                            self.game.tree.node(self.game.current),
+                            size,
+                        )
+                        .is_some()
+                        || crate::board_geometry::parse_sgf_view_region(
+                            self.game.tree.node(self.game.tree.root),
+                            size,
+                        )
+                        .is_some();
+                    if has_region {
+                        self.zoom_to_roi = true;
+                        self.bump_board();
+                    } else {
+                        self.selecting_roi = true;
+                        self.set_status_bi(
+                            "请先在棋盘上拖拽框选局部区域",
+                            "Drag on the board to select a region first",
+                        );
+                    }
+                }
+            }
+            UserAction::RequestCrossCheck(profile_id) => {
+                if self.is_ogs_analysis_blocked() {
+                    self.set_status(self.ogs_lock_message());
+                    return;
+                }
+                self.start_cross_check(&profile_id);
+            }
+            UserAction::ClearCrossCheck => {
+                self.cross_check.epoch = self.cross_check.epoch.wrapping_add(1);
+                self.cross_check.running = false;
+                self.cross_check.pending_job = None;
+                self.cross_check.node_id = None;
+                self.cross_check.winrate = None;
+                self.cross_check.score_lead = None;
+                self.cross_check.top_moves.clear();
+                self.cross_check.error = None;
             }
             UserAction::ToggleInsertMode => {
                 if self.is_ogs_analysis_blocked() {
                     self.set_status(self.ogs_lock_message());
                     return;
                 }
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 match self.game.toggle_insert_mode() {
                     Ok(copied) => {
                         if self.game.insert_mode {
@@ -1434,6 +1517,7 @@ impl AppController {
         }
         self.animating_pv = None;
         self.pv_index = 0;
+        self.pv_locked = false;
         self.teaching_loss_grid = None;
         self.setup_position = None;
     }
@@ -1448,6 +1532,16 @@ impl AppController {
         self.mode = mode;
         self.rotation = 0;
         self.hover_coord = None;
+        self.zoom_to_roi = false;
+        self.stop_pv_animation();
+        self.cross_check.epoch = self.cross_check.epoch.wrapping_add(1);
+        self.cross_check.running = false;
+        self.cross_check.pending_job = None;
+        self.cross_check.node_id = None;
+        self.cross_check.winrate = None;
+        self.cross_check.score_lead = None;
+        self.cross_check.top_moves.clear();
+        self.cross_check.error = None;
         // Reset in-flight coach state when replacing the active game.
         self.cancel_coach();
         // Reset the turn timer / play clocks / pause state.
@@ -1636,6 +1730,16 @@ impl AppController {
         } else {
             self.game.redo(usize::MAX);
         }
+        self.zoom_to_roi = crate::board_geometry::parse_sgf_view_region(
+            self.game.tree.node(self.game.current),
+            self.game.tree.board_size,
+        )
+        .is_some()
+            || crate::board_geometry::parse_sgf_view_region(
+                self.game.tree.node(self.game.tree.root),
+                self.game.tree.board_size,
+            )
+            .is_some();
         self.after_board_change();
         // 4. Analyze everything the SGF did not carry.
         self.analyze_all_nodes(fast, false);
@@ -1767,7 +1871,7 @@ impl AppController {
     /// may legitimately borrow a ko; stop at the first illegal move.
     fn play_pv_sequence(&mut self, moves: Vec<Move>) {
         self.clear_pending_ai();
-        self.animating_pv = None;
+        self.stop_pv_animation();
         self.teaching_loss_grid = None;
         for mv in moves {
             match self.game.play(mv, true) {
@@ -1979,6 +2083,7 @@ impl AppController {
         self.force_overwrite_nodes.clear();
         self.animating_pv = None;
         self.pv_index = 0;
+        self.pv_locked = false;
         self.teaching_loss_grid = None;
         self.engine_status = EngineStatus::Stopped;
         self.engine_log.push(
@@ -2124,6 +2229,11 @@ fn allowed_during_contribute(action: &UserAction) -> bool {
             | UserAction::PrevMistake
             | UserAction::NextMistake
             | UserAction::RotateBoard
+            | UserAction::TogglePvLock
+            | UserAction::CycleCandidateMaxCount
+            | UserAction::CycleCandidateLossFilter
+            | UserAction::ToggleRoiZoom
+            | UserAction::ClearCrossCheck
             | UserAction::ToggleOverlay(_)
             | UserAction::ToggleDarkMode
             | UserAction::ToggleStoneSound

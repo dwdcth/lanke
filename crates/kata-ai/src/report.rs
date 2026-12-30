@@ -19,8 +19,12 @@ pub struct PlayerReportStats {
     pub estimated_rank: Option<f64>,
     /// Per-move difficulty average (prior-weighted expected loss, 0..1).
     pub complexity: f64,
+    /// Count of AI responses whose top-3 candidates matched the played move.
+    pub ai_top3_matches: usize,
     /// Count of AI responses whose top-5 candidates matched the played move.
     pub ai_top5_matches: usize,
+    /// Composite Hawk Eye match score (0..=100) blending accuracy, Top-1 and Top-3 rates.
+    pub hawk_eye_score: Option<f64>,
     /// Mistake histogram indexed by ASCENDING severity:
     /// `[0]` = best tier (< smallest threshold) … `[n-1]` = worst (>= largest).
     pub mistake_buckets: Vec<usize>,
@@ -69,6 +73,7 @@ struct PlayerAccumulator {
     weights: Vec<(f64, f64)>, // (complexity weight, adjusted weight)
     buckets: Vec<usize>,
     top_move_matches: usize,
+    ai_top3_matches: usize,
     ai_top5_matches: usize,
     cand_losses: Vec<f64>,
     cand_priors: Vec<f64>,
@@ -86,7 +91,9 @@ impl PlayerAccumulator {
                 max_point_loss: 0.0,
                 estimated_rank: None,
                 complexity: 0.0,
+                ai_top3_matches: 0,
                 ai_top5_matches: 0,
+                hawk_eye_score: None,
                 mistake_buckets: vec![0; thresholds_len],
                 top_move_matches: 0,
             };
@@ -104,15 +111,21 @@ impl PlayerAccumulator {
         };
         let mean = self.point_losses.iter().sum::<f64>() / n as f64;
         let complexity = self.weights.iter().map(|(cw, _)| *cw).sum::<f64>() / n as f64;
+        let accuracy = 100.0 * 0.75f64.powf(wt_loss);
+        let top1_pct = self.top_move_matches as f64 * 100.0 / n as f64;
+        let top3_pct = self.ai_top3_matches as f64 * 100.0 / n as f64;
+        let hawk_eye_score = (0.50 * accuracy + 0.25 * top1_pct + 0.25 * top3_pct).clamp(0.0, 100.0);
         PlayerReportStats {
             num_moves: n,
-            accuracy: Some(100.0 * 0.75f64.powf(wt_loss)),
+            accuracy: Some(accuracy),
             mean_point_loss: mean,
             aim_weighted_loss: wt_loss,
             max_point_loss: self.point_losses.iter().copied().fold(0.0, f64::max),
             estimated_rank: estimate_player_rank(mean, &self.cand_losses, &self.cand_priors),
             complexity,
+            ai_top3_matches: self.ai_top3_matches,
             ai_top5_matches: self.ai_top5_matches,
+            hawk_eye_score: Some(hawk_eye_score),
             mistake_buckets: self.buckets,
             top_move_matches: self.top_move_matches,
         }
@@ -250,6 +263,12 @@ pub fn generate_game_report(
             // upstream's sign convention: points_lost >= 0 marks a loss)
             if cands.iter().any(|c| {
                 c.info.move_gtp == mv.to_gtp()
+                    && (c.info.order == 0 || (c.info.order < 3 && c.points_lost < 0.5))
+            }) {
+                player_acc.ai_top3_matches += 1;
+            }
+            if cands.iter().any(|c| {
+                c.info.move_gtp == mv.to_gtp()
                     && (c.info.order == 0 || (c.info.order < 5 && c.points_lost < 0.5))
             }) {
                 player_acc.ai_top5_matches += 1;
@@ -278,6 +297,10 @@ mod tests {
     fn empty_game_reports_zeroes() {
         let game = testkit::game(9);
         let report = generate_game_report(&game, THRESHOLDS, None);
+        assert_eq!(report.black.ai_top3_matches, 0);
+        assert!(report.black.hawk_eye_score.is_none());
+        assert_eq!(report.white.ai_top3_matches, 0);
+        assert!(report.white.hawk_eye_score.is_none());
         assert_eq!(report.black.num_moves, 0);
         assert_eq!(report.white.num_moves, 0);
         assert_eq!(report.black.mistake_buckets, vec![0; 6]);
@@ -553,8 +576,16 @@ mod tests {
         assert_eq!(report.black.num_moves, 1);
         assert_eq!(report.white.num_moves, 1);
         assert_eq!(report.black.top_move_matches, 1);
+        assert_eq!(report.black.ai_top3_matches, 1);
         assert_eq!(report.black.ai_top5_matches, 1);
+        let b_he = report.black.hawk_eye_score.expect("black hawk eye");
+        assert!((0.0..=100.0).contains(&b_he));
         assert_eq!(report.white.top_move_matches, 1);
+        assert_eq!(report.white.ai_top3_matches, 1);
         assert_eq!(report.white.ai_top5_matches, 1);
+        let w_he = report.white.hawk_eye_score.expect("white hawk eye");
+        assert!((0.0..=100.0).contains(&w_he));
+        assert!(report.black.top_move_matches <= report.black.ai_top3_matches);
+        assert!(report.black.ai_top3_matches <= report.black.ai_top5_matches);
     }
 }

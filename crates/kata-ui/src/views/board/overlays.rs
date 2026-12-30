@@ -121,6 +121,9 @@ pub(crate) fn ownership(
                 } else {
                     scale_alpha(own_color(cellv.value), alpha)
                 };
+                if !geometry.contains_coord(cellv.coord) {
+                    continue;
+                }
                 let (x, y) = geometry.coord_to_pixel(cellv.coord);
                 // +0.5 logical px closes anti-aliasing seams between cells.
                 let side = cell + 0.5;
@@ -141,6 +144,9 @@ pub(crate) fn ownership(
                 } else {
                     own_color(cellv.value)
                 };
+                if !geometry.contains_coord(cellv.coord) {
+                    continue;
+                }
                 let (x, y) = geometry.coord_to_pixel(cellv.coord);
                 let side = cfg.mark_size * strength * cell;
                 frame.rect(
@@ -172,8 +178,8 @@ fn blended_territory(
     frame: &mut Frame<'_>,
     clip: Rect,
 ) {
-    let view = geometry.view_size();
-    let (n, m) = (view.x as usize, view.y as usize);
+    let (col_min, col_max, row_min, row_max) = geometry.view_bounds();
+    let (n, m) = ((col_max - col_min + 1) as usize, (row_max - row_min + 1) as usize);
     let (gw, gh) = (n + 2, m + 2);
     let scale = frame.scale();
     // Full values in view order (padding rows stay zero).
@@ -192,7 +198,12 @@ fn blended_territory(
     }
     for row in 0..m {
         for col in 0..n {
-            let coord = unrotated_grid_pos(col as u8, row as u8, board, geometry.rotation);
+            let coord = unrotated_grid_pos(
+                col_min + col as u8,
+                row_min + row as u8,
+                board,
+                geometry.rotation,
+            );
             values[(row + 1) * gw + col + 1] =
                 flat[coord.y as usize * board.x as usize + coord.x as usize];
         }
@@ -284,6 +295,9 @@ pub(crate) fn policy(
         }
     }
     for pc in &vm.policy {
+        if !geometry.contains_coord(pc.coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(pc.coord);
         let (x, y) = (rect.x + x, rect.y + y);
         let tier = policy_tier(pc.prob);
@@ -344,6 +358,7 @@ pub(crate) fn policy(
     // (upstream compares against `max(*policy)` which includes pass).
     if let Some((bp, pc)) = best
         && bp >= vm.pass_policy.unwrap_or(0.0)
+        && geometry.contains_coord(pc.coord)
     {
         let (x, y) = geometry.coord_to_pixel(pc.coord);
         frame.stroke(
@@ -405,7 +420,7 @@ pub(crate) fn eval_dots(
             continue;
         };
         let radius = (cell * 0.47) * (0.25 + stone.eval_dot_scale.sqrt() * 0.25);
-        if radius < 1.0 {
+        if radius < 1.0 || !geometry.contains_coord(stone.coord) {
             continue;
         }
         let (x, y) = geometry.coord_to_pixel(stone.coord);
@@ -433,7 +448,7 @@ pub(crate) fn dead_marks(
     }
     let cfg = user_paint_config();
     let mut square = |coord: kata_core::Coord, side: f32, color: Color, outline: Color| {
-        if side < 1.0 {
+        if side < 1.0 || !geometry.contains_coord(coord) {
             return;
         }
         let (x, y) = geometry.coord_to_pixel(coord);
@@ -479,6 +494,9 @@ pub(crate) fn ghost_children(
         return;
     }
     for ghost in &vm.ghosts {
+        if !geometry.contains_coord(ghost.coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(ghost.coord);
         let alpha = if ghost.auto_undo == Some(true) {
             0.35
@@ -540,6 +558,9 @@ pub(crate) fn candidate_bubbles(
     let stone_r = cell * 0.47;
     for cand in &vm.candidates {
         let Some(coord) = cand.coord else { continue };
+        if !geometry.contains_coord(coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(coord);
         let (x, y) = (rect.x + x, rect.y + y);
         let scale = if cand.low_visits {
@@ -660,6 +681,9 @@ pub(crate) fn pv_preview(
 ) {
     // Tan discs over stones the preview replaces (badukpan.py draw_pv).
     for coord in superseded {
+        if !geometry.contains_coord(*coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(*coord);
         let mut disc = Path::new();
         disc.arc(
@@ -704,6 +728,9 @@ pub(crate) fn pv_preview(
             );
             continue;
         };
+        if !geometry.contains_coord(coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(coord);
         let mut path = Path::new();
         path.arc(
@@ -741,7 +768,9 @@ pub(crate) fn hover_ghost(
     frame: &mut Frame<'_>,
     clip: Rect,
 ) {
-    if let Some((coord, color)) = vm.hover_ghost {
+    if let Some((coord, color)) = vm.hover_ghost
+        && geometry.contains_coord(coord)
+    {
         let (x, y) = geometry.coord_to_pixel(coord);
         let base = match color {
             kata_core::Color::Black => Color::hex(0x1A1A1E),
@@ -849,6 +878,9 @@ pub(crate) fn progressive_hint(
     if !vm.hint_candidates.is_empty() {
         let font = Font::ui((cell * 0.42).clamp(10.0, 18.0)).bold();
         for (coord, tag) in &vm.hint_candidates {
+            if !geometry.contains_coord(*coord) {
+                continue;
+            }
             let (x, y) = geometry.coord_to_pixel(*coord);
             let (cx, cy) = (rect.x + x, rect.y + y);
             let r = cell * 0.36;
@@ -896,6 +928,9 @@ pub(crate) fn joseki_markers(
             kata_core::JosekiCategory::Variation => Color::hex(0xD97706),
             kata_core::JosekiCategory::Trick => Color::hex(0xDC2626),
         };
+        if !geometry.contains_coord(*coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(*coord);
         let (cx, cy) = (rect.x + x, rect.y + y);
         let r = cell * 0.36;

@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "缺少 KataGo 权重文件，点击右侧徽章一键下载",
   "engine_setup:title_config_missing": "引擎配置不完整",
   "engine_setup:title_missing": "尚未配置 KataGo 引擎",
-  "engine_setup:title_model_missing": "缺少 KataGo 权重文件"
+  "engine_setup:title_model_missing": "缺少 KataGo 权重文件",
+  "analysis:roi_zoom": "局部放大 (ROI/VW)",
+  "analysis:zoom_reset": "还原全盘",
+  "cand:filter_all": "全部",
+  "cand:filter_off": "关",
+  "cand:loss_filter": "劣手过滤：{val}",
+  "cand:max_count": "选点上限：{val}",
+  "crosscheck:run": "第二引擎复核当前手",
+  "crosscheck:running": "复核分析中…",
+  "crosscheck:title": "双引擎对照",
+  "pv:commit_branch": "落为分支",
+  "pv:lock": "锁定变化图",
+  "pv:locked": "已锁定",
+  "report:ai_top3": "AI 前三选",
+  "report:hawk_eye": "鹰眼评分",
+  "report:side_all": "全部",
+  "sc:toggle_pv_lock": "锁定/解锁变化图",
+  "sc:toggle_roi_zoom": "局部放大/还原全盘"
 }

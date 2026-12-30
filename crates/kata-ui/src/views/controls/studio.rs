@@ -1518,6 +1518,84 @@ fn tabbed_card(
                 save_panel_state(ctrl, PANEL_NOTES, !open, &[("info-details", details)]);
             }
             if open {
+                // Keep the active/locked PV control strip pinned right under the tabs so it is
+                // immediately visible across tabs without scrolling.
+                if let Some(total) = ctrl.animating_pv.as_ref().map(|p| p.len()) {
+                    let pv_lbl = tr_ui(lang, "pv_col");
+                    ui.container(
+                        cpui::Style::row()
+                            .w_fill()
+                            .px(6)
+                            .py(3)
+                            .gap(4)
+                            .items_center()
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        let mut lock_btn = ui
+                            .button(if ctrl.pv_locked {
+                                tr_ui(lang, "pv:locked")
+                            } else {
+                                tr_ui(lang, "pv:lock")
+                            })
+                            .icon(if ctrl.pv_locked {
+                                cpui::IconName::Lock
+                            } else {
+                                cpui::IconName::Unlock
+                            })
+                            .small();
+                        lock_btn = if ctrl.pv_locked {
+                            lock_btn.primary()
+                        } else {
+                            lock_btn.ghost()
+                        };
+                        if lock_btn.clicked() {
+                            ctrl.dispatch(UserAction::TogglePvLock);
+                        }
+                        if ui
+                            .button("‹")
+                            .small()
+                            .ghost()
+                            .tooltip(format!("{pv_lbl} -1"))
+                            .clicked()
+                        {
+                            ctrl.pv_step(false);
+                        }
+                        ui.text(format!("{}/{}", ctrl.pv_index + 1, total))
+                            .selectable()
+                            .text_sm()
+                            .mono();
+                        if ui
+                            .button("›")
+                            .small()
+                            .ghost()
+                            .tooltip(format!("{pv_lbl} +1"))
+                            .clicked()
+                        {
+                            ctrl.pv_step(true);
+                        }
+                        ui.spacer();
+                        if ui
+                            .button(tr_ui(lang, "pv:commit_branch"))
+                            .small()
+                            .ghost()
+                            .clicked()
+                        {
+                            ctrl.dispatch(UserAction::PlayLockedPv);
+                        }
+                        if ui
+                            .button("×")
+                            .small()
+                            .ghost()
+                            .tooltip(tr_ui(lang, "close"))
+                            .clicked()
+                        {
+                            ctrl.stop_pv_animation();
+                        }
+                    });
+                }
                 match tab {
                     1 => {
                         if let Some(info) = shared_info {
@@ -1631,34 +1709,86 @@ fn info_tab(
             crate::cpui_compat::section_title(ui, &tr_ui(lang, "ai_thoughts"));
             ui.text(info.ai_thoughts.clone()).selectable().text_sm().muted();
         }
-        // Variation-sequence animation step controls (uses localized `pv_col`).
-        if ctrl.animating_pv.is_some() {
-            let pv_lbl = tr_ui(lang, "pv_col");
-            ui.row().gap(6).children(|ui| {
-                if ui
-                    .button("‹")
-                    .small()
-                    .ghost()
-                    .tooltip(format!("{pv_lbl} -1"))
-                    .clicked()
-                {
-                    ctrl.pv_step(false);
-                }
-                ui.text(format!(
-                    "{pv_lbl} {}/{}",
-                    ctrl.pv_index + 1,
-                    ctrl.animating_pv.as_ref().map(|p| p.len()).unwrap_or(0)
-                ))
-                .selectable()
-                .text_sm();
-                if ui
-                    .button("›")
-                    .small()
-                    .ghost()
-                    .tooltip(format!("{pv_lbl} +1"))
-                    .clicked()
-                {
-                    ctrl.pv_step(true);
+        // Lightweight dual-engine cross-check comparison card (only shown when active).
+        let cc_relevant = ctrl.cross_check.running
+            || ctrl.cross_check.node_id == Some(ctrl.game.current)
+            || ctrl.cross_check.error.is_some();
+        if cc_relevant {
+            let t = ui.theme();
+            ui.container(
+                cpui::Style::column()
+                    .w_fill()
+                    .p(8)
+                    .gap(4)
+                    .bg(t.muted)
+                    .border(1, t.border)
+                    .rounded(t.radius_sm),
+            )
+            .children(|ui| {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text(tr_ui(lang, "crosscheck:title"))
+                        .text_size(11.5)
+                        .font_semibold();
+                    ui.text(ctrl.cross_check.profile_name.clone())
+                        .text_size(11.0)
+                        .muted()
+                        .truncate();
+                    ui.spacer();
+                    if ui.button("×").small().ghost().clicked() {
+                        ctrl.dispatch(UserAction::ClearCrossCheck);
+                    }
+                });
+                if ctrl.cross_check.running {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.spinner();
+                        ui.text(tr_ui(lang, "crosscheck:running"))
+                            .text_size(11.0)
+                            .muted();
+                    });
+                } else if let Some(err) = &ctrl.cross_check.error {
+                    ui.text(err.clone())
+                        .selectable()
+                        .text_size(11.0)
+                        .text_color(t.danger);
+                } else {
+                    let cur_persp = ctrl.config.ui_state.winrate_perspective_current;
+                    let flip = cur_persp && ctrl.game.next_player() == kata_core::Color::White;
+                    let side_tag = if flip {
+                        tr_key(lang, "short color W")
+                    } else {
+                        tr_key(lang, "short color B")
+                    };
+                    if let (Some(wr), Some(sc)) =
+                        (ctrl.cross_check.winrate, ctrl.cross_check.score_lead)
+                    {
+                        let disp_wr = if flip { 1.0 - wr } else { wr };
+                        let disp_sc = if flip { -sc } else { sc };
+                        ui.text(format!(
+                            "{side_tag} {:.1}% · {disp_sc:+.1} · {}v",
+                            disp_wr * 100.0,
+                            ctrl.cross_check.visits
+                        ))
+                        .selectable()
+                        .text_size(11.5)
+                        .mono();
+                    }
+                    let top_line = ctrl
+                        .cross_check
+                        .top_moves
+                        .iter()
+                        .map(|m| {
+                            let disp_wr = if flip { 1.0 - m.winrate } else { m.winrate };
+                            format!("{} ({side_tag} {:.1}%)", m.move_gtp, disp_wr * 100.0)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    if !top_line.is_empty() {
+                        ui.text(top_line)
+                            .selectable()
+                            .text_size(11.0)
+                            .mono()
+                            .muted();
+                    }
                 }
             });
         }

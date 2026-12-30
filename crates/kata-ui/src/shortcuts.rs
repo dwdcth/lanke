@@ -92,6 +92,8 @@ pub enum ShortcutAction {
     AnalyzeSweep,
     AnalyzeAlternative,
     SelectRoi,
+    ToggleRoiZoom,
+    TogglePvLock,
     ResetAnalysis,
     ToggleInsertMode,
     SelfplayToEnd,
@@ -175,6 +177,8 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec { action: ShortcutAction::AnalyzeSweep, id: "analyze_sweep", category: ShortcutCategory::Analysis, label_key: "sc:analyze_sweep", default_binding: "d" },
     ShortcutSpec { action: ShortcutAction::AnalyzeAlternative, id: "analyze_alt", category: ShortcutCategory::Analysis, label_key: "sc:analyze_alt", default_binding: "f" },
     ShortcutSpec { action: ShortcutAction::SelectRoi, id: "select_roi", category: ShortcutCategory::Analysis, label_key: "sc:select_roi", default_binding: "g" },
+    ShortcutSpec { action: ShortcutAction::ToggleRoiZoom, id: "toggle_roi_zoom", category: ShortcutCategory::Analysis, label_key: "sc:toggle_roi_zoom", default_binding: "mod-g" },
+    ShortcutSpec { action: ShortcutAction::TogglePvLock, id: "toggle_pv_lock", category: ShortcutCategory::Analysis, label_key: "sc:toggle_pv_lock", default_binding: "v" },
     ShortcutSpec { action: ShortcutAction::ResetAnalysis, id: "reset_analysis", category: ShortcutCategory::Analysis, label_key: "sc:reset_analysis", default_binding: "mod-h" },
     ShortcutSpec { action: ShortcutAction::ToggleInsertMode, id: "toggle_insert", category: ShortcutCategory::Analysis, label_key: "sc:toggle_insert", default_binding: "i" },
     ShortcutSpec { action: ShortcutAction::SelfplayToEnd, id: "selfplay_end", category: ShortcutCategory::Analysis, label_key: "sc:selfplay_end", default_binding: "l" },
@@ -642,7 +646,27 @@ pub fn handle(
     if triggered(ui, &cfg, ShortcutAction::ProgressiveHint) {
         ctrl.dispatch(UserAction::RequestProgressiveHint);
     }
+    if triggered(ui, &cfg, ShortcutAction::ToggleRoiZoom) {
+        ctrl.dispatch(UserAction::ToggleRoiZoom);
+    }
+    if triggered(ui, &cfg, ShortcutAction::TogglePvLock) {
+        ctrl.dispatch(UserAction::TogglePvLock);
+    }
+    if ctrl.pv_locked && ctrl.animating_pv.is_some() {
+        if ui.shortcut_pressed(Shortcut::new(',')) {
+            ctrl.pv_step(false);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::new('.')) {
+            ctrl.pv_step(true);
+            return;
+        }
+    }
     if ui.key_pressed(Key::Escape) {
+        if ctrl.pv_locked && ctrl.animating_pv.is_some() {
+            ctrl.stop_pv_animation();
+            return;
+        }
         ctrl.stop_pv_animation();
         if ctrl.game.region_of_interest.is_some() {
             ctrl.dispatch(UserAction::SelectRoi(None));

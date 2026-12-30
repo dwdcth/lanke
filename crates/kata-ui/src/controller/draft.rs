@@ -65,7 +65,7 @@ impl AppController {
         if let Some(trash) = self.game.delete_branch_undoable(id) {
             self.last_deleted_branch = Some(trash);
             self.clear_pending_ai();
-            self.animating_pv = None;
+            self.stop_pv_animation();
             self.teaching_loss_grid = None;
             self.setup_position = None;
             self.after_board_change();
@@ -129,7 +129,7 @@ impl AppController {
         if let Some(nid) = target {
             if self.game.set_current_node(nid).is_ok() {
                 self.clear_pending_ai();
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.teaching_loss_grid = None;
                 self.setup_position = None;
                 self.after_board_change();

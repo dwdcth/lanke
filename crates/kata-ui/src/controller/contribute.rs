@@ -110,7 +110,7 @@ impl AppController {
                 if self.mode == kata_core::AppMode::Play {
                     self.mode = kata_core::AppMode::Analyze;
                 }
-                self.animating_pv = None;
+                self.stop_pv_animation();
                 self.edit.active = false;
                 self.teardown_engine();
                 // A failed start reports through the event channel

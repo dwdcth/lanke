@@ -290,6 +290,16 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         if res_r.clicked() {
             ctrl.dispatch(UserAction::Resign);
         }
+        if ctrl.active_board_crop().is_some()
+            && ui
+                .button(tr_ui(lang, "analysis:zoom_reset"))
+                .icon(cpui::IconName::ZoomOut)
+                .small()
+                .variant(cpui::ButtonVariant::Secondary)
+                .clicked()
+        {
+            ctrl.dispatch(UserAction::ToggleRoiZoom);
+        }
         ui.spacer();
         ui.text(format!("{cur_move}/{total_moves}"))
             .selectable()

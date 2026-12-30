@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "Poids KataGo manquants — cliquez sur le badge pour télécharger",
   "engine_setup:title_config_missing": "Configuration moteur incomplète",
   "engine_setup:title_missing": "Moteur KataGo non configuré",
-  "engine_setup:title_model_missing": "Poids KataGo manquants"
+  "engine_setup:title_model_missing": "Poids KataGo manquants",
+  "analysis:roi_zoom": "Zoom zone (ROI/VW)",
+  "analysis:zoom_reset": "Plateau entier",
+  "cand:filter_all": "Tous",
+  "cand:filter_off": "Non",
+  "cand:loss_filter": "Filtre perte : {val}",
+  "cand:max_count": "Top coups : {val}",
+  "crosscheck:run": "Vérifier (2e moteur)",
+  "crosscheck:running": "Vérification…",
+  "crosscheck:title": "Double moteur",
+  "pv:commit_branch": "Valider",
+  "pv:lock": "Épingler PV",
+  "pv:locked": "Épinglé",
+  "report:ai_top3": "IA Top-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "Tous",
+  "sc:toggle_pv_lock": "Épingler / libérer la variante",
+  "sc:toggle_roi_zoom": "Basculer le zoom local"
 }

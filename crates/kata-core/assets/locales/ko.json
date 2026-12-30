@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "KataGo 가중치 없음 — 배지를 눌러 다운로드",
   "engine_setup:title_config_missing": "엔진 설정 불완전",
   "engine_setup:title_missing": "KataGo 엔진 미설정",
-  "engine_setup:title_model_missing": "KataGo 가중치 없음"
+  "engine_setup:title_model_missing": "KataGo 가중치 없음",
+  "analysis:roi_zoom": "부분 확대 (ROI/VW)",
+  "analysis:zoom_reset": "전체 반상",
+  "cand:filter_all": "전체",
+  "cand:filter_off": "끔",
+  "cand:loss_filter": "손실 필터: {val}",
+  "cand:max_count": "후보 수: {val}",
+  "crosscheck:run": "보조 엔진 교차검증",
+  "crosscheck:running": "교차검증 중…",
+  "crosscheck:title": "듀얼 엔진",
+  "pv:commit_branch": "분기로 추가",
+  "pv:lock": "변화도 고정",
+  "pv:locked": "고정됨",
+  "report:ai_top3": "AI 상위3",
+  "report:hawk_eye": "호크아이",
+  "report:side_all": "전체",
+  "sc:toggle_pv_lock": "변화도 고정/해제",
+  "sc:toggle_roi_zoom": "부분 확대 전환"
 }

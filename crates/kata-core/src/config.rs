@@ -950,6 +950,15 @@ pub struct UiStateConfig {
     /// Whether the one-time first-launch desktop shortcut prompt has been shown.
     #[serde(default)]
     pub desktop_shortcut_prompted: bool,
+    /// Max candidate bubbles shown on board (`0` = default 10; `1`/`3`/`5` = capped).
+    #[serde(default)]
+    pub candidate_max_count: usize,
+    /// Optional point-loss filter for candidate moves beyond #1 (`0.0` = disabled).
+    #[serde(default)]
+    pub candidate_max_point_loss: f64,
+    /// Optional winrate-loss filter (0..1) for candidate moves beyond #1 (`0.0` = disabled).
+    #[serde(default)]
+    pub candidate_max_winrate_loss: f64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -997,6 +1006,9 @@ impl Default for UiStateConfig {
             move_number_mode: String::new(),
             auto_create_desktop_shortcut: false,
             desktop_shortcut_prompted: false,
+            candidate_max_count: 0,
+            candidate_max_point_loss: 0.0,
+            candidate_max_winrate_loss: 0.0,
             extra: BTreeMap::new(),
         }
     }

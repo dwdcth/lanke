@@ -1107,3 +1107,123 @@ fn existing_katago_with_missing_model_sets_model_missing() {
     assert_eq!(ctrl.engine_status, kata_engine::EngineStatus::Stopped);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage1_pv_lock_candidate_filters_roi_zoom_and_crosscheck_epoch() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // 1. PV lock freezes timer advancement and commits visible prefix cleanly.
+    let pv = vec![
+        Move::play(Color::Black, 3, 3),
+        Move::play(Color::White, 5, 5),
+        Move::play(Color::Black, 3, 5),
+    ];
+    ctrl.start_pv_animation(pv);
+    ctrl.toggle_pv_lock();
+    assert!(ctrl.pv_locked);
+    ctrl.tick_timers(10.0);
+    assert_eq!(ctrl.pv_index, 0, "locked PV must not auto-advance");
+    ctrl.pv_step(true);
+    assert_eq!(ctrl.pv_index, 1);
+    ctrl.play_locked_pv();
+    assert!(!ctrl.pv_locked);
+    assert!(ctrl.animating_pv.is_none());
+    assert_eq!(ctrl.game.current, NodeId(2), "commits strictly ..=pv_index");
+
+    // 1b. toggle_pv_lock alternates Black/White colors from candidate_moves.
+    {
+        let cur = ctrl.game.current;
+        let expected_first = ctrl.game.next_player();
+        let node = ctrl.game.tree.node_mut(cur);
+        node.analysis.root = Some(kata_core::RootInfo {
+            winrate: 0.52,
+            score_lead: 0.5,
+            visits: 100,
+            ..kata_core::RootInfo::default()
+        });
+        node.analysis.moves.insert(
+            "E5".into(),
+            kata_core::MoveInfo {
+                move_gtp: "E5".into(),
+                visits: 80,
+                winrate: 0.52,
+                score_lead: 0.5,
+                order: 0,
+                pv: vec!["E5".into(), "D5".into(), "F5".into()],
+                ..kata_core::MoveInfo::default()
+            },
+        );
+        ctrl.toggle_pv_lock();
+        let locked_pv = ctrl.animating_pv.as_ref().expect("candidate PV locked");
+        assert_eq!(locked_pv.len(), 3);
+        assert_eq!(locked_pv[0].player, expected_first);
+        assert_eq!(locked_pv[1].player, expected_first.opponent());
+        assert_eq!(locked_pv[2].player, expected_first);
+        // Navigating clears pv_locked so it cannot go stale.
+        ctrl.dispatch(UserAction::Undo(1));
+        assert!(!ctrl.pv_locked);
+        assert!(ctrl.animating_pv.is_none());
+        ctrl.dispatch(UserAction::Redo(1));
+    }
+
+    // 2. Candidate max count & loss filter cycling.
+    assert_eq!(ctrl.config.ui_state.candidate_max_count, 0);
+    ctrl.dispatch(UserAction::CycleCandidateMaxCount);
+    assert_eq!(ctrl.config.ui_state.candidate_max_count, 1);
+    ctrl.dispatch(UserAction::CycleCandidateMaxCount);
+    assert_eq!(ctrl.config.ui_state.candidate_max_count, 3);
+    ctrl.dispatch(UserAction::CycleCandidateMaxCount);
+    assert_eq!(ctrl.config.ui_state.candidate_max_count, 5);
+    ctrl.dispatch(UserAction::CycleCandidateMaxCount);
+    assert_eq!(ctrl.config.ui_state.candidate_max_count, 0);
+
+    ctrl.dispatch(UserAction::CycleCandidateLossFilter);
+    assert!((ctrl.config.ui_state.candidate_max_point_loss - 2.0).abs() < 1e-6);
+    ctrl.dispatch(UserAction::CycleCandidateLossFilter);
+    assert!((ctrl.config.ui_state.candidate_max_point_loss - 5.0).abs() < 1e-6);
+    ctrl.dispatch(UserAction::CycleCandidateLossFilter);
+    assert!((ctrl.config.ui_state.candidate_max_winrate_loss - 0.05).abs() < 1e-6);
+
+    // 3. ROI zoom toggle, Undo/Redo preservation & clearing ROI auto-unzooms.
+    let roi = kata_core::RegionOfInterest::normalized(0, 6, 0, 6, ctrl.game.tree.board_size);
+    ctrl.dispatch(UserAction::SelectRoi(roi));
+    assert!(ctrl.active_board_crop().is_none());
+    ctrl.dispatch(UserAction::ToggleRoiZoom);
+    assert!(ctrl.zoom_to_roi);
+    assert!(ctrl.active_board_crop().is_some());
+    ctrl.dispatch(UserAction::Undo(1));
+    assert!(ctrl.zoom_to_roi, "Undo must preserve ROI zoom");
+    ctrl.dispatch(UserAction::Redo(1));
+    assert!(ctrl.zoom_to_roi, "Redo must preserve ROI zoom");
+    ctrl.dispatch(UserAction::SelectRoi(None));
+    assert!(!ctrl.zoom_to_roi);
+    assert!(ctrl.active_board_crop().is_none());
+
+    // 4. Secondary engine cross-check queueing & clear bumps epoch.
+    let prof = kata_core::EngineProfile {
+        id: "alt-1".into(),
+        name: "Alt CPU".into(),
+        backend: "local".into(),
+        katago: "/nonexistent/katago".into(),
+        model: String::new(),
+        humanlike_model: String::new(),
+        config: String::new(),
+        remote_url: String::new(),
+        altcommand: String::new(),
+        max_visits: 200,
+        fast_visits: 50,
+        max_time: 5.0,
+    };
+    ctrl.config.engine.profiles.push(prof);
+    ctrl.dispatch(UserAction::RequestCrossCheck("alt-1".into()));
+    assert!(ctrl.cross_check.running);
+    let ep1 = ctrl.cross_check.epoch;
+    assert!(ctrl.cross_check.pending_job.is_some());
+    // Re-entrancy guard: a second request while running must NOT bump epoch or replace the job.
+    ctrl.dispatch(UserAction::RequestCrossCheck("alt-1".into()));
+    assert_eq!(ctrl.cross_check.epoch, ep1);
+    assert!(ctrl.cross_check.running);
+    ctrl.dispatch(UserAction::ClearCrossCheck);
+    assert!(!ctrl.cross_check.running);
+    assert!(ctrl.cross_check.pending_job.is_none());
+    assert!(ctrl.cross_check.epoch > ep1);
+}

@@ -70,6 +70,41 @@ pub struct EngineRecovery {
     pub allow_recovery: bool,
 }
 
+/// Single top move summary returned by a secondary-engine cross-check run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossCheckMove {
+    pub move_gtp: String,
+    pub winrate: f64,
+    pub score_lead: f64,
+    pub visits: u64,
+}
+
+/// Snapshot queued for a one-shot background secondary-engine cross-check.
+#[derive(Debug, Clone)]
+pub struct PendingCrossCheckJob {
+    pub epoch: u64,
+    pub node_id: NodeId,
+    pub profile_name: String,
+    pub visits: u32,
+    pub config: kata_core::EngineConfig,
+    pub tree: kata_core::GameTree,
+}
+
+/// State of the lightweight dual-engine single-position cross-check.
+#[derive(Debug, Clone, Default)]
+pub struct CrossCheckState {
+    pub running: bool,
+    pub epoch: u64,
+    pub node_id: Option<NodeId>,
+    pub profile_name: String,
+    pub visits: u32,
+    pub winrate: Option<f64>,
+    pub score_lead: Option<f64>,
+    pub top_moves: Vec<CrossCheckMove>,
+    pub error: Option<String>,
+    pub pending_job: Option<PendingCrossCheckJob>,
+}
+
 /// A pending "AI to move" query: when the analysis tagged with this id
 /// completes, the AI strategy selects and plays a move.
 #[derive(Debug, Clone)]
@@ -165,6 +200,12 @@ pub struct AppController {
     pub pv_index: usize,
     /// Seconds accumulated towards the next PV animation step.
     pub pv_timer: f64,
+    /// When true, the displayed PV stays pinned (hover moves off / timers stop advancing).
+    pub pv_locked: bool,
+    /// When true, zoom/crop the board to the active ROI or SGF `VW[]` view region.
+    pub zoom_to_roi: bool,
+    /// One-shot secondary-engine cross-check state (LizzieYzy lightweight double-engine).
+    pub cross_check: CrossCheckState,
     pub selecting_roi: bool,
     pub show_coords: bool,
     pub show_move_numbers: bool,
@@ -274,6 +315,9 @@ impl AppController {
             animating_pv: None,
             pv_index: 0,
             pv_timer: 0.0,
+            pv_locked: false,
+            zoom_to_roi: false,
+            cross_check: CrossCheckState::default(),
             selecting_roi: false,
             show_coords: true,
             show_move_numbers,
@@ -645,6 +689,7 @@ impl AppController {
     fn after_move_played(&mut self, node: NodeId) {
         self.animating_pv = None;
         self.pv_index = 0;
+        self.pv_locked = false;
         if !self.in_isolated_board_mode() {
             // The opponent's turn starts now: reset the per-turn clock used by the
             // minimal-use gate (M10-04). AI turns are never gated, but the elapsed
@@ -680,6 +725,7 @@ impl AppController {
         // `anim_pv_time`), never divided by the PV length. Pause while hidden
         // behind Dojo board mode or an open modal/sheet.
         if self.animating_pv.is_some()
+            && !self.pv_locked
             && !self.dojo.board_mode
             && !self.assessment.board_exam_active
             && !self.ui_modal_open
@@ -739,15 +785,162 @@ impl AppController {
         self.animating_pv = (!pv.is_empty()).then_some(pv);
         self.pv_index = 0;
         self.pv_timer = 0.0;
+        self.pv_locked = false;
         self.bump_board();
     }
 
     pub fn stop_pv_animation(&mut self) {
-        if self.animating_pv.is_some() {
+        if self.animating_pv.is_some() || self.pv_locked {
             self.animating_pv = None;
             self.pv_index = 0;
+            self.pv_locked = false;
             self.bump_board();
         }
+    }
+
+    /// Pin/unpin the current PV preview (or lock the top #1 candidate PV if none is active).
+    pub fn toggle_pv_lock(&mut self) {
+        if self.animating_pv.is_some() {
+            self.pv_locked = !self.pv_locked;
+            self.pv_timer = 0.0;
+            self.bump_board();
+            return;
+        }
+        let start = self.game.next_player();
+        let best_pv = self
+            .game
+            .tree
+            .candidate_moves(self.game.current)
+            .into_iter()
+            .next()
+            .map(|c| {
+                c.info
+                    .pv
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, g)| {
+                        let color = if i % 2 == 0 { start } else { start.opponent() };
+                        Move::from_gtp(g, color).ok()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if best_pv.is_empty() {
+            self.set_status_bi(
+                "当前局面暂无可锁定的变化图",
+                "No PV variation available to lock",
+            );
+            return;
+        }
+        let cap = self.config.general.anim_pv_moves.max(1);
+        self.pv_index = best_pv.len().min(cap).saturating_sub(1);
+        self.pv_timer = 0.0;
+        self.animating_pv = Some(best_pv);
+        self.pv_locked = true;
+        self.bump_board();
+    }
+
+    /// Commit the visible prefix of the locked/animated PV (`..=pv_index`) as real moves.
+    pub fn play_locked_pv(&mut self) {
+        let Some(pv) = self.animating_pv.clone() else {
+            return;
+        };
+        let take_n = (self.pv_index + 1).min(pv.len());
+        self.animating_pv = None;
+        self.pv_index = 0;
+        self.pv_locked = false;
+        self.dispatch(UserAction::PlayPvSequence(
+            pv.into_iter().take(take_n).collect(),
+        ));
+    }
+
+    /// Active sub-board crop when ROI/VW zoom is enabled.
+    pub fn active_board_crop(&self) -> Option<kata_core::RegionOfInterest> {
+        if !self.zoom_to_roi {
+            return None;
+        }
+        let size = self.game.tree.board_size;
+        self.game
+            .region_of_interest
+            .or_else(|| {
+                crate::board_geometry::parse_sgf_view_region(
+                    self.game.tree.node(self.game.current),
+                    size,
+                )
+            })
+            .or_else(|| {
+                crate::board_geometry::parse_sgf_view_region(
+                    self.game.tree.node(self.game.tree.root),
+                    size,
+                )
+            })
+    }
+
+    /// Pick a saved engine profile distinct from the currently active profile.
+    pub fn secondary_engine_profile(
+        &self,
+        preferred_id: &str,
+    ) -> Option<&kata_core::EngineProfile> {
+        if !preferred_id.trim().is_empty() {
+            return self
+                .config
+                .engine
+                .profiles
+                .iter()
+                .find(|p| p.id == preferred_id);
+        }
+        let active_id = self.config.engine.active_profile_id.as_str();
+        self.config
+            .engine
+            .profiles
+            .iter()
+            .find(|p| p.id != active_id)
+    }
+
+    /// Queue a one-shot background cross-check analysis using a secondary engine profile.
+    pub fn start_cross_check(&mut self, profile_id: &str) {
+        if self.cross_check.running {
+            self.set_status_bi(
+                "双引擎复核正在进行中，请稍候",
+                "Cross-check is already running, please wait",
+            );
+            return;
+        }
+        let Some(prof) = self.secondary_engine_profile(profile_id).cloned() else {
+            self.set_status_bi(
+                "请先在引擎设置中保存第二个引擎方案",
+                "Save a second engine profile in Engine Settings first",
+            );
+            return;
+        };
+        let mut cfg = self.config.engine.clone();
+        cfg.apply_profile(&prof);
+        let visits = prof.max_visits.clamp(50, 1000);
+        let next_epoch = self.cross_check.epoch.wrapping_add(1);
+        let node_id = self.game.current;
+        self.cross_check = CrossCheckState {
+            running: true,
+            epoch: next_epoch,
+            node_id: Some(node_id),
+            profile_name: prof.name.clone(),
+            visits,
+            winrate: None,
+            score_lead: None,
+            top_moves: Vec::new(),
+            error: None,
+            pending_job: Some(PendingCrossCheckJob {
+                epoch: next_epoch,
+                node_id,
+                profile_name: prof.name.clone(),
+                visits,
+                config: cfg,
+                tree: self.game.tree.clone(),
+            }),
+        };
+        self.set_status_bi(
+            format!("正在用「{}」复核当前局面 ({visits}v)…", prof.name),
+            format!("Cross-checking position with '{}' ({visits}v)…", prof.name),
+        );
     }
 
     /// Step the animated PV forward or back.

@@ -114,12 +114,17 @@ pub fn gtp_label(coord: Coord) -> String {
     format!("{}{}", col, coord.y + 1)
 }
 
-/// Pure, CPUI-free math for board layout, rotation, star points, and pointer hit-testing.
+/// Pure, CPUI-free math for board layout, rotation, crop/zoom, star points, and pointer hit-testing.
 #[derive(Debug, Clone)]
 pub struct BoardGeometry {
     pub board_size: BoardSize,
     pub rotation: u8,
     pub show_coords: bool,
+    pub crop: Option<RegionOfInterest>,
+    view_col_min: u8,
+    view_col_max: u8,
+    view_row_min: u8,
+    view_row_max: u8,
     pub origin_x: f32,
     pub origin_y: f32,
     pub cell_size: f32,
@@ -133,11 +138,58 @@ impl BoardGeometry {
         rotation: u8,
         show_coords: bool,
     ) -> Self {
+        Self::compute_cropped(area, board_size, rotation, show_coords, None)
+    }
+
+    pub fn compute_cropped(
+        area: BoardRect,
+        board_size: BoardSize,
+        rotation: u8,
+        show_coords: bool,
+        crop: Option<RegionOfInterest>,
+    ) -> Self {
         let rotation = rotation % 4;
         let view = rotated_size(board_size, rotation);
+        let valid_crop = crop.and_then(|r| {
+            let max_x = board_size.x.saturating_sub(1);
+            let max_y = board_size.y.saturating_sub(1);
+            let x_min = r.x_min.min(r.x_max).min(max_x);
+            let x_max = r.x_min.max(r.x_max).min(max_x);
+            let y_min = r.y_min.min(r.y_max).min(max_y);
+            let y_max = r.y_min.max(r.y_max).min(max_y);
+            if x_max.saturating_sub(x_min) < 1 || y_max.saturating_sub(y_min) < 1 {
+                return None;
+            }
+            if x_min == 0 && y_min == 0 && x_max == max_x && y_max == max_y {
+                return None;
+            }
+            Some(RegionOfInterest {
+                x_min,
+                x_max,
+                y_min,
+                y_max,
+            })
+        });
+        let (view_col_min, view_col_max, view_row_min, view_row_max) = if let Some(r) = valid_crop {
+            let corners = [
+                rotated_grid_pos(Coord::new(r.x_min, r.y_min), board_size, rotation),
+                rotated_grid_pos(Coord::new(r.x_max, r.y_min), board_size, rotation),
+                rotated_grid_pos(Coord::new(r.x_min, r.y_max), board_size, rotation),
+                rotated_grid_pos(Coord::new(r.x_max, r.y_max), board_size, rotation),
+            ];
+            let cmin = corners.iter().map(|p| p.0).min().unwrap_or(0);
+            let cmax = corners.iter().map(|p| p.0).max().unwrap_or(view.x.saturating_sub(1));
+            let rmin = corners.iter().map(|p| p.1).min().unwrap_or(0);
+            let rmax = corners.iter().map(|p| p.1).max().unwrap_or(view.y.saturating_sub(1));
+            (cmin, cmax, rmin, rmax)
+        } else {
+            (0, view.x.saturating_sub(1), 0, view.y.saturating_sub(1))
+        };
+        let col_span = (view_col_max - view_col_min) as f32 + 1.0;
+        let row_span = (view_row_max - view_row_min) as f32 + 1.0;
         let margin_cells = if show_coords { 1.6 } else { 0.8 };
-        let cols = (view.x as f32 - 1.0) + margin_cells * 2.0;
-        let rows = (view.y as f32 - 1.0) + margin_cells * 2.0;
+        let cols = (col_span - 1.0) + margin_cells * 2.0;
+        let rows = (row_span - 1.0) + margin_cells * 2.0;
         let cell_size = ((area.w / cols).min(area.h / rows)).max(4.0);
         let bw = cols * cell_size;
         let bh = rows * cell_size;
@@ -147,6 +199,11 @@ impl BoardGeometry {
             board_size,
             rotation,
             show_coords,
+            crop: valid_crop,
+            view_col_min,
+            view_col_max,
+            view_row_min,
+            view_row_max,
             origin_x: bx + margin_cells * cell_size,
             origin_y: by + margin_cells * cell_size,
             cell_size,
@@ -163,13 +220,37 @@ impl BoardGeometry {
         rotated_size(self.board_size, self.rotation)
     }
 
+    /// Inclusive rotated grid bounds `(col_min, col_max, row_min, row_max)`.
+    pub fn view_bounds(&self) -> (u8, u8, u8, u8) {
+        (
+            self.view_col_min,
+            self.view_col_max,
+            self.view_row_min,
+            self.view_row_max,
+        )
+    }
+
+    pub fn is_cropped(&self) -> bool {
+        self.crop.is_some()
+    }
+
+    pub fn contains_coord(&self, coord: Coord) -> bool {
+        if !self.board_size.contains(coord) {
+            return false;
+        }
+        let Some(r) = self.crop else {
+            return true;
+        };
+        coord.x >= r.x_min && coord.x <= r.x_max && coord.y >= r.y_min && coord.y <= r.y_max
+    }
+
     /// Pixel center of the intersection, in the same coordinate space `area`
     /// was given in.
     pub fn coord_to_pixel(&self, coord: Coord) -> (f32, f32) {
         let (col, row) = rotated_grid_pos(coord, self.board_size, self.rotation);
         (
-            self.origin_x + col as f32 * self.cell_size,
-            self.origin_y + row as f32 * self.cell_size,
+            self.origin_x + (col as f32 - self.view_col_min as f32) * self.cell_size,
+            self.origin_y + (row as f32 - self.view_row_min as f32) * self.cell_size,
         )
     }
 
@@ -180,7 +261,8 @@ impl BoardGeometry {
 
     /// Hit test with an explicit tolerance radius (in cells, 1.0 = a full cell).
     pub fn pixel_to_coord_tol(&self, px: f32, py: f32, tolerance: f32) -> Option<Coord> {
-        let view = self.view_size();
+        let col_span = (self.view_col_max - self.view_col_min) as f32 + 1.0;
+        let row_span = (self.view_row_max - self.view_row_min) as f32 + 1.0;
         let fx = (px - self.origin_x) / self.cell_size;
         let fy = (py - self.origin_y) / self.cell_size;
         let col = fx.round();
@@ -190,12 +272,13 @@ impl BoardGeometry {
         if dx * dx + dy * dy > tolerance * tolerance {
             return None;
         }
-        if col < 0.0 || row < 0.0 || col >= view.x as f32 || row >= view.y as f32 {
+        if col < 0.0 || row < 0.0 || col >= col_span || row >= row_span {
             return None;
         }
-        let (col, row) = (col as u8, row as u8);
-        let coord = unrotated_grid_pos(col, row, self.board_size, self.rotation);
-        self.board_size.contains(coord).then_some(coord)
+        let full_col = self.view_col_min + col as u8;
+        let full_row = self.view_row_min + row as u8;
+        let coord = unrotated_grid_pos(full_col, full_row, self.board_size, self.rotation);
+        self.contains_coord(coord).then_some(coord)
     }
 
     /// Square cell around an intersection (side = one grid cell).
@@ -236,7 +319,7 @@ impl BoardGeometry {
         // Top-to-bottom row numbers: 19 at the top for rotation 0.
         let numbers_desc = |n: u8| -> Vec<String> { (0..n).map(|i| (n - i).to_string()).collect() };
         let numbers_asc = |n: u8| -> Vec<String> { (0..n).map(|i| (i + 1).to_string()).collect() };
-        match self.rotation % 4 {
+        let (full_h, full_v) = match self.rotation % 4 {
             0 => (letters(view.x), numbers_desc(view.y)),
             1 => (numbers_asc(view.x), letters(view.y)),
             2 => (
@@ -248,8 +331,62 @@ impl BoardGeometry {
                 v.reverse();
                 v
             }),
+        };
+        let c0 = self.view_col_min as usize;
+        let c1 = (self.view_col_max as usize + 1).min(full_h.len());
+        let r0 = self.view_row_min as usize;
+        let r1 = (self.view_row_max as usize + 1).min(full_v.len());
+        (full_h[c0..c1].to_vec(), full_v[r0..r1].to_vec())
+    }
+}
+
+/// Parse SGF `VW[]` (view region) property values into a bounding ROI.
+/// Returns `None` for empty `VW[]`, regions smaller than 2x2, or full-board regions.
+pub fn parse_sgf_view_region(
+    node: &kata_core::GameNode,
+    size: BoardSize,
+) -> Option<RegionOfInterest> {
+    let values = node.properties.get("VW")?;
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    let decode = |raw: &str| -> Option<Coord> {
+        kata_core::Move::from_sgf(raw.trim(), size, kata_core::Color::Black)
+            .ok()
+            .and_then(|m| m.coords)
+    };
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((a, b)) = trimmed.split_once(':') {
+            if let (Some(ca), Some(cb)) = (decode(a), decode(b)) {
+                xs.push(ca.x);
+                xs.push(cb.x);
+                ys.push(ca.y);
+                ys.push(cb.y);
+            }
+        } else if let Some(c) = decode(trimmed) {
+            xs.push(c.x);
+            ys.push(c.y);
         }
     }
+    let (&x_min, &x_max) = (xs.iter().min()?, xs.iter().max()?);
+    let (&y_min, &y_max) = (ys.iter().min()?, ys.iter().max()?);
+    if x_max.saturating_sub(x_min) < 1 || y_max.saturating_sub(y_min) < 1 {
+        return None;
+    }
+    let max_x = size.x.saturating_sub(1);
+    let max_y = size.y.saturating_sub(1);
+    if x_min == 0 && y_min == 0 && x_max >= max_x && y_max >= max_y {
+        return None;
+    }
+    Some(RegionOfInterest {
+        x_min,
+        x_max: x_max.min(max_x),
+        y_min,
+        y_max: y_max.min(max_y),
+    })
 }
 
 #[cfg(test)]
@@ -455,5 +592,48 @@ mod tests {
         assert_eq!(horizontal[8], "1");
         assert_eq!(vertical[0], "J");
         assert_eq!(vertical[8], "A");
+    }
+
+    #[test]
+    fn cropped_geometry_round_trip_and_sgf_vw_parsing() {
+        let size = BoardSize::square(19);
+        let roi = RegionOfInterest {
+            x_min: 10,
+            x_max: 18,
+            y_min: 10,
+            y_max: 18,
+        };
+        let area = BoardRect::new(0.0, 0.0, 540.0, 540.0);
+        for rot in 0..4u8 {
+            let g = BoardGeometry::compute_cropped(area, size, rot, true, Some(roi));
+            assert!(g.is_cropped());
+            let (hl, vl) = g.edge_labels();
+            assert_eq!(hl.len(), 9);
+            assert_eq!(vl.len(), 9);
+            for y in 10..=18u8 {
+                for x in 10..=18u8 {
+                    let c = Coord::new(x, y);
+                    let (px, py) = g.coord_to_pixel(c);
+                    assert_eq!(g.pixel_to_coord(px, py), Some(c), "rot={rot} c={c:?}");
+                }
+            }
+            // Out-of-crop coord must be rejected by contains_coord & pixel_to_coord.
+            assert!(!g.contains_coord(Coord::new(3, 3)));
+            let (ox, oy) = g.coord_to_pixel(Coord::new(3, 3));
+            assert_eq!(g.pixel_to_coord(ox, oy), None);
+        }
+
+        let mut node = kata_core::GameNode::new(kata_core::NodeId(0), None, 0);
+        node.properties.insert("VW".into(), vec!["aa:ii".into()]);
+        let parsed = parse_sgf_view_region(&node, size).expect("VW should parse");
+        assert_eq!(parsed.x_min, 0);
+        assert_eq!(parsed.x_max, 8);
+        assert_eq!(parsed.y_min, 10);
+        assert_eq!(parsed.y_max, 18);
+
+        node.properties.insert("VW".into(), vec!["".into()]);
+        assert!(parse_sgf_view_region(&node, size).is_none());
+        node.properties.insert("VW".into(), vec!["aa:ss".into()]);
+        assert!(parse_sgf_view_region(&node, size).is_none());
     }
 }

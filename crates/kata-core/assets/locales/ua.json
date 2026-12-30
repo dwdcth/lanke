@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "Немає ваг KataGo — натисніть значок для завантаження",
   "engine_setup:title_config_missing": "Неповна конфігурація рушія",
   "engine_setup:title_missing": "Рушій KataGo не налаштовано",
-  "engine_setup:title_model_missing": "Відсутні ваги KataGo"
+  "engine_setup:title_model_missing": "Відсутні ваги KataGo",
+  "analysis:roi_zoom": "Збільшити область (ROI/VW)",
+  "analysis:zoom_reset": "Уся дошка",
+  "cand:filter_all": "Усі",
+  "cand:filter_off": "Вимк",
+  "cand:loss_filter": "Фільтр втрат: {val}",
+  "cand:max_count": "Топ ходів: {val}",
+  "crosscheck:run": "Перевірити 2-м рушієм",
+  "crosscheck:running": "Перевірка…",
+  "crosscheck:title": "Два рушії",
+  "pv:commit_branch": "У гілку",
+  "pv:lock": "Закріпити PV",
+  "pv:locked": "Закріплено",
+  "report:ai_top3": "ШІ Топ-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "Усі",
+  "sc:toggle_pv_lock": "Закріпити / відкріпити варіант",
+  "sc:toggle_roi_zoom": "Перемкнути масштаб області"
 }

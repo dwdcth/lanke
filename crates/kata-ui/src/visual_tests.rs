@@ -3321,3 +3321,81 @@ fn visual_52_engine_recovery_dialogs() {
         write_png(&out_dir.join(filename), 1280, 800, &pixels);
     }
 }
+
+#[test]
+fn visual_53_stage1_features() {
+    use crate::views::modals::ModalId;
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 53a: ROI zoomed corner sub-board + locked PV bar in Info tab (light ZH).
+    {
+        let mut ctrl = build_midgame_controller();
+        let size = ctrl.game.tree.board_size;
+        let roi = kata_core::RegionOfInterest::normalized(10, 18, 10, 18, size);
+        ctrl.game.region_of_interest = roi;
+        ctrl.zoom_to_roi = true;
+        ctrl.start_pv_animation(vec![
+            kata_core::Move::play(kata_core::Color::Black, 15, 13),
+            kata_core::Move::play(kata_core::Color::White, 14, 13),
+            kata_core::Move::play(kata_core::Color::Black, 15, 12),
+        ]);
+        ctrl.toggle_pv_lock();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join("53a_roi_zoom_locked_pv_zh.png"), 1280, 800, &pixels);
+    }
+
+    // 53b & 53c: Upgraded Game Report dialog with Hawk Eye score & side filter.
+    for (filename, lang_code, dark) in [
+        ("53b_report_hawk_eye_zh.png", "zh-CN", false),
+        ("53c_report_hawk_eye_en_dark.png", "en", true),
+    ] {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = lang_code.into();
+        ctrl.config.ui_state.dark_mode = dark;
+        let mut app = studio_app(ctrl, dark);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(dark, 0x0D9488));
+        app.ui.modals.request(ModalId::Report);
+        ctx.frame(&mut target, &mut app);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        for _ in 0..2 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join(filename), 1280, 800, &pixels);
+    }
+
+    // 53d: Scrolled Game Report dialog exposing mistake tier rows, side filter & clickable list.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        app.ui.modals.request(ModalId::Report);
+        ctx.frame(&mut target, &mut app);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pointer = Some((640.0, 400.0));
+        ctx.input.scroll = 600.0;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.scroll = 0.0;
+        ctx.frame(&mut target, &mut app);
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join("53d_report_mistakes_zh.png"), 1280, 800, &pixels);
+    }
+}

@@ -1547,5 +1547,22 @@
   "engine_setup:status_model_missing": "KataGo weights missing — click status badge to download",
   "engine_setup:title_config_missing": "Engine configuration incomplete",
   "engine_setup:title_missing": "KataGo engine not configured",
-  "engine_setup:title_model_missing": "KataGo weights missing"
+  "engine_setup:title_model_missing": "KataGo weights missing",
+  "analysis:roi_zoom": "Zoom region (ROI/VW)",
+  "analysis:zoom_reset": "Full board",
+  "cand:filter_all": "All",
+  "cand:filter_off": "Off",
+  "cand:loss_filter": "Loss filter: {val}",
+  "cand:max_count": "Top moves: {val}",
+  "crosscheck:run": "Cross-check (2nd engine)",
+  "crosscheck:running": "Cross-checking…",
+  "crosscheck:title": "Dual Engine",
+  "pv:commit_branch": "Commit",
+  "pv:lock": "Pin PV",
+  "pv:locked": "Pinned",
+  "report:ai_top3": "AI Top-3",
+  "report:hawk_eye": "Hawk Eye",
+  "report:side_all": "All",
+  "sc:toggle_pv_lock": "Pin / unpin PV variation",
+  "sc:toggle_roi_zoom": "Toggle region zoom"
 }

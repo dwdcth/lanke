@@ -128,6 +128,7 @@ pub struct BoardViewModel {
     pub ghosts: Vec<GhostStone>,
     pub pv_preview: Vec<PvStone>,
     pub roi: Option<RegionOfInterest>,
+    pub crop: Option<RegionOfInterest>,
     pub insert_mode: bool,
     pub next_player: Color,
     pub prisoners_black: u32,
@@ -242,11 +243,29 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
                 .and_then(|m| m.coords)
         })
         .collect();
-    ctrl.game
-        .tree
-        .candidate_moves(node)
+    let max_count = if ctrl.config.ui_state.candidate_max_count > 0 {
+        ctrl.config.ui_state.candidate_max_count
+    } else {
+        limit
+    };
+    let max_pt_loss = ctrl.config.ui_state.candidate_max_point_loss;
+    let max_wr_loss = ctrl.config.ui_state.candidate_max_winrate_loss;
+    let all_cands = ctrl.game.tree.candidate_moves(node);
+    all_cands
         .into_iter()
-        .take(limit)
+        .filter(|c| {
+            if c.info.order == 0 {
+                return true;
+            }
+            if max_pt_loss > 0.0 && c.points_lost > max_pt_loss {
+                return false;
+            }
+            if max_wr_loss > 0.0 && c.winrate_lost > max_wr_loss {
+                return false;
+            }
+            true
+        })
+        .take(max_count)
         .map(|c| {
             let coord = Move::from_gtp(&c.info.move_gtp, next)
                 .ok()
@@ -345,6 +364,7 @@ impl BoardViewModel {
                 roi: prob.roi.and_then(|(x1, x2, y1, y2)| {
                     RegionOfInterest::normalized(x1, x2, y1, y2, size)
                 }),
+                crop: None,
                 insert_mode: false,
                 next_player: next,
                 prisoners_black: board.prisoners_black,
@@ -683,6 +703,7 @@ impl BoardViewModel {
             ghosts,
             pv_preview,
             roi: game.region_of_interest,
+            crop: ctrl.active_board_crop(),
             insert_mode: game.insert_mode,
             next_player: next,
             prisoners_black: game.board.prisoners_black,

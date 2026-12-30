@@ -16,6 +16,8 @@ use super::DLG_REPORT;
 #[derive(Debug, Clone, Default)]
 pub struct ReportState {
     pub depth_tab: usize,
+    /// Mistake list side filter: 0 = all, 1 = black, 2 = white.
+    pub side_filter: usize,
     cached_key: Option<(u64, u64, u64, usize)>,
     cached_data: Option<(
         kata_ai::GameReport,
@@ -74,7 +76,7 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             // red-green colourblind theme recolors them too.
             let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
             ui.column().w_fill().gap(8).children(|ui| {
-                ui.scroll().w_fill().max_h(500.0).gap(8).children(|ui| {
+                ui.scroll().w_fill().max_h(470.0).gap(8).children(|ui| {
                     ui.row().gap(12).w_fill().children(|ui| {
                         report_player_card(ui, ctrl, &report.black, kata_core::Color::Black);
                         report_player_card(ui, ctrl, &report.white, kata_core::Color::White);
@@ -182,13 +184,20 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             });
                         }
                     });
-                    // Top-5 clickable blunders list linking jump -> Dojo extraction.
+                    // Clickable mistakes list (up to 20, filtered by side) linking jump -> Dojo.
+                    let side_filter = state.modals.report.side_filter;
                     let mut top_blunders: Vec<(kata_core::NodeId, usize, kata_core::Color, f64, String)> =
                         annotations
                             .iter()
                             .filter_map(|a| {
+                                if side_filter == 1 && a.player != kata_core::Color::Black {
+                                    return None;
+                                }
+                                if side_filter == 2 && a.player != kata_core::Color::White {
+                                    return None;
+                                }
                                 let pl = a.points_lost?;
-                                if pl < 2.0 {
+                                if pl < 1.5 {
                                     return None;
                                 }
                                 let gtp = ctrl
@@ -202,12 +211,23 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             })
                             .collect();
                     top_blunders.sort_by(|a, b| b.3.total_cmp(&a.3));
-                    top_blunders.truncate(5);
-                    if !top_blunders.is_empty() {
+                    top_blunders.truncate(20);
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text(tr_ui(lang, "report:top_blunders"))
                             .selectable()
                             .text_sm()
                             .font_semibold();
+                        ui.spacer();
+                        let mut sf = state.modals.report.side_filter;
+                        if ui.segmented(&mut sf).small().children(|g| {
+                            g.item(0, tr_ui(lang, "report:side_all"));
+                            g.item(1, tr_key(lang, "short color B"));
+                            g.item(2, tr_key(lang, "short color W"));
+                        }) {
+                            state.modals.report.side_filter = sf;
+                        }
+                    });
+                    if !top_blunders.is_empty() {
                         ui.column().w_fill().gap(4).children(|ui| {
                             for (nid, depth, player, pl, gtp) in top_blunders {
                                 let side = if player == kata_core::Color::Black {
@@ -253,37 +273,44 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         });
                     }
                 });
-                ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                    if ui
-                        .button(tr_ui(lang, "coach:explain_summary"))
-                        .icon(cpui::IconName::Sparkle)
-                        .clicked()
-                    {
-                        ctrl.dispatch(crate::actions::UserAction::ExplainGameSummary);
-                        ui.close_dialog(DLG_REPORT);
-                        state.modals.request(super::ModalId::CoachPanel);
-                    }
-                    if ui
-                        .button(tr_ui(lang, "report:collect_mistakes"))
-                        .icon(cpui::IconName::PlusCircle)
-                        .clicked()
-                    {
-                        ctrl.dispatch(crate::actions::UserAction::ExtractAllMistakesToDojo);
-                        ui.close_dialog(DLG_REPORT);
-                        state.modals.dojo.topic_filter = 6;
-                        state.modals.request(super::ModalId::Dojo);
-                    }
-                    if ui
-                        .button(tr_ui(lang, "battle_card:open"))
-                        .icon(cpui::IconName::FileText)
-                        .clicked()
-                    {
-                        ui.close_dialog(DLG_REPORT);
-                        state.modals.request(super::ModalId::BattleCard);
-                    }
-                    if ui.button(tr_ui(lang, "close")).primary().clicked() {
-                        ui.close_dialog(DLG_REPORT);
-                    }
+                ui.column().w_fill().gap(6).children(|ui| {
+                    ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                        if ui
+                            .button(tr_ui(lang, "coach:explain_summary"))
+                            .icon(cpui::IconName::Sparkle)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(crate::actions::UserAction::ExplainGameSummary);
+                            ui.close_dialog(DLG_REPORT);
+                            state.modals.request(super::ModalId::CoachPanel);
+                        }
+                        if ui
+                            .button(tr_ui(lang, "report:collect_mistakes"))
+                            .icon(cpui::IconName::PlusCircle)
+                            .small()
+                            .clicked()
+                        {
+                            ctrl.dispatch(crate::actions::UserAction::ExtractAllMistakesToDojo);
+                            ui.close_dialog(DLG_REPORT);
+                            state.modals.dojo.topic_filter = 6;
+                            state.modals.request(super::ModalId::Dojo);
+                        }
+                        if ui
+                            .button(tr_ui(lang, "battle_card:open"))
+                            .icon(cpui::IconName::FileText)
+                            .small()
+                            .clicked()
+                        {
+                            ui.close_dialog(DLG_REPORT);
+                            state.modals.request(super::ModalId::BattleCard);
+                        }
+                    });
+                    ui.row().w_fill().justify_end().children(|ui| {
+                        if ui.button(tr_ui(lang, "close")).primary().clicked() {
+                            ui.close_dialog(DLG_REPORT);
+                        }
+                    });
                 });
             });
         });
@@ -342,6 +369,14 @@ fn report_player_card(
             .text_sm();
         crate::cpui_compat::stat_card(
             ui,
+            &tr_ui(lang, "report:hawk_eye"),
+            &stats
+                .hawk_eye_score
+                .map(|s| format!("{s:.1}"))
+                .unwrap_or_else(|| "-".into()),
+        );
+        crate::cpui_compat::stat_card(
+            ui,
             &tr_key(lang, "stat:accuracy"),
             &stats
                 .accuracy
@@ -374,6 +409,14 @@ fn report_player_card(
             &format!(
                 "{:.1}%",
                 stats.top_move_matches as f64 * 100.0 / moves as f64
+            ),
+        );
+        crate::cpui_compat::stat_card(
+            ui,
+            &tr_ui(lang, "report:ai_top3"),
+            &format!(
+                "{:.1}%",
+                stats.ai_top3_matches as f64 * 100.0 / moves as f64
             ),
         );
         crate::cpui_compat::stat_card(

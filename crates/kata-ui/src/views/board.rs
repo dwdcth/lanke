@@ -185,7 +185,8 @@ pub fn declare(
     }
     let rect = resp.rect();
     let area = BoardRect::new(0.0, 0.0, rect.w.max(0.0), rect.h.max(0.0));
-    let geometry = BoardGeometry::compute(area, vm.board_size, vm.rotation, vm.show_coords);
+    let geometry =
+        BoardGeometry::compute_cropped(area, vm.board_size, vm.rotation, vm.show_coords, vm.crop);
 
     // Local pointer position.
     let local = ui
@@ -228,8 +229,9 @@ pub fn declare(
     // Hover -> PV preview animation. Candidates come first, then ghost
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
-    // badukpan.py:1033-1036 / on_mouse_pos:150-162).
-    if !ctrl.selecting_roi
+    // badukpan.py:1033-1036 / on_mouse_pos:150-162). Skipped while PV is pinned.
+    if !ctrl.pv_locked
+        && !ctrl.selecting_roi
         && !ctrl.dojo.board_mode
         && !ctrl.edit.active
         && !ctrl.assessment.board_exam_active
@@ -297,15 +299,40 @@ pub fn declare(
         }
     }
 
-    // Middle click: play the whole previewed PV into the tree (M8-30,
-    // badukpan.py:124-132 — upstream plays every move up to the scroll
-    // index, or all of it while auto-animating; here the visible cap
-    // `anim_pv_moves` bounds the sequence).
+    // Right-click on a candidate bubble pins/unpins its PV variation.
+    if resp.secondary_clicked()
+        && !ctrl.selecting_roi
+        && !ctrl.dojo.board_mode
+        && !ctrl.edit.active
+        && !ctrl.assessment.board_exam_active
+        && ctrl.joseki.drill.is_none()
+        && let Some(c) = hover
+        && let Some(cand) = vm.candidates.iter().find(|cand| cand.coord == Some(c))
+    {
+        if ctrl.pv_locked && interaction.hover_pv_target == Some(c) {
+            ctrl.stop_pv_animation();
+            interaction.hover_pv_target = None;
+        } else {
+            interaction.hover_pv_target = Some(c);
+            interaction.pv_anchor = Some(c);
+            interaction.pv_hide_from = None;
+            ctrl.start_pv_animation(cand.pv.clone());
+            ctrl.toggle_pv_lock();
+        }
+    }
+
+    // Middle click: play the previewed PV into the tree (M8-30).
+    // When locked, commits strictly up to the inspected `pv_index`; otherwise
+    // up to `anim_pv_moves`.
     if resp.middle_clicked()
         && !ctrl.dojo.board_mode
         && let Some(pv) = ctrl.animating_pv.clone()
     {
-        let cap = ctrl.config.general.anim_pv_moves.max(1);
+        let cap = if ctrl.pv_locked {
+            (ctrl.pv_index + 1).min(ctrl.config.general.anim_pv_moves.max(1))
+        } else {
+            ctrl.config.general.anim_pv_moves.max(1)
+        };
         ctrl.dispatch(UserAction::PlayPvSequence(
             pv.into_iter().take(cap).collect(),
         ));
@@ -499,7 +526,8 @@ pub fn paint(
     rect: Rect,
 ) {
     let area = BoardRect::new(0.0, 0.0, rect.w.max(0.0), rect.h.max(0.0));
-    let geometry = BoardGeometry::compute(area, vm.board_size, vm.rotation, vm.show_coords);
+    let geometry =
+        BoardGeometry::compute_cropped(area, vm.board_size, vm.rotation, vm.show_coords, vm.crop);
     let cell = geometry.cell_size;
     let clip = frame.bounds();
     let scale = frame.scale();
@@ -534,18 +562,28 @@ pub fn paint(
 
     // --- Grid lines ------------------------------------------------------
     let view = geometry.view_size();
+    let (col_min, col_max, row_min, row_max) = geometry.view_bounds();
+    let col_count = (col_max - col_min + 1) as usize;
+    let row_count = (row_max - row_min + 1) as usize;
+    let stub = cell * 0.35;
+    let left_stub = if col_min > 0 { stub } else { 0.0 };
+    let right_stub = if col_max + 1 < view.x { stub } else { 0.0 };
+    let top_stub = if row_min > 0 { stub } else { 0.0 };
+    let bottom_stub = if row_max + 1 < view.y { stub } else { 0.0 };
     let line_w = (cell * 0.035).max(1.0 / scale);
     let grid_color = board_theme.grid_line();
-    let mut lines: Vec<Stroke> = Vec::with_capacity((view.x + view.y) as usize);
+    let mut lines: Vec<Stroke> = Vec::with_capacity(col_count + row_count);
     let gx0 = rect.x + geometry.origin_x;
     let gy0 = rect.y + geometry.origin_y;
-    for col in 0..view.x {
+    let x_end = gx0 + (col_count - 1) as f32 * cell;
+    let y_end = gy0 + (row_count - 1) as f32 * cell;
+    for col in 0..col_count {
         let x = gx0 + col as f32 * cell;
-        lines.push(Stroke::Line(x, gy0, x, gy0 + (view.y - 1) as f32 * cell));
+        lines.push(Stroke::Line(x, gy0 - top_stub, x, y_end + bottom_stub));
     }
-    for row in 0..view.y {
+    for row in 0..row_count {
         let y = gy0 + row as f32 * cell;
-        lines.push(Stroke::Line(gx0, y, gx0 + (view.x - 1) as f32 * cell, y));
+        lines.push(Stroke::Line(gx0 - left_stub, y, x_end + right_stub, y));
     }
     frame.stroke(&lines, line_w, grid_color, clip);
 
@@ -553,6 +591,9 @@ pub fn paint(
     // Each disc gets its own Path so `Path::arc` never joins separate stars.
     let star_r = (cell * 0.11).max(2.0);
     for coord in star_points(vm.board_size) {
+        if !geometry.contains_coord(coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(coord);
         let mut p = cpui::Path::new();
         p.arc((rect.x + x, rect.y + y), star_r, 0.0, std::f32::consts::TAU)
@@ -568,8 +609,6 @@ pub fn paint(
         let (horizontal, vertical) = geometry.edge_labels();
         let font = Font::ui((cell * 0.42).clamp(8.0, 13.0)).bold();
         let ink = board_theme.coord_ink();
-        let last_col = gx0 + (view.x - 1) as f32 * cell;
-        let last_row = gy0 + (view.y - 1) as f32 * cell;
         for (i, label) in horizontal.iter().enumerate() {
             let x = gx0 + i as f32 * cell;
             let width = frame.measure_line(font, label, TextDirection::Ltr);
@@ -582,7 +621,7 @@ pub fn paint(
             );
             frame.text(
                 font,
-                (x - width / 2.0, last_row + cell * 0.90 + font.size * 0.35),
+                (x - width / 2.0, y_end + cell * 0.90 + font.size * 0.35),
                 label,
                 ink,
                 clip,
@@ -600,7 +639,7 @@ pub fn paint(
             );
             frame.text(
                 font,
-                (last_col + cell * 0.90 - width / 2.0, y + font.size * 0.35),
+                (x_end + cell * 0.90 - width / 2.0, y + font.size * 0.35),
                 label,
                 ink,
                 clip,
@@ -620,6 +659,9 @@ pub fn paint(
     let sprite_px = ((cell * scale).round() as u32).max(8);
     let flat_print = board_theme.is_flat_print();
     for stone in &vm.stones {
+        if !geometry.contains_coord(stone.coord) {
+            continue;
+        }
         let (x, y) = geometry.coord_to_pixel(stone.coord);
         let sprite = cache.stone(stone.color, sprite_px, flat_print);
         let dst = Rect::new(rect.x + x - cell * 0.5, rect.y + y - cell * 0.5, cell, cell);
@@ -644,6 +686,7 @@ pub fn paint(
     // Last move ring: contrasting color (white ring on black stone / black
     // ring on white stone, badukpan.py:307).
     if let Some(last) = vm.last_move
+        && geometry.contains_coord(last)
         && let Some(stone) = vm.stones.iter().find(|s| s.coord == last)
     {
         let (x, y) = geometry.coord_to_pixel(last);
@@ -659,6 +702,9 @@ pub fn paint(
     if vm.show_move_numbers {
         let font = Font::ui((cell * 0.38).clamp(8.0, 15.0));
         for stone in vm.stones.iter().filter(|s| s.number.is_some()) {
+            if !geometry.contains_coord(stone.coord) {
+                continue;
+            }
             let Some(number) = stone.number else { continue };
             let (x, y) = geometry.coord_to_pixel(stone.coord);
             let text = number.to_string();
@@ -695,7 +741,9 @@ pub fn paint(
     overlays::joseki_markers(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.
-    if let Some(roi) = vm.roi {
+    if let Some(roi) = vm.roi
+        && !geometry.is_cropped()
+    {
         let roi_rect = geometry.roi_to_pixel_rect(roi);
         crate::cpui_compat::draw_dashed_border(
             frame,
@@ -754,6 +802,9 @@ fn draw_mark(
         | SgfMark::Circle(c)
         | SgfMark::Label(c, _) => *c,
     };
+    if !geometry.contains_coord(coord) {
+        return;
+    }
     let (x, y) = geometry.coord_to_pixel(coord);
     let (cx, cy) = (rect.x + x, rect.y + y);
     let s = cell * 0.28;
