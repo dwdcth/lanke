@@ -507,7 +507,10 @@ impl AppController {
         self.move_number_mode = mode;
         self.config.trainer.show_move_numbers = show;
         self.config.ui_state.move_number_mode = match mode {
+            MoveNumberMode::Last(1) => "last1".to_string(),
+            MoveNumberMode::Last(5) => "last5".to_string(),
             MoveNumberMode::Last(10) => "last10".to_string(),
+            MoveNumberMode::FromBranch => "branch".to_string(),
             _ => "all".to_string(),
         };
         self.persist_config();

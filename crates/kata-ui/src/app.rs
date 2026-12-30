@@ -25,6 +25,20 @@ const FD_SGF_SAVE: &str = "sgf-save";
 pub type AnnotationCacheKey = (u64, u64, usize);
 pub type AnnotationCache = (AnnotationCacheKey, Arc<Vec<kata_ai::AnnotatedMove>>);
 
+#[derive(Clone)]
+pub(crate) struct MoveListRow {
+    pub nid: kata_core::NodeId,
+    pub depth: usize,
+    pub color: Option<kata_core::Color>,
+    pub coord_lbl: String,
+    pub loss: Option<f64>,
+    pub bookmarked: bool,
+    pub snippet: String,
+}
+
+pub type MoveListCacheKey = (u64, u64, u64, kata_core::NodeId, usize, String, Lang);
+pub(crate) type MoveListCache = (MoveListCacheKey, Arc<Vec<MoveListRow>>);
+
 /// UI-only state: interaction bookkeeping, caches and modal drafts.
 pub struct AppUiState {
     pub board: BoardInteraction,
@@ -60,6 +74,11 @@ pub struct AppUiState {
     /// Stage 2 inline move-number jump editor state on the playback bar.
     pub move_jump_editing: bool,
     pub move_jump_draft: String,
+    /// Stage 3 Moves tab search, filter (0=All, 1=Notes, 2=Mistakes, 3=Bookmarks) & kifu chunk size.
+    pub move_list_filter: String,
+    pub move_list_mode: usize,
+    pub kifu_moves_per_fig: usize,
+    pub(crate) move_list_cache: Option<MoveListCache>,
 }
 
 #[derive(Default)]
@@ -86,6 +105,8 @@ pub struct FileUiState {
     pub export_assessment_card_request: bool,
     /// Edit mode board diagram PNG export.
     pub export_board_png_request: bool,
+    /// Stage 3 multi-figure kifu PNG folder export.
+    pub export_kifu_dir_request: bool,
     /// P1-1: one-shot triggers for dojo SGF collection import & directory selection.
     pub dojo_import_request: bool,
     pub dojo_dir_request: bool,
@@ -126,6 +147,10 @@ impl AppUiState {
             sgf_preview_cache: None,
             move_jump_editing: false,
             move_jump_draft: String::new(),
+            move_list_filter: String::new(),
+            move_list_mode: 0,
+            kifu_moves_per_fig: 50,
+            move_list_cache: None,
         }
     }
 
@@ -681,6 +706,16 @@ impl KataApp {
             }
         }
         // Unconditional polling for Edit Mode board diagram PNG export.
+        if let Some(paths) = ui.file_dialog_result(board::export::FD_EXPORT_KIFU_DIR)
+            && let Some(dir) = paths.first()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ExportKifuFigures {
+                    dir: dir.to_path_buf(),
+                    moves_per_figure: self.ui.kifu_moves_per_fig,
+                });
+        }
+
         if let Some(paths) = ui.file_dialog_result(board::export::FD_EXPORT_BOARD_PNG)
             && let Some(p) = paths.first()
         {
@@ -835,6 +870,12 @@ impl KataApp {
                 cpui::FileDialog::save_file()
                     .title(crate::i18n::tr_ui(lang, "assess:export_png"))
                     .file_name("lanke_assessment.png"),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.export_kifu_dir_request) {
+            ui.show_file_dialog(
+                board::export::FD_EXPORT_KIFU_DIR,
+                cpui::FileDialog::open_folder().title(crate::i18n::tr_ui(lang, "moves:export_kifu")),
             );
         }
         if std::mem::take(&mut self.ui.file.export_board_png_request) {

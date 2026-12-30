@@ -13,7 +13,14 @@ use crate::view_model::BoardViewModel;
 use super::{BoardInteraction, BoardRenderCache, TAG_BOARD};
 
 pub const FD_EXPORT_BOARD_PNG: &str = "export-board-png";
+pub const FD_EXPORT_KIFU_DIR: &str = "export-kifu-dir";
 const RENDER_SIDE: u32 = 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct KifuExportSummary {
+    pub figures_written: usize,
+    pub overlap_notes: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiagramExportOptions {
@@ -196,6 +203,20 @@ pub fn render_board_diagram_png(
     Ok((png_bytes, crop_w, crop_h))
 }
 
+/// Replace `dest` with `tmp` atomically on POSIX and safely on Windows
+/// (where `std::fs::rename` fails if the destination already exists).
+fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    if let Err(e) = std::fs::rename(tmp, dest) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Export the current board diagram (ROI-cropped when an ROI is active) to `path` atomically.
 pub fn export_board_diagram_png(ctrl: &AppController, path: &Path) -> Result<(u32, u32), String> {
     if path.as_os_str().is_empty() || path.is_dir() {
@@ -211,6 +232,138 @@ pub fn export_board_diagram_png(ctrl: &AppController, path: &Path) -> Result<(u3
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
     std::fs::write(&tmp, &png_bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("保存 PNG 失败: {e}"))?;
+    replace_file(&tmp, path).map_err(|e| format!("保存 PNG 失败: {e}"))?;
     Ok((w, h))
+}
+
+/// Export multi-figure kifu PNGs (`moves_per_figure` per diagram, e.g. 50 or 100)
+/// plus `kifu_overlaps.txt` when recaptures / ko overlaps occur inside a figure.
+pub fn export_kifu_figures_to_dir(
+    ctrl: &AppController,
+    dir: &Path,
+    moves_per_figure: usize,
+) -> Result<KifuExportSummary, String> {
+    if dir.as_os_str().is_empty() {
+        return Err("无效的图谱输出目录".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建图谱目录失败: {e}"))?;
+    let step = moves_per_figure.clamp(20, 200);
+    let tree = &ctrl.game.tree;
+    let size = tree.board_size;
+    let mut mainline_moves: Vec<(kata_core::NodeId, u32, Option<kata_core::Coord>)> = Vec::new();
+    let mut cur = tree.root;
+    let mut mv_num = 0u32;
+    while let Some(&next) = tree.ordered_children(cur).first() {
+        let node = tree.node(next);
+        if let Some(mv) = node.primary_move() {
+            mv_num += 1;
+            mainline_moves.push((next, mv_num, mv.coords));
+        }
+        cur = next;
+    }
+    if mainline_moves.is_empty() {
+        return Err("当前棋谱没有可导出的主线手数".into());
+    }
+
+    let theme = BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
+    let mut figures_written = 0usize;
+    let mut overlap_notes = Vec::new();
+
+    for (fig_idx, chunk) in mainline_moves.chunks(step).enumerate() {
+        let fig_num = fig_idx + 1;
+        let start_m = chunk[0].1;
+        let end_m = chunk[chunk.len() - 1].1;
+        let end_node = chunk[chunk.len() - 1].0;
+
+        let mut board = kata_core::BoardState::new(size);
+        board
+            .rebuild_from_path(tree, end_node)
+            .map_err(|e| format!("重建第 {fig_num} 谱盘面失败: {e}"))?;
+
+        let mut first_num_at: std::collections::HashMap<kata_core::Coord, u32> =
+            std::collections::HashMap::new();
+        for &(_, n, coord_opt) in chunk {
+            if let Some(c) = coord_opt {
+                if let Some(&prev_n) = first_num_at.get(&c) {
+                    overlap_notes.push(format!("Fig {fig_num} ({start_m}-{end_m}): #{n} at #{prev_n}"));
+                } else {
+                    first_num_at.insert(c, n);
+                }
+            }
+        }
+        let stones = board
+            .stones()
+            .into_iter()
+            .filter_map(|m| {
+                let c = m.coords?;
+                Some(crate::view_model::StoneView {
+                    coord: c,
+                    color: m.player,
+                    number: first_num_at.get(&c).copied(),
+                    last_move: false,
+                    eval_class: None,
+                    eval_dot_scale: 0.0,
+                    ownership: None,
+                })
+            })
+            .collect();
+        let vm = BoardViewModel {
+            board_size: size,
+            rotation: ctrl.rotation,
+            show_coords: true,
+            show_move_numbers: true,
+            show_children: false,
+            show_eval_dots: false,
+            show_hints: false,
+            show_policy: false,
+            show_ownership: false,
+            stones,
+            last_move: None,
+            marks: Vec::new(),
+            candidates: Vec::new(),
+            policy: Vec::new(),
+            ownership: Vec::new(),
+            ghosts: Vec::new(),
+            pv_preview: Vec::new(),
+            roi: None,
+            crop: None,
+            insert_mode: false,
+            next_player: kata_core::Color::Black,
+            prisoners_black: board.prisoners_black,
+            prisoners_white: board.prisoners_white,
+            hover_ghost: None,
+            end_badge: None,
+            dead_marks: Vec::new(),
+            last_move_is_pass: false,
+            ownership_style: crate::view_model::OwnershipStyle::Blended,
+            teaching_loss: Vec::new(),
+            loss_marks: Vec::new(),
+            colourblind: false,
+            pass_policy: None,
+            hint_focus_box: None,
+            hint_candidates: Vec::new(),
+            joseki_marks: Vec::new(),
+            guess_marker: None,
+            display_mode: crate::actions::BoardDisplayMode::Normal,
+        };
+        let (png_bytes, _, _) = render_board_diagram_png(&vm, theme, None)?;
+        let out_path = dir.join(format!("kifu_fig_{fig_num:02}_m{start_m}-{end_m}.png"));
+        let tmp = out_path.with_extension("png.tmp");
+        std::fs::write(&tmp, &png_bytes).map_err(|e| format!("写入图谱临时文件失败: {e}"))?;
+        replace_file(&tmp, &out_path).map_err(|e| format!("保存图谱失败: {e}"))?;
+        figures_written += 1;
+    }
+
+    if !overlap_notes.is_empty() {
+        let report_path = dir.join("kifu_overlaps.txt");
+        let tmp = report_path.with_extension("txt.tmp");
+        let body = overlap_notes.join("\n") + "\n";
+        std::fs::write(&tmp, body).map_err(|e| format!("写入重叠说明失败: {e}"))?;
+        replace_file(&tmp, &report_path).map_err(|e| format!("保存重叠说明失败: {e}"))?;
+    }
+
+    Ok(KifuExportSummary {
+        figures_written,
+        overlap_notes,
+    })
 }

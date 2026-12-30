@@ -513,10 +513,18 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 }
                 let (mn_label, mn_active) = if !ctrl.show_move_numbers {
                     (tr_ui(lang, "pb:mn_off"), false)
-                } else if ctrl.move_number_mode == crate::actions::MoveNumberMode::Last(10) {
-                    (tr_ui(lang, "pb:mn_last10"), true)
                 } else {
-                    (tr_ui(lang, "pb:mn_all"), true)
+                    match ctrl.move_number_mode {
+                        crate::actions::MoveNumberMode::Last(1) => (tr_ui(lang, "mn:last1"), true),
+                        crate::actions::MoveNumberMode::Last(5) => (tr_ui(lang, "mn:last5"), true),
+                        crate::actions::MoveNumberMode::Last(10) => {
+                            (tr_ui(lang, "pb:mn_last10"), true)
+                        }
+                        crate::actions::MoveNumberMode::FromBranch => {
+                            (tr_ui(lang, "mn:branch"), true)
+                        }
+                        _ => (tr_ui(lang, "pb:mn_all"), true),
+                    }
                 };
                 let mut mn_btn = ui.button(mn_label).small();
                 if mn_active {
@@ -534,6 +542,55 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 );
                 if mn_r.clicked() {
                     ctrl.dispatch(UserAction::CycleMoveNumbers);
+                }
+                if ctrl.display_mode != crate::actions::BoardDisplayMode::Normal {
+                    let dm_key = match ctrl.display_mode {
+                        crate::actions::BoardDisplayMode::OneColorBlack => "display:one_color_b",
+                        crate::actions::BoardDisplayMode::OneColorWhite => "display:one_color_w",
+                        crate::actions::BoardDisplayMode::Blindfold(3) => "display:blind_3",
+                        crate::actions::BoardDisplayMode::Blindfold(0) => "display:blind_0",
+                        _ => "display:blind_5",
+                    };
+                    if ui
+                        .button(tr_ui(lang, dm_key))
+                        .small()
+                        .variant(ButtonVariant::Secondary)
+                        .tooltip(tr_ui(lang, "display:reset_tip"))
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SetBoardDisplayMode(
+                            crate::actions::BoardDisplayMode::Normal,
+                        ));
+                    }
+                }
+                if ctrl.collection.is_multi() {
+                    if ui
+                        .button("‹")
+                        .small()
+                        .ghost()
+                        .tooltip(tr_ui(lang, "collection:prev"))
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SwitchCollectionGame(-1));
+                    }
+                    ui.text(format!(
+                        "{}/{}",
+                        ctrl.collection.index + 1,
+                        ctrl.collection.len()
+                    ))
+                    .text_size(11.0)
+                    .mono()
+                    .tabular_nums(true)
+                    .muted();
+                    if ui
+                        .button("›")
+                        .small()
+                        .ghost()
+                        .tooltip(tr_ui(lang, "collection:next"))
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::SwitchCollectionGame(1));
+                    }
                 }
                 let res_r = ui
                     .button(tr_key(lang, "resign"))

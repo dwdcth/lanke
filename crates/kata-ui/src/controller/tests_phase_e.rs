@@ -976,14 +976,23 @@ fn edit_pro_features_notes_annotations_mn_undo_transform_truncate_png_and_dojo()
     assert!(custom.solution_tree_sgf.contains("BM[2]"));
     assert!(custom.solution_tree_sgf.contains("【失败】"));
 
-    // Move-number cycle button: Off -> Last(10) -> All -> Off + config persistence.
+    // Move-number cycle button: Off -> Last(1) -> Last(5) -> Last(10) -> FromBranch -> All -> Off + persistence.
     let cfg_path = dir.join("config.json");
     ctrl.set_config_path(cfg_path.clone());
     ctrl.show_move_numbers = false;
     ctrl.dispatch(UserAction::CycleMoveNumbers);
     assert!(ctrl.show_move_numbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(1));
+    assert_eq!(ctrl.config.ui_state.move_number_mode, "last1");
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(5));
+    assert_eq!(ctrl.config.ui_state.move_number_mode, "last5");
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
     assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(10));
     assert_eq!(ctrl.config.ui_state.move_number_mode, "last10");
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::FromBranch);
+    assert_eq!(ctrl.config.ui_state.move_number_mode, "branch");
     ctrl.dispatch(UserAction::CycleMoveNumbers);
     assert!(ctrl.show_move_numbers);
     assert_eq!(ctrl.move_number_mode, MoveNumberMode::All);
@@ -1058,7 +1067,13 @@ fn edit_pro_features_notes_annotations_mn_undo_transform_truncate_png_and_dojo()
     // EditToggleMoveNumberReset persists show_move_numbers & move_number_mode.
     ctrl.show_move_numbers = false;
     ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::Last(1));
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::Last(5));
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
     assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::Last(10));
+    ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
+    assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::FromBranch);
     ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));
     assert!(ctrl.show_move_numbers && ctrl.move_number_mode == MoveNumberMode::All);
     ctrl.dispatch(UserAction::ToggleOverlay(crate::actions::OverlayKind::MoveNumbers));

@@ -1371,3 +1371,160 @@ fn stage2_auto_replay_jump_guess_and_bookmarks() {
     ctrl.dispatch(UserAction::JumpNote(1));
     assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
 }
+
+#[test]
+fn stage3_moves_kifu_blindfold_collection_and_sgf_ar_ln_dd() {
+    use crate::actions::{BoardDisplayMode, MoveNumberMode};
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+
+    // 1. Multi-game SGF collection splitting & switching (preserving collection across switches).
+    let multi = concat!(
+        "(;GM[1]FF[4]SZ[9]PB[A]PW[B];B[cc];W[gg]AR[cc:gg]LN[gc:cg]DD[aa:ab](;B[gc];W[cg];B[ee])(;B[ce]))",
+        "(;GM[1]FF[4]SZ[9]PB[C]PW[D];B[dd];W[ff])",
+        "(;GM[1]FF[4]SZ[9]PB[E]PW[F];B[ee])"
+    );
+    ctrl.load_sgf_content(multi).expect("load multi sgf");
+    assert!(ctrl.collection.is_multi());
+    assert_eq!(ctrl.collection.len(), 3);
+    assert_eq!(ctrl.collection.index, 0);
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "A");
+
+    // 2. AR / LN / DD marks surface through BoardViewModel.
+    ctrl.dispatch(UserAction::JumpToMoveNumber(2));
+    let bvm_marks = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(bvm_marks.marks.iter().any(|m| matches!(m, kata_core::SgfMark::Arrow(_, _))));
+    assert!(bvm_marks.marks.iter().any(|m| matches!(m, kata_core::SgfMark::Line(_, _))));
+    assert!(bvm_marks.marks.iter().any(|m| matches!(m, kata_core::SgfMark::Dim(_))));
+
+    // 3. MoveNumberMode cycling & FromBranch numbering.
+    ctrl.dispatch(UserAction::JumpToMoveNumber(4));
+    ctrl.dispatch(UserAction::SetMoveNumberMode {
+        show: true,
+        mode: MoveNumberMode::FromBranch,
+    });
+    let bvm_branch = crate::view_model::BoardViewModel::build(&ctrl);
+    let max_num = bvm_branch.stones.iter().filter_map(|s| s.number).max().unwrap_or(0);
+    assert_eq!(max_num, 2, "branch started at depth 3 -> depth 4 is move #2");
+
+    ctrl.dispatch(UserAction::SetMoveNumberMode {
+        show: false,
+        mode: MoveNumberMode::All,
+    });
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(1));
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(5));
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::Last(10));
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::FromBranch);
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert_eq!(ctrl.move_number_mode, MoveNumberMode::All);
+    ctrl.dispatch(UserAction::CycleMoveNumbers);
+    assert!(!ctrl.show_move_numbers);
+
+    // 4. Visual training display modes (OneColorBlack, OneColorWhite, Blindfold).
+    ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::OneColorBlack));
+    let bvm_ocb = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(!bvm_ocb.stones.is_empty());
+    assert!(bvm_ocb.stones.iter().all(|s| s.color == Color::Black));
+    ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::OneColorWhite));
+    let bvm_ocw = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(bvm_ocw.stones.iter().all(|s| s.color == Color::White));
+    ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::Blindfold(2)));
+    let bvm_bf2 = crate::view_model::BoardViewModel::build(&ctrl);
+    assert_eq!(bvm_bf2.stones.len(), 2);
+    ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::Blindfold(0)));
+    let bvm_bf0 = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(bvm_bf0.stones.is_empty() && bvm_bf0.last_move.is_none());
+    ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::Normal));
+
+    // 5. Switch collection game wraps and preserves collection; new_game clears it.
+    ctrl.dispatch(UserAction::SwitchCollectionGame(1));
+    assert_eq!(ctrl.collection.index, 1);
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "C");
+    ctrl.dispatch(UserAction::SwitchCollectionGame(2));
+    assert_eq!(ctrl.collection.index, 0);
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "A");
+    ctrl.dispatch(UserAction::SwitchCollectionGame(-1));
+    assert_eq!(ctrl.collection.index, 2);
+    assert_eq!(ctrl.game.player_info(Color::Black).name, "E");
+
+    // 6. Multi-figure kifu export to temp dir (with 20-move clamp -> 2 figures for 25 moves).
+    let dir = temp_dir("stage3-kifu");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut seq = String::from("(;GM[1]FF[4]SZ[9]");
+    for i in 0..25 {
+        let x = (i % 9) as u8;
+        let y = (i / 9) as u8;
+        let col = if i % 2 == 0 { 'B' } else { 'W' };
+        let sx = (b'a' + x) as char;
+        let sy = (b'a' + y) as char;
+        seq.push_str(&format!(";{col}[{sx}{sy}]"));
+    }
+    seq.push(')');
+    ctrl.load_sgf_content(&seq).expect("load 25-move sgf");
+    let summary = crate::views::board::export::export_kifu_figures_to_dir(&ctrl, &dir, 20)
+        .expect("export kifu figures");
+    assert_eq!(summary.figures_written, 2);
+    assert!(dir.join("kifu_fig_01_m1-20.png").is_file());
+    assert!(dir.join("kifu_fig_02_m21-25.png").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // new_game clears multi-game collection.
+    ctrl.load_sgf_content(multi).expect("reload multi");
+    assert!(ctrl.collection.is_multi());
+    ctrl.dispatch(UserAction::NewGame(crate::actions::NewGameParams {
+        board_size: kata_core::BoardSize::square(9),
+        komi: 7.5,
+        handicap: 0,
+        ruleset: Ruleset::Chinese,
+        black_type: PlayerType::Human,
+        black_subtype: "game:normal".into(),
+        white_type: PlayerType::Human,
+        white_subtype: "game:normal".into(),
+        black_name: None,
+        white_name: None,
+    }));
+    assert!(ctrl.collection.is_empty());
+}
+
+#[test]
+fn multi_game_sgf_file_detaches_sgf_filename_and_preserves_index_on_error() {
+    let dir = temp_dir("stage3-audit3-p0");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let multi_path = dir.join("multi.sgf");
+    std::fs::write(
+        &multi_path,
+        "(;GM[1]FF[4]SZ[9]PB[One];B[ee])(;GM[1]FF[4]SZ[9]PB[Two];B[cc])",
+    )
+    .expect("write multi");
+    let single_path = dir.join("single.sgf");
+    std::fs::write(&single_path, "(;GM[1]FF[4]SZ[9]PB[Solo];B[ee])").expect("write single");
+
+    let mut ctrl = AppController::new(kata_core::Config::default());
+    ctrl.load_sgf_file_with_options(&multi_path, false, false)
+        .expect("load multi file");
+    assert!(ctrl.collection.is_multi());
+    assert!(
+        ctrl.game.sgf_filename.is_none(),
+        "multi-game load must detach sgf_filename to prevent Ctrl+S data loss"
+    );
+
+    // Corrupt entry in collection restores previous index instead of leaving phantom index.
+    ctrl.collection.sgf_games.push("not-valid-sgf".into());
+    assert_eq!(ctrl.collection.index, 0);
+    ctrl.dispatch(UserAction::SelectCollectionGame(2));
+    assert_eq!(ctrl.collection.index, 0);
+
+    ctrl.load_sgf_file_with_options(&single_path, false, false)
+        .expect("load single file");
+    assert!(ctrl.collection.is_empty());
+    assert_eq!(
+        ctrl.game.sgf_filename.as_deref(),
+        Some(single_path.as_path())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

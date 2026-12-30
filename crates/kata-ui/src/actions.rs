@@ -34,6 +34,16 @@ pub enum MoveNumberMode {
     #[default]
     All,
     Last(u32),
+    FromBranch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardDisplayMode {
+    #[default]
+    Normal,
+    OneColorBlack,
+    OneColorWhite,
+    Blindfold(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,4 +481,12 @@ pub enum UserAction {
     GuessRevealNext,
     ToggleBookmark,
     JumpBookmark(i32),
+    // --- Stage 3 pro replay suite ---
+    SetBoardDisplayMode(BoardDisplayMode),
+    SwitchCollectionGame(i32),
+    SelectCollectionGame(usize),
+    ExportKifuFigures {
+        dir: PathBuf,
+        moves_per_figure: usize,
+    },
 }

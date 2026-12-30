@@ -273,7 +273,7 @@ pub(super) fn sgf_value_to_move(
 /// `_expanded_placements`: x runs from the first coord to the second, y runs
 /// from the second coord up to the first (sgf y grows downwards), clipped to
 /// the board; de-duplicated preserving insertion order.
-pub(super) fn expand_sgf_points(values: &[String], size: BoardSize) -> Vec<Coord> {
+pub(crate) fn expand_sgf_points(values: &[String], size: BoardSize) -> Vec<Coord> {
     let mut out: Vec<Coord> = Vec::new();
     let has_ranges = values.iter().any(|v| v.contains(':'));
     let singles = || {

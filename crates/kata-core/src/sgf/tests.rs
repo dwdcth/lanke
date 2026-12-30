@@ -399,6 +399,23 @@ fn node_marks_parsed() {
         "label A".to_string()
     )));
     assert!(has(&SgfMark::Label(Coord::new(16, 16), "B17".to_string())));
+
+    // AR / LN / DD parsing + RotateCw90 transform.
+    let ext = "(;GM[1]FF[4]SZ[19]AR[dd:pp]LN[dp:pd]DD[aa:bb])";
+    let mut tree2 = parse_sgf(ext).unwrap();
+    let marks2 = node_marks(&tree2, tree2.root);
+    assert!(marks2.contains(&SgfMark::Arrow(Coord::new(3, 15), Coord::new(15, 3))));
+    assert!(marks2.contains(&SgfMark::Line(Coord::new(3, 3), Coord::new(15, 15))));
+    assert!(marks2.contains(&SgfMark::Dim(Coord::new(0, 18))));
+    assert!(marks2.contains(&SgfMark::Dim(Coord::new(1, 17))));
+    let mut game = crate::game::Game::from_tree(tree2.clone(), None).unwrap();
+    game.edit_transform(crate::BoardTransform::RotateCw90)
+        .unwrap();
+    let rot_marks = node_marks(&game.tree, game.tree.root);
+    assert!(rot_marks.contains(&SgfMark::Arrow(Coord::new(15, 15), Coord::new(3, 3))));
+    assert!(rot_marks.contains(&SgfMark::Dim(Coord::new(18, 18))));
+    // Silence unused-mut warning cleanly via explicit use.
+    tree2.nodes[0].note.clear();
 }
 
 #[test]

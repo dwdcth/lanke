@@ -165,6 +165,8 @@ pub struct BoardViewModel {
     pub joseki_marks: Vec<(Coord, String, kata_core::JosekiCategory)>,
     // --- Stage 2 guess-next-move warm/cold feedback marker ---
     pub guess_marker: Option<(Coord, crate::controller::GuessFeedbackKind)>,
+    // --- Stage 3 visual training display mode ---
+    pub display_mode: crate::actions::BoardDisplayMode,
 }
 
 /// Upstream `badukpan.format_loss` (badukpan.py:882-890).
@@ -384,6 +386,7 @@ impl BoardViewModel {
                 hint_candidates: Vec::new(),
                 joseki_marks: Vec::new(),
                 guess_marker: None,
+                display_mode: crate::actions::BoardDisplayMode::Normal,
             };
         }
 
@@ -692,6 +695,55 @@ impl BoardViewModel {
         // board-wood theme).
         let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
 
+        let guess_active = ctrl.guess.active;
+        let display_mode = if ctrl.edit.active
+            || ctrl.dojo.board_mode
+            || ctrl.assessment.board_exam_active
+        {
+            crate::actions::BoardDisplayMode::Normal
+        } else {
+            ctrl.display_mode
+        };
+        let (display_stones, display_last_move) = match display_mode {
+            crate::actions::BoardDisplayMode::Normal => (stones, last_move),
+            crate::actions::BoardDisplayMode::OneColorBlack => (
+                stones
+                    .into_iter()
+                    .map(|mut s| {
+                        s.color = Color::Black;
+                        s
+                    })
+                    .collect(),
+                last_move,
+            ),
+            crate::actions::BoardDisplayMode::OneColorWhite => (
+                stones
+                    .into_iter()
+                    .map(|mut s| {
+                        s.color = Color::White;
+                        s
+                    })
+                    .collect(),
+                last_move,
+            ),
+            crate::actions::BoardDisplayMode::Blindfold(0) => (Vec::new(), None),
+            crate::actions::BoardDisplayMode::Blindfold(keep_n) => {
+                let keep_coords: std::collections::HashSet<Coord> = game
+                    .tree
+                    .nodes_from_root(node_id)
+                    .into_iter()
+                    .rev()
+                    .filter_map(|nid| game.tree.node(nid).primary_move().and_then(|m| m.coords))
+                    .take(keep_n as usize)
+                    .collect();
+                let filtered: Vec<StoneView> = stones
+                    .into_iter()
+                    .filter(|s| keep_coords.contains(&s.coord))
+                    .collect();
+                let lm = last_move.filter(|c| keep_coords.contains(c));
+                (filtered, lm)
+            }
+        };
         Self {
             board_size: size,
             rotation: ctrl.rotation,
@@ -703,7 +755,7 @@ impl BoardViewModel {
             show_policy: overlays.policy && !guess_active,
             show_ownership: overlays.ownership && !guess_active,
             stones: if guess_active {
-                stones
+                display_stones
                     .into_iter()
                     .map(|mut s| {
                         s.eval_class = None;
@@ -712,9 +764,9 @@ impl BoardViewModel {
                     })
                     .collect()
             } else {
-                stones
+                display_stones
             },
-            last_move,
+            last_move: display_last_move,
             marks,
             candidates,
             policy: if guess_active { Vec::new() } else { policy },
@@ -819,6 +871,7 @@ impl BoardViewModel {
             } else {
                 None
             },
+            display_mode,
         }
     }
 }
@@ -853,44 +906,10 @@ fn realized_dot_scale(loss: f64, realized: Option<f64>) -> f32 {
     }
 }
 
-/// SGF marks of a node parsed straight from the raw property map (works with
-/// any core version; avoids depending on core-side helpers).
+/// SGF marks of a node (delegates to `kata_core::sgf::node_marks`, covering
+/// `MA`/`SQ`/`TR`/`CR`/`LB`/`AR`/`LN`/`DD` including compressed point ranges).
 pub fn node_marks(tree: &kata_core::GameTree, node: NodeId) -> Vec<kata_core::SgfMark> {
-    let node = tree.node(node);
-    let size = tree.board_size;
-    let decode = |raw: &str| -> Option<Coord> {
-        Move::from_sgf(raw, size, Color::Black)
-            .ok()
-            .and_then(|m| m.coords)
-    };
-    let mut marks = Vec::new();
-    for (key, values) in &node.properties {
-        match key.as_str() {
-            "MA" | "SQ" | "TR" | "CR" => {
-                for v in values {
-                    if let Some(coord) = decode(v) {
-                        marks.push(match key.as_str() {
-                            "MA" => kata_core::SgfMark::Cross(coord),
-                            "SQ" => kata_core::SgfMark::Square(coord),
-                            "TR" => kata_core::SgfMark::Triangle(coord),
-                            _ => kata_core::SgfMark::Circle(coord),
-                        });
-                    }
-                }
-            }
-            "LB" => {
-                for v in values {
-                    if let Some((coord_raw, text)) = v.split_once(':')
-                        && let Some(coord) = decode(coord_raw)
-                    {
-                        marks.push(kata_core::SgfMark::Label(coord, text.to_string()));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    marks
+    kata_core::sgf::node_marks(tree, node)
 }
 
 // ---------------------------------------------------------------------
@@ -1033,6 +1052,39 @@ pub(crate) fn apply_move_numbers(
     let start = match mode {
         crate::actions::MoveNumberMode::All => 0,
         crate::actions::MoveNumberMode::Last(n) => numbered.len().saturating_sub(n as usize),
+        crate::actions::MoveNumberMode::FromBranch => {
+            let branch_idx = path
+                .iter()
+                .enumerate()
+                .skip(reset_idx)
+                .rev()
+                .find_map(|(i, &nid)| {
+                    let parent = game.tree.node(nid).parent?;
+                    (game.tree.node(parent).children.len() > 1).then_some(i)
+                });
+            if let Some(bi) = branch_idx {
+                let mut skip_n = 0usize;
+                for &nid in path.iter().take(bi).skip(reset_idx) {
+                    if game
+                        .tree
+                        .node(nid)
+                        .primary_move()
+                        .and_then(|m| m.coords)
+                        .is_some()
+                    {
+                        skip_n += 1;
+                    }
+                }
+                // Renumber starting from 1 at the branch point itself.
+                for (stone_num_idx, (coord, _)) in numbered.iter().skip(skip_n).enumerate() {
+                    if let Some(stone) = stones.iter_mut().find(|s| s.coord == *coord) {
+                        stone.number = Some((stone_num_idx + 1) as u32);
+                    }
+                }
+                return;
+            }
+            0
+        }
     };
     for (coord, num) in numbered.into_iter().skip(start) {
         if let Some(stone) = stones.iter_mut().find(|s| s.coord == coord) {

@@ -782,7 +782,7 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         if snd_resp.clicked() {
             ctrl.dispatch(UserAction::ToggleStoneSound);
         }
-        // Cycle the board visual theme.
+        // Theme, visual training display mode (one-color/blindfold), and move-number dropdown.
         let theme_resp = ui
             .button("")
             .icon(IconName::Palette)
@@ -790,19 +790,62 @@ fn compact_settings(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             .ghost()
             .response();
         crate::views::onboarding::anchor_tip(ui, &theme_resp, ctrl, state, "board_theme", "");
-        if theme_resp.clicked() {
-            let current = BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
-            let next = BOARD_THEMES
-                .iter()
-                .map(|(_, theme)| *theme)
-                .cycle()
-                .skip_while(|&t| t != current)
-                .nth(1)
-                .unwrap_or(BoardTheme::ClassicWood);
-            ctrl.config.ui_state.board_theme = next.key().to_string();
-            ctrl.persist_config();
-            ctrl.bump_board();
-        }
+        let cur_theme = BoardTheme::from_config(&ctrl.config.ui_state.board_theme);
+        ui.dropdown_menu(&theme_resp).children(|ui| {
+            for (label_key, theme) in BOARD_THEMES {
+                if ui
+                    .menu_item(tr_ui(lang, label_key))
+                    .checked(cur_theme == theme)
+                    .clicked()
+                {
+                    ctrl.config.ui_state.board_theme = theme.key().to_string();
+                    ctrl.persist_config();
+                    ctrl.bump_board();
+                }
+            }
+            ui.menu_separator();
+            ui.menu_item(tr_ui(lang, "display:section")).disabled(true);
+            use crate::actions::BoardDisplayMode as BDM;
+            for (label_key, mode) in [
+                ("display:normal", BDM::Normal),
+                ("display:one_color_b", BDM::OneColorBlack),
+                ("display:one_color_w", BDM::OneColorWhite),
+                ("display:blind_5", BDM::Blindfold(5)),
+                ("display:blind_3", BDM::Blindfold(3)),
+                ("display:blind_0", BDM::Blindfold(0)),
+            ] {
+                if ui
+                    .menu_item(tr_ui(lang, label_key))
+                    .checked(ctrl.display_mode == mode)
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::SetBoardDisplayMode(mode));
+                }
+            }
+            ui.menu_separator();
+            use crate::actions::MoveNumberMode as MNM;
+            for (label_key, show, mode) in [
+                ("mn:off", false, MNM::All),
+                ("mn:last1", true, MNM::Last(1)),
+                ("mn:last5", true, MNM::Last(5)),
+                ("mn:last10", true, MNM::Last(10)),
+                ("mn:branch", true, MNM::FromBranch),
+                ("mn:all", true, MNM::All),
+            ] {
+                let checked = if !show {
+                    !ctrl.show_move_numbers
+                } else {
+                    ctrl.show_move_numbers && ctrl.move_number_mode == mode
+                };
+                if ui
+                    .menu_item(tr_ui(lang, label_key))
+                    .checked(checked)
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::SetMoveNumberMode { show, mode });
+                }
+            }
+        });
         // Quick Records Library trigger (language selector lives in Settings).
         let rec_sc = crate::shortcuts::shortcut_label_map(
             &ctrl.config.shortcuts,

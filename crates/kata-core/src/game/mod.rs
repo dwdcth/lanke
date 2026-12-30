@@ -1450,6 +1450,19 @@ impl Game {
                         }
                     }
                 }
+                if let Some(vals) = node.properties.get("DD").cloned() {
+                    let expanded = crate::sgf::expand_sgf_points(&vals, old);
+                    let transformed = expanded
+                        .into_iter()
+                        .map(|c| {
+                            let nc = transform_coord(c, old, t);
+                            Move::play(Color::Black, nc.x, nc.y).to_sgf(new_size)
+                        })
+                        .collect::<Vec<_>>();
+                    if !transformed.is_empty() {
+                        node.properties.insert("DD".to_string(), transformed);
+                    }
+                }
                 if let Some(vals) = node.properties.get_mut("LB") {
                     for v in vals.iter_mut() {
                         if let Some((coord_s, label)) = v.split_once(':')

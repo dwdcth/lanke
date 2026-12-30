@@ -3466,3 +3466,91 @@ fn visual_54_stage2_replay() {
         write_png(&out_dir.join(filename), 1280, 800, &pixels);
     }
 }
+
+#[test]
+fn visual_55_stage3_pro_replay() {
+    use crate::actions::{BoardDisplayMode, MoveNumberMode, UserAction};
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 55a: Moves tab + multi-game collection switcher + AR/LN/DD marks on board (ZH light).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let cur = ctrl.game.current;
+        {
+            let node = ctrl.game.tree.node_mut(cur);
+            node.properties.insert("AR".into(), vec!["pd:dd".into()]);
+            node.properties.insert("LN".into(), vec!["dp:pp".into()]);
+            node.properties.insert("DD".into(), vec!["aa:bc".into()]);
+        }
+        ctrl.collection = crate::controller::GameCollectionState {
+            sgf_games: vec!["(;SZ[19])".into(), "(;SZ[19])".into(), "(;SZ[19])".into()],
+            db_game_ids: Vec::new(),
+            source_label: "Collection.sgf".into(),
+            index: 1,
+        };
+        ctrl.dispatch(UserAction::ToggleBookmark);
+        let mut app = studio_app(ctrl, false);
+        app.ui.set_info_tab_index(5);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("55a_moves_tab_collection_ar_ln_dd_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+
+    // 55b: One-color Go (all black) + FromBranch move numbering + reset pill (ZH light).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::OneColorBlack));
+        ctrl.dispatch(UserAction::SetMoveNumberMode {
+            show: true,
+            mode: MoveNumberMode::FromBranch,
+        });
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("55b_one_color_branch_numbers_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+
+    // 55c: Moves tab & 6-tab bar in English dark mode (verify zero clipping).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "en".into();
+        ctrl.config.ui_state.dark_mode = true;
+        ctrl.dispatch(UserAction::ToggleBookmark);
+        let mut app = studio_app(ctrl, true);
+        app.ui.set_info_tab_index(5);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(true, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join("55c_moves_tab_en_dark.png"), 1280, 800, &pixels);
+    }
+}

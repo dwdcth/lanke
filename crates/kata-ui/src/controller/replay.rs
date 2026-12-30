@@ -11,6 +11,39 @@ use crate::actions::UserAction;
 
 pub const SGF_BOOKMARK_PROP: &str = "KTBM";
 
+#[derive(Debug, Clone, Default)]
+pub struct GameCollectionState {
+    pub sgf_games: Vec<String>,
+    pub db_game_ids: Vec<(u64, u16)>,
+    pub source_label: String,
+    pub index: usize,
+}
+
+impl GameCollectionState {
+    pub fn len(&self) -> usize {
+        if !self.sgf_games.is_empty() {
+            self.sgf_games.len()
+        } else {
+            self.db_game_ids.len()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn is_multi(&self) -> bool {
+        self.len() > 1
+    }
+
+    pub fn clear(&mut self) {
+        self.sgf_games.clear();
+        self.db_game_ids.clear();
+        self.source_label.clear();
+        self.index = 0;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplayState {
     pub playing: bool,
@@ -447,6 +480,7 @@ impl AppController {
                 .get_property(SGF_BOOKMARK_PROP)
                 .is_some_and(|v| !v.is_empty())
             {
+                let lang = self.config.general.parsed_lang();
                 let label = node
                     .get_property("N")
                     .map(str::trim)
@@ -455,10 +489,10 @@ impl AppController {
                     .or_else(|| {
                         node.primary_move().map(|m| match m.coords {
                             Some(c) => crate::board_geometry::gtp_label(c),
-                            None => "Pass".to_string(),
+                            None => crate::i18n::tr_key(lang, "pass-button-text"),
                         })
                     })
-                    .unwrap_or_else(|| "Root".to_string());
+                    .unwrap_or_else(|| crate::i18n::tr_ui(lang, "moves:root"));
                 out.push((nid, node.depth, label));
             }
             for &cid in tree.ordered_children(nid).iter().rev() {
@@ -516,5 +550,110 @@ impl AppController {
             format!("已跳转至第 {depth} 手书签"),
             format!("Jumped to bookmark at move {depth}"),
         );
+    }
+
+    /// Stage 3: switch visual training display mode (normal / one-color / blindfold).
+    pub fn set_board_display_mode(&mut self, mode: crate::actions::BoardDisplayMode) {
+        self.display_mode = mode;
+        self.bump_board();
+        let (zh, en) = match mode {
+            crate::actions::BoardDisplayMode::Normal => ("棋盘显示：正常", "Display: Normal"),
+            crate::actions::BoardDisplayMode::OneColorBlack => {
+                ("一色棋：全黑（锻炼记忆）", "One-color Go: All Black")
+            }
+            crate::actions::BoardDisplayMode::OneColorWhite => {
+                ("一色棋：全白（锻炼记忆）", "One-color Go: All White")
+            }
+            crate::actions::BoardDisplayMode::Blindfold(0) => {
+                ("盲棋模式：全隐", "Blindfold: All hidden")
+            }
+            crate::actions::BoardDisplayMode::Blindfold(5) => {
+                ("盲棋模式：仅显近 5 手", "Blindfold: Last 5 moves")
+            }
+            crate::actions::BoardDisplayMode::Blindfold(3) => {
+                ("盲棋模式：仅显近 3 手", "Blindfold: Last 3 moves")
+            }
+            crate::actions::BoardDisplayMode::Blindfold(_) => {
+                ("盲棋模式", "Blindfold mode")
+            }
+        };
+        self.set_status_bi(zh, en);
+    }
+
+    /// Step backward/forward across the loaded multi-game SGF or active DB library page.
+    pub fn switch_collection_game(&mut self, delta: i32) {
+        let len = self.collection.len();
+        if len <= 1 {
+            return;
+        }
+        let next = (self.collection.index as isize + delta as isize).rem_euclid(len as isize) as usize;
+        self.select_collection_game(next);
+    }
+
+    /// Jump directly to game `idx` in the active multi-game collection.
+    pub fn select_collection_game(&mut self, idx: usize) {
+        let len = self.collection.len();
+        if len == 0 || idx >= len {
+            return;
+        }
+        let prev_index = self.collection.index;
+        self.collection.index = idx;
+        if !self.collection.sgf_games.is_empty() {
+            let sgf = self.collection.sgf_games[idx].clone();
+            let ruleset = self.config.game.ruleset();
+            let tree = match kata_core::parse_sgf_with_default_ruleset(&sgf, ruleset) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.collection.index = prev_index;
+                    self.set_status_bi(
+                        format!("无法解析第 {} 局: {e}", idx + 1),
+                        format!("Failed to parse game {}: {e}", idx + 1),
+                    );
+                    return;
+                }
+            };
+            let saved_col = self.collection.clone();
+            let game = match kata_core::Game::from_tree(tree, None) {
+                Ok(g) => g,
+                Err(e) => {
+                    self.collection.index = prev_index;
+                    self.set_status_bi(
+                        format!("加载第 {} 局失败: {e}", idx + 1),
+                        format!("Failed to load game {}: {e}", idx + 1),
+                    );
+                    return;
+                }
+            };
+            self.start_game(game, None, kata_core::AppMode::Analyze);
+            self.collection = saved_col;
+            self.records.active_name = None;
+            self.records.active_db_game = None;
+            self.records.active_editions.clear();
+            self.records.last_l2_backfilled = None;
+            self.records.db_edition_sig = None;
+            self.records.active_translation = None;
+            self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
+            self.cancel_game_translation();
+            self.records.loaded_sig = None;
+            let fast = self.config.general.load_fast_analysis;
+            let rewind = self.config.general.load_sgf_rewind;
+            self.after_sgf_load_impl_pub(fast, rewind);
+            self.set_status_bi(
+                format!("第 {}/{} 局 · {}", idx + 1, len, self.collection.source_label),
+                format!("Game {}/{} · {}", idx + 1, len, self.collection.source_label),
+            );
+        } else if let Some(&(gid, ed_id)) = self.collection.db_game_ids.get(idx) {
+            let saved_col = self.collection.clone();
+            let rewind = self.config.general.load_sgf_rewind;
+            if self.open_db_game_with_rewind(gid, ed_id, rewind) {
+                self.collection = saved_col;
+                self.set_status_bi(
+                    format!("第 {}/{} 局", idx + 1, len),
+                    format!("Game {}/{}", idx + 1, len),
+                );
+            } else {
+                self.collection.index = prev_index;
+            }
+        }
     }
 }

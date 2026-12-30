@@ -44,7 +44,9 @@ pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
 pub use rating::{BattleCardSnapshot, RatingControllerState};
-pub use replay::{GuessFeedbackKind, GuessSide, GuessState, ReplayState, SGF_BOOKMARK_PROP};
+pub use replay::{
+    GameCollectionState, GuessFeedbackKind, GuessSide, GuessState, ReplayState, SGF_BOOKMARK_PROP,
+};
 pub use records::{
     DbImportJobKind, DbLocationOpMode, PendingDbImportJob, PendingDbLocationJob, PendingDbSource,
     PendingTranslationJob, RecordsControllerState, is_cloud_sync_path,
@@ -212,6 +214,10 @@ pub struct AppController {
     pub replay: ReplayState,
     /// Stage 2 guess-next-move ("猜棋打谱") state.
     pub guess: GuessState,
+    /// Stage 3 visual training mode (one-color Go / blindfold).
+    pub display_mode: crate::actions::BoardDisplayMode,
+    /// Stage 3 multi-game SGF / DB library prev-next navigation list.
+    pub collection: GameCollectionState,
     pub selecting_roi: bool,
     pub show_coords: bool,
     pub show_move_numbers: bool,
@@ -326,13 +332,17 @@ impl AppController {
             cross_check: CrossCheckState::default(),
             replay: ReplayState::default(),
             guess: GuessState::default(),
+            display_mode: crate::actions::BoardDisplayMode::Normal,
+            collection: GameCollectionState::default(),
             selecting_roi: false,
             show_coords: true,
             show_move_numbers,
-            move_number_mode: if config.ui_state.move_number_mode == "last10" {
-                crate::actions::MoveNumberMode::Last(10)
-            } else {
-                crate::actions::MoveNumberMode::All
+            move_number_mode: match config.ui_state.move_number_mode.as_str() {
+                "last1" => crate::actions::MoveNumberMode::Last(1),
+                "last5" => crate::actions::MoveNumberMode::Last(5),
+                "last10" => crate::actions::MoveNumberMode::Last(10),
+                "branch" => crate::actions::MoveNumberMode::FromBranch,
+                _ => crate::actions::MoveNumberMode::All,
             },
             clocks,
             defer_actions: false,

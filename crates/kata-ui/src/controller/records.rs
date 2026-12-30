@@ -1988,6 +1988,23 @@ impl AppController {
                 }
                 let sig = (kata_core::mainline_sig(&game.tree), game.tree.nodes.len());
                 self.start_game(game, None, AppMode::Analyze);
+                if self.records.db_items.len() > 1
+                    && let Some(pos) = self
+                        .records
+                        .db_items
+                        .iter()
+                        .position(|it| it.meta.game_id == game_id)
+                {
+                    self.collection.sgf_games.clear();
+                    self.collection.db_game_ids = self
+                        .records
+                        .db_items
+                        .iter()
+                        .map(|it| (it.meta.game_id, it.edition_id))
+                        .collect();
+                    self.collection.source_label.clear();
+                    self.collection.index = pos;
+                }
                 self.records.active_name = None;
                 self.records.active_db_game = Some((game_id, edition_id));
                 self.records.active_editions = editions;

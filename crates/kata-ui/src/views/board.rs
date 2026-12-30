@@ -657,6 +657,17 @@ pub fn paint(
     }
 
     // --- Overlays under the stones --------------------------------------------
+    for mark in &vm.marks {
+        if let SgfMark::Dim(coord) = mark
+            && geometry.contains_coord(*coord)
+        {
+            let cr = geometry.cell_rect(*coord);
+            frame.rect(
+                Rect::new(rect.x + cr.x, rect.y + cr.y, cr.w, cr.h),
+                Color::hex(0x0F172A).alpha(0.36),
+            );
+        }
+    }
     overlays::ownership(vm, board_theme, &geometry, rect, cell, cache, frame, clip);
     overlays::policy(vm, &geometry, rect, cell, board_theme, frame, clip);
 
@@ -805,12 +816,71 @@ fn draw_mark(
     cell: f32,
     clip: Rect,
 ) {
+    match mark {
+        SgfMark::Dim(_) => return,
+        SgfMark::Line(from, to) | SgfMark::Arrow(from, to) => {
+            if !geometry.contains_coord(*from) && !geometry.contains_coord(*to) {
+                return;
+            }
+            let (fx, fy) = geometry.coord_to_pixel(*from);
+            let (tx, ty) = geometry.coord_to_pixel(*to);
+            let (x0, y0) = (rect.x + fx, rect.y + fy);
+            let (x1, y1) = (rect.x + tx, rect.y + ty);
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 1.0 {
+                return;
+            }
+            let (ux, uy) = (dx / len, dy / len);
+            let pad_start = (cell * 0.24).min(len * 0.25);
+            let is_arrow = matches!(mark, SgfMark::Arrow(_, _));
+            let head_len = if is_arrow {
+                (cell * 0.34).min(len * 0.45)
+            } else {
+                0.0
+            };
+            let pad_end = (cell * 0.22).min(len * 0.25);
+            let sx = x0 + ux * pad_start;
+            let sy = y0 + uy * pad_start;
+            let ex = x1 - ux * pad_end;
+            let ey = y1 - uy * pad_end;
+            let shaft_ex = if is_arrow { ex - ux * head_len * 0.65 } else { ex };
+            let shaft_ey = if is_arrow { ey - uy * head_len * 0.65 } else { ey };
+            let ink = Color::hex(0x2563EB).alpha(0.88);
+            frame.stroke(
+                &[Stroke::Line(sx, sy, shaft_ex, shaft_ey)],
+                2.6,
+                ink,
+                clip,
+            );
+            if is_arrow {
+                let half_w = cell * 0.19;
+                let px = -uy;
+                let py = ux;
+                let bx = ex - ux * head_len;
+                let by = ey - uy * head_len;
+                frame.polygon(
+                    &[
+                        (ex, ey),
+                        (bx + px * half_w, by + py * half_w),
+                        (bx - px * half_w, by - py * half_w),
+                    ],
+                    ink,
+                    clip,
+                );
+            }
+            return;
+        }
+        _ => {}
+    }
     let coord = match mark {
         SgfMark::Cross(c)
         | SgfMark::Square(c)
         | SgfMark::Triangle(c)
         | SgfMark::Circle(c)
         | SgfMark::Label(c, _) => *c,
+        SgfMark::Arrow(_, _) | SgfMark::Line(_, _) | SgfMark::Dim(_) => return,
     };
     if !geometry.contains_coord(coord) {
         return;
@@ -860,5 +930,6 @@ fn draw_mark(
                 clip,
             );
         }
+        SgfMark::Arrow(_, _) | SgfMark::Line(_, _) | SgfMark::Dim(_) => {}
     }
 }

@@ -866,6 +866,45 @@ impl AppController {
             UserAction::GuessRevealNext => self.guess_reveal_next(),
             UserAction::ToggleBookmark => self.toggle_current_bookmark(),
             UserAction::JumpBookmark(delta) => self.jump_bookmark(delta),
+            UserAction::SetBoardDisplayMode(mode) => self.set_board_display_mode(mode),
+            UserAction::SwitchCollectionGame(delta) => self.switch_collection_game(delta),
+            UserAction::SelectCollectionGame(idx) => self.select_collection_game(idx),
+            UserAction::ExportKifuFigures {
+                dir,
+                moves_per_figure,
+            } => {
+                match crate::views::board::export::export_kifu_figures_to_dir(
+                    self,
+                    &dir,
+                    moves_per_figure,
+                ) {
+                    Ok(summary) => {
+                        let extra = if summary.overlap_notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({} overlaps)", summary.overlap_notes.len())
+                        };
+                        self.set_status_bi(
+                            format!(
+                                "已导出 {} 张图谱到 {}{extra}",
+                                summary.figures_written,
+                                dir.display()
+                            ),
+                            format!(
+                                "Exported {} kifu figures to {}{extra}",
+                                summary.figures_written,
+                                dir.display()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.set_status_bi(
+                            format!("导出图谱失败：{e}"),
+                            format!("Failed to export kifu figures: {e}"),
+                        );
+                    }
+                }
+            }
             UserAction::SaveEditedToDojo {
                 title,
                 topic,
@@ -1434,24 +1473,43 @@ impl AppController {
         let (next_show, next_mode, zh, en) = if !self.show_move_numbers {
             (
                 true,
-                MoveNumberMode::Last(10),
-                "手数显示：近 10 手",
-                "Move numbers: last 10 moves",
-            )
-        } else if self.move_number_mode == MoveNumberMode::Last(10) {
-            (
-                true,
-                MoveNumberMode::All,
-                "手数显示：全部",
-                "Move numbers: all",
+                MoveNumberMode::Last(1),
+                "手数显示：近 1 手",
+                "Move numbers: last 1 move",
             )
         } else {
-            (
-                false,
-                MoveNumberMode::All,
-                "手数显示：已关闭",
-                "Move numbers: off",
-            )
+            match self.move_number_mode {
+                MoveNumberMode::Last(1) => (
+                    true,
+                    MoveNumberMode::Last(5),
+                    "手数显示：近 5 手",
+                    "Move numbers: last 5 moves",
+                ),
+                MoveNumberMode::Last(5) => (
+                    true,
+                    MoveNumberMode::Last(10),
+                    "手数显示：近 10 手",
+                    "Move numbers: last 10 moves",
+                ),
+                MoveNumberMode::Last(10) => (
+                    true,
+                    MoveNumberMode::FromBranch,
+                    "手数显示：从分支起",
+                    "Move numbers: from branch",
+                ),
+                MoveNumberMode::FromBranch => (
+                    true,
+                    MoveNumberMode::All,
+                    "手数显示：全部",
+                    "Move numbers: all",
+                ),
+                _ => (
+                    false,
+                    MoveNumberMode::All,
+                    "手数显示：已关闭",
+                    "Move numbers: off",
+                ),
+            }
         };
         self.set_move_number_mode(next_show, next_mode);
         self.set_status_bi(zh, en);
@@ -1546,6 +1604,7 @@ impl AppController {
             }
         }
         self.persist_config();
+        self.collection.clear();
         self.start_game(game, None, AppMode::Play);
         self.records.active_name = None;
         self.records.active_db_game = None;
@@ -1678,12 +1737,61 @@ impl AppController {
         fast: bool,
         rewind: bool,
     ) -> Result<(), kata_core::CoreError> {
-        let tree = kata_core::sgf::formats::parse_game_file_with_default_ruleset(
-            path,
-            self.config.game.ruleset(),
-        )?;
-        let game = Game::from_tree(tree, Some(path.to_path_buf()))?;
-        self.start_game(game, Some(path.to_path_buf()), AppMode::Analyze);
+        let is_sgf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sgf"));
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("SGF")
+            .to_string();
+        let (tree, multi_games) = if is_sgf {
+            let bytes = std::fs::read(path)?;
+            let text = kata_core::sgf::decode_sgf_bytes(&bytes);
+            let split: Vec<String> = kata_core::sgf::patch::split_root_trees(&text)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            if split.len() > 1 {
+                let first = kata_core::parse_sgf_with_default_ruleset(
+                    &split[0],
+                    self.config.game.ruleset(),
+                )?;
+                (first, split)
+            } else {
+                let t = kata_core::parse_sgf_with_default_ruleset(
+                    &text,
+                    self.config.game.ruleset(),
+                )?;
+                (t, Vec::new())
+            }
+        } else {
+            let t = kata_core::sgf::formats::parse_game_file_with_default_ruleset(
+                path,
+                self.config.game.ruleset(),
+            )?;
+            (t, Vec::new())
+        };
+        // Detach source path on multi-game SGFs so Ctrl+S cannot silently
+        // overwrite the whole collection with a single game tree.
+        let sgf_path = if multi_games.len() > 1 {
+            None
+        } else {
+            Some(path.to_path_buf())
+        };
+        let game = Game::from_tree(tree, sgf_path.clone())?;
+        self.start_game(game, sgf_path, AppMode::Analyze);
+        if multi_games.len() > 1 {
+            self.collection = crate::controller::GameCollectionState {
+                sgf_games: multi_games,
+                db_game_ids: Vec::new(),
+                source_label: fname.clone(),
+                index: 0,
+            };
+        } else {
+            self.collection.clear();
+        }
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();
@@ -1696,14 +1804,18 @@ impl AppController {
         self.after_sgf_load_impl(fast, rewind);
         let cur_move = self.game.tree.node(self.game.current).depth;
         let total_moves = self.game.tree.line_end_depth(self.game.current);
-        let fname = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("SGF");
-        self.set_status_bi(
-            format!("已载入棋谱：{fname}（第 {cur_move}/{total_moves} 手）"),
-            format!("Loaded game: {fname} (move {cur_move}/{total_moves})"),
-        );
+        if self.collection.is_multi() {
+            let n = self.collection.len();
+            self.set_status_bi(
+                format!("已载入棋谱合集：{fname}（第 1/{n} 局 · 第 {cur_move}/{total_moves} 手）"),
+                format!("Loaded collection: {fname} (game 1/{n} · move {cur_move}/{total_moves})"),
+            );
+        } else {
+            self.set_status_bi(
+                format!("已载入棋谱：{fname}（第 {cur_move}/{total_moves} 手）"),
+                format!("Loaded game: {fname} (move {cur_move}/{total_moves})"),
+            );
+        }
         // Remember the folder for the next load (upstream readfile callback,
         // __main__.py:611-614).
         if let Some(parent) = path.parent() {
@@ -1717,9 +1829,27 @@ impl AppController {
     }
 
     pub fn load_sgf_content(&mut self, content: &str) -> Result<(), kata_core::CoreError> {
-        let tree = kata_core::parse_sgf(content)?;
+        let split: Vec<String> = kata_core::sgf::patch::split_root_trees(content)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let tree = if split.len() > 1 {
+            kata_core::parse_sgf_with_default_ruleset(&split[0], self.config.game.ruleset())?
+        } else {
+            kata_core::parse_sgf(content)?
+        };
         let game = Game::from_tree(tree, None)?;
         self.start_game(game, None, AppMode::Analyze);
+        if split.len() > 1 {
+            self.collection = crate::controller::GameCollectionState {
+                sgf_games: split,
+                db_game_ids: Vec::new(),
+                source_label: "SGF".into(),
+                index: 0,
+            };
+        } else {
+            self.collection.clear();
+        }
         self.records.active_name = None;
         self.records.active_db_game = None;
         self.records.active_editions.clear();

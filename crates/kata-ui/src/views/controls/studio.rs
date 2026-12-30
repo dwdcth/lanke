@@ -1497,17 +1497,14 @@ fn tabbed_card(
                                 group.item(2, tr_ui(lang, "coach:tab"));
                                 group.item(3, tr_ui(lang, "joseki:tab"));
                                 group.item(4, tr_key(lang, "tab:notes"));
+                                group.item(5, tr_ui(lang, "tab:moves"));
                             })
                         });
                     crate::views::onboarding::tip(ui, &seg_r, ctrl, "studio_tabs", "");
                     if changed {
                         state.set_info_tab_index(tab);
                     }
-                    if tab == 0 {
-                        ui.checkbox(&mut new_details, tr_key(lang, "tab:info-details"));
-                    } else {
-                        ui.spacer();
-                    }
+                    ui.spacer();
                 } else {
                     ui.text(tr_key(lang, "closedlabel:info&notes")).selectable()
                         .text_sm()
@@ -1518,11 +1515,6 @@ fn tabbed_card(
                     toggle_panel = true;
                 }
             });
-            if new_details != details {
-                save_panel_state(ctrl, PANEL_NOTES, open, &[("info-details", new_details)]);
-            } else if toggle_panel {
-                save_panel_state(ctrl, PANEL_NOTES, !open, &[("info-details", details)]);
-            }
             if open {
                 // Keep the active/locked PV control strip pinned right under the tabs so it is
                 // immediately visible across tabs without scrolling.
@@ -1611,12 +1603,18 @@ fn tabbed_card(
                     2 => coach_tab(ui, ctrl, state),
                     3 => joseki_tab(ui, ctrl, state),
                     4 => note_tab(ui, ctrl, state),
+                    5 => moves_tab(ui, ctrl, state),
                     _ => {
                         if let Some(info) = shared_info {
-                            info_tab(ui, ctrl, state, info, new_details);
+                            info_tab(ui, ctrl, state, info, &mut new_details);
                         }
                     }
                 }
+            }
+            if new_details != details {
+                save_panel_state(ctrl, PANEL_NOTES, open, &[("info-details", new_details)]);
+            } else if toggle_panel {
+                save_panel_state(ctrl, PANEL_NOTES, !open, &[("info-details", details)]);
             }
         });
 }
@@ -1626,7 +1624,7 @@ fn info_tab(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     info: &InfoViewModel,
-    details: bool,
+    details: &mut bool,
 ) {
     let lang = ctrl.config.general.parsed_lang();
     let detail_comment = info.detail_comment.clone();
@@ -1644,7 +1642,8 @@ fn info_tab(
             )).selectable()
             .text_sm()
             .font_semibold();
-            ui.row().gap(4).items_center().children(|ui| {
+            ui.row().gap(6).items_center().children(|ui| {
+                ui.checkbox(details, tr_key(lang, "tab:info-details"));
                 if !ctrl.guess.active
                     && ui
                         .button(tr_ui(lang, "coach:explain_btn_short"))
@@ -1718,7 +1717,7 @@ fn info_tab(
         }
         // `format_comment_lang` already embeds `ai_thoughts` when
         // `detail_comment` is populated; only render it separately as fallback.
-        if !details && info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
+        if !*details && info.detail_comment.is_empty() && !info.ai_thoughts.is_empty() {
             crate::cpui_compat::section_title(ui, &tr_ui(lang, "ai_thoughts"));
             ui.text(info.ai_thoughts.clone()).selectable().text_sm().muted();
         }
@@ -3258,6 +3257,238 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     if state.note_draft != ctrl.current_note() {
         ctrl.dispatch(UserAction::SetNote(state.note_draft.clone()));
     }
+}
+
+fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    let lang = ctrl.config.general.parsed_lang();
+    if ctrl.guess.active {
+        ui.text(tr_ui(lang, "guess:spoiler_hidden"))
+            .text_sm()
+            .muted();
+        return;
+    }
+
+    ui.column().w_fill().gap(4).children(|ui| {
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            let submitted = ui
+                .text_input(&mut state.move_list_filter)
+                .small()
+                .w_fill()
+                .placeholder(tr_ui(lang, "moves:search_ph"))
+                .submitted();
+            if submitted {
+                ui.request_repaint();
+            }
+            if !state.move_list_filter.is_empty()
+                && ui.button("×").small().ghost().clicked()
+            {
+                state.move_list_filter.clear();
+                ui.request_repaint();
+            }
+            let per_fig_lbl = tr_ui(lang, "moves:per_fig")
+                .replace("{n}", &state.kifu_moves_per_fig.to_string());
+            if ui
+                .button(per_fig_lbl)
+                .small()
+                .ghost()
+                .tooltip(tr_ui(lang, "moves:export_kifu_tip"))
+                .clicked()
+            {
+                state.kifu_moves_per_fig = if state.kifu_moves_per_fig == 50 {
+                    100
+                } else {
+                    50
+                };
+            }
+            if ui
+                .button(tr_ui(lang, "moves:export_kifu"))
+                .icon(IconName::Download)
+                .small()
+                .ghost()
+                .tooltip(tr_ui(lang, "moves:export_kifu_tip"))
+                .clicked()
+            {
+                state.file.export_kifu_dir_request = true;
+            }
+        });
+
+        let mut mode = state.move_list_mode;
+        if ui.segmented(&mut mode).small().w_fill().children(|g| {
+            g.item(0, tr_ui(lang, "moves:filter_all"));
+            g.item(1, tr_ui(lang, "moves:filter_notes"));
+            g.item(2, tr_ui(lang, "moves:filter_mistakes"));
+            g.item(3, tr_ui(lang, "moves:filter_bookmarks"));
+        }) {
+            state.move_list_mode = mode;
+        }
+
+        let needle = state.move_list_filter.trim().to_ascii_lowercase();
+        let anchor = if mode == 0 && needle.is_empty() {
+            ctrl.game.current
+        } else {
+            ctrl.game.tree.root
+        };
+        let cache_key = (
+            ctrl.game.game_gen,
+            ctrl.board_rev,
+            ctrl.tree_analysis_rev,
+            anchor,
+            mode,
+            needle.clone(),
+            lang,
+        );
+        let rows: std::sync::Arc<Vec<crate::app::MoveListRow>> =
+            if let Some((cached_key, cached)) = &state.move_list_cache
+                && *cached_key == cache_key
+            {
+                std::sync::Arc::clone(cached)
+            } else {
+                let tree = &ctrl.game.tree;
+                let candidates: Vec<kata_core::NodeId> = if mode == 0 && needle.is_empty() {
+                    let mut path = tree.nodes_from_root(ctrl.game.current);
+                    let mut tail = ctrl.game.current;
+                    while let Some(&first) = tree.ordered_children(tail).first() {
+                        path.push(first);
+                        tail = first;
+                    }
+                    path
+                } else {
+                    let mut all = Vec::with_capacity(tree.nodes.len());
+                    let mut stack = vec![tree.root];
+                    while let Some(nid) = stack.pop() {
+                        all.push(nid);
+                        for &cid in tree.ordered_children(nid).iter().rev() {
+                            stack.push(cid);
+                        }
+                    }
+                    all
+                };
+
+                let mut built: Vec<crate::app::MoveListRow> = Vec::new();
+                for nid in candidates {
+                    let node = tree.node(nid);
+                    let mv = node.primary_move();
+                    let comment = if !node.note.trim().is_empty() {
+                        node.note.trim().to_string()
+                    } else {
+                        node.get_property("N")
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    let has_note = !comment.is_empty();
+                    let bookmarked = node
+                        .get_property(crate::controller::SGF_BOOKMARK_PROP)
+                        .is_some_and(|v| !v.is_empty());
+                    let pl = tree.points_lost(nid).filter(|&v| v >= 1.5);
+                    match mode {
+                        1 if !has_note => continue,
+                        2 if pl.is_none() => continue,
+                        3 if !bookmarked => continue,
+                        _ => {}
+                    }
+                    let coord_lbl = mv
+                        .map(|m| match m.coords {
+                            Some(c) => crate::board_geometry::gtp_label(c),
+                            None => tr_key(lang, "pass-button-text"),
+                        })
+                        .unwrap_or_else(|| tr_ui(lang, "moves:root"));
+                    if !needle.is_empty() {
+                        let hay = format!(
+                            "#{} {} {}",
+                            node.depth,
+                            coord_lbl.to_ascii_lowercase(),
+                            comment.to_ascii_lowercase()
+                        );
+                        if !hay.contains(&needle) {
+                            continue;
+                        }
+                    }
+                    let snippet = comment.lines().next().unwrap_or("").chars().take(24).collect();
+                    built.push(crate::app::MoveListRow {
+                        nid,
+                        depth: node.depth,
+                        color: mv.map(|m| m.player),
+                        coord_lbl,
+                        loss: pl,
+                        bookmarked,
+                        snippet,
+                    });
+                }
+                let arc = std::sync::Arc::new(built);
+                state.move_list_cache = Some((cache_key, std::sync::Arc::clone(&arc)));
+                arc
+            };
+
+        if rows.is_empty() {
+            ui.text(tr_ui(lang, "moves:empty")).text_sm().muted();
+            return;
+        }
+        let cur = ctrl.game.current;
+        let t = ui.theme();
+        ui.scroll().w_fill().max_h(190.0).gap(2).children(|ui| {
+            for row in rows.iter() {
+                ui.key(row.nid.0, |ui| {
+                    let active = row.nid == cur;
+                    let stone_dot = match row.color {
+                        Some(kata_core::Color::Black) => "●",
+                        Some(kata_core::Color::White) => "○",
+                        None => "·",
+                    };
+                    let row_bg = if active {
+                        t.accent.alpha(0.18)
+                    } else {
+                        t.surface.alpha(0.0)
+                    };
+                    let (_, resp) = ui
+                        .container(
+                            Style::row()
+                                .w_fill()
+                                .px(6)
+                                .py(3)
+                                .gap(6)
+                                .items_center()
+                                .bg(row_bg)
+                                .rounded(t.radius_sm),
+                        )
+                        .children_with_response(|ui| {
+                            ui.text(format!("#{:<3}", row.depth))
+                                .text_size(11.5)
+                                .mono()
+                                .muted()
+                                .w(34.0);
+                            ui.text(format!("{stone_dot} {}", row.coord_lbl))
+                                .text_size(11.5)
+                                .mono()
+                                .font_semibold();
+                            if let Some(loss) = row.loss {
+                                ui.text(format!("-{loss:.1}"))
+                                    .text_size(11.0)
+                                    .mono()
+                                    .text_color(t.danger);
+                            }
+                            if row.bookmarked {
+                                ui.text("★")
+                                    .text_size(11.0)
+                                    .text_color(cpui::Color::hex(0xD97706));
+                            }
+                            if !row.snippet.is_empty() {
+                                ui.text(row.snippet.clone())
+                                    .text_size(11.0)
+                                    .muted()
+                                    .truncate();
+                            }
+                        });
+                    if resp.hovered() {
+                        ui.set_cursor(cpui::CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
+                        ctrl.dispatch(UserAction::JumpToNode(row.nid));
+                    }
+                });
+            }
+        });
+    });
 }
 
 fn assessment_exam_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {

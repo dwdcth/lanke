@@ -4,6 +4,8 @@
 mod parser;
 mod serializer;
 
+pub(crate) use parser::expand_sgf_points;
+
 pub mod formats;
 pub mod patch;
 
@@ -19,6 +21,9 @@ pub enum SgfMark {
     Triangle(Coord),
     Circle(Coord),
     Label(Coord, String),
+    Arrow(Coord, Coord),
+    Line(Coord, Coord),
+    Dim(Coord),
 }
 
 #[derive(Debug, Clone)]
@@ -585,6 +590,29 @@ pub fn node_marks(tree: &GameTree, node_id: NodeId) -> Vec<SgfMark> {
                 out.push(SgfMark::Label(c, label.to_string()));
             }
         }
+    }
+    for (key, is_arrow) in [("AR", true), ("LN", false)] {
+        if let Some(values) = node.properties.get(key) {
+            for v in values {
+                if let Some((from_raw, to_raw)) = v.split_once(':')
+                    && let Ok(Some(mf)) =
+                        parser::sgf_value_to_move(from_raw, size, crate::types::Color::Black)
+                    && let Ok(Some(mt)) =
+                        parser::sgf_value_to_move(to_raw, size, crate::types::Color::Black)
+                    && let (Some(cf), Some(ct)) = (mf.coords, mt.coords)
+                    && cf != ct
+                {
+                    if is_arrow {
+                        out.push(SgfMark::Arrow(cf, ct));
+                    } else {
+                        out.push(SgfMark::Line(cf, ct));
+                    }
+                }
+            }
+        }
+    }
+    for c in coords("DD") {
+        out.push(SgfMark::Dim(c));
     }
     out
 }
