@@ -111,6 +111,7 @@ pub struct DojoControllerState {
     pub after_analyses: HashMap<NodeId, AnalysisData>,
     pub last_verdict: Option<DojoVerdict>,
     pub last_error: Option<String>,
+    pub rated_this_attempt: bool,
     // --- Phase 5 `fjall`-backed DB Dojo browser state ---
     pub use_db_source: bool,
     pub db_packs: Vec<kata_db::DojoPackMeta>,
@@ -144,6 +145,7 @@ impl Default for DojoControllerState {
             after_analyses: HashMap::new(),
             last_verdict: None,
             last_error: None,
+            rated_this_attempt: false,
             use_db_source: false,
             db_packs: Vec::new(),
             db_selected_pack: None,
@@ -358,6 +360,7 @@ impl AppController {
         self.dojo.active_board = Some(board);
         self.dojo.last_verdict = None;
         self.dojo.last_error = setup_err;
+        self.dojo.rated_this_attempt = false;
         self.dojo.active_db_dojo_id = db_dojo_id;
         self.dojo.active_db_ai_judge_only = ai_judge_only;
         self.dojo.active_problem = Some(problem);
@@ -1086,6 +1089,9 @@ impl AppController {
     }
 
     pub(crate) fn rate_dojo_problem(&mut self, rating: ReviewRating) {
+        if self.dojo.rated_this_attempt {
+            return;
+        }
         let Some(mut prob) = self.dojo.active_problem.clone() else {
             return;
         };
@@ -1099,6 +1105,7 @@ impl AppController {
                 return;
             }
             self.dojo.active_problem = Some(prob);
+            self.dojo.rated_this_attempt = true;
             self.refresh_dojo_db();
         } else {
             let lib = self.dojo_library();
@@ -1107,6 +1114,7 @@ impl AppController {
                 return;
             }
             self.dojo.active_problem = Some(prob);
+            self.dojo.rated_this_attempt = true;
             self.refresh_dojo();
         }
         self.set_status_bi(

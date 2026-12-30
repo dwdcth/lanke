@@ -143,7 +143,8 @@ pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         let mut edit_btn = ui
             .button(tr_ui(lang, "edit:btn"))
             .icon(IconName::Edit)
-            .small();
+            .small()
+            .disabled(ctrl.assessment.board_exam_active);
         if in_edit {
             edit_btn = edit_btn.variant(ButtonVariant::Secondary);
         } else {
@@ -870,7 +871,7 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             .border(1, t.border),
     )
     .children(|ui| {
-        ui.text(status_text).selectable().text_sm();
+        ui.text(status_text).selectable().text_sm().truncate();
         if let Some(contribute) = contribute_text {
             ui.text(contribute).selectable()
                 .text_sm()
@@ -897,7 +898,7 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
         if !rate_text.is_empty() {
             ui.text(rate_text).selectable().text_sm().muted();
         }
-        ui.text(rules).selectable().text_sm().muted();
+        ui.text(rules).selectable().text_sm().muted().truncate();
         if !ctrl.status_message.is_empty() {
             ui.spacer();
             ui.text(ctrl.status_message.clone()).selectable()

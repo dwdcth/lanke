@@ -193,7 +193,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .mono()
                             .muted();
                         });
-                        paint_rating_curve(ui, &points, t.accent, t.border, t.muted_foreground);
+                        paint_rating_curve(ui, &points, t.accent, t.border, t.muted_foreground, lang);
                     });
 
                     // Quick rated game recording.
@@ -419,6 +419,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         .icon(IconName::FileText)
                         .clicked()
                     {
+                        ui.close_dialog(DLG_RATING);
                         state.modals.request(ModalId::BattleCard);
                     }
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {
@@ -435,8 +436,14 @@ fn paint_rating_curve(
     line_color: Color,
     grid_color: Color,
     text_color: Color,
+    lang: kata_core::Lang,
 ) {
     let pts = points.to_vec();
+    let empty_msg = crate::i18n::tr_bi(
+        lang,
+        "完成对局并点击定级后显示评分趋势曲线",
+        "Finish and rate games to view your rating trend",
+    );
     ui.canvas(680, 96).pointer_events_none().paint(move |p| {
         let (w, h) = p.size();
         let pad_x = 38.0;
@@ -449,8 +456,7 @@ fn paint_rating_curve(
         }
         if pts.len() < 2 {
             let font = Font::ui(11.0);
-            let msg = "完成对局并点击定级后显示评分趋势曲线";
-            p.text(font, (pad_x + 12.0, h * 0.5 - 7.0), msg, text_color);
+            p.text(font, (pad_x + 12.0, h * 0.5 - 7.0), &empty_msg, text_color);
             return;
         }
         let min_r = pts.iter().copied().fold(f64::INFINITY, f64::min) - 30.0;

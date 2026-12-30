@@ -230,7 +230,12 @@ pub fn declare(
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
     // badukpan.py:1033-1036 / on_mouse_pos:150-162).
-    if !ctrl.selecting_roi && !ctrl.dojo.board_mode && !ctrl.edit.active && !ctrl.assessment.board_exam_active {
+    if !ctrl.selecting_roi
+        && !ctrl.dojo.board_mode
+        && !ctrl.edit.active
+        && !ctrl.assessment.board_exam_active
+        && ctrl.joseki.drill.is_none()
+    {
         let hovered_candidate =
             hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
         let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
@@ -275,7 +280,12 @@ pub fn declare(
     }
 
     // Mouse wheel: step the animated PV, else navigate Redo/Undo (P1-11).
-    if resp.hovered() && !ctrl.dojo.board_mode && !ctrl.edit.active && !ctrl.assessment.board_exam_active {
+    if resp.hovered()
+        && !ctrl.dojo.board_mode
+        && !ctrl.edit.active
+        && !ctrl.assessment.board_exam_active
+        && ctrl.joseki.drill.is_none()
+    {
         let scroll = ui.input().scroll;
         if scroll != 0.0 {
             if ctrl.animating_pv.is_some() {

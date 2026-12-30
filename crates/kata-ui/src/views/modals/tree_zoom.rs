@@ -102,8 +102,10 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     && let Some((px, py)) = ui.pointer()
                 {
                     let rect = canvas_resp.rect();
+                    let ox = ui.scroll_offset_x(&canvas_resp);
+                    let oy = ui.scroll_offset(&canvas_resp);
                     let dots = layout_scaled(&vm, ZOOM_PAD, ZOOM_STEP_X, ZOOM_STEP_Y, ZOOM_STONE);
-                    if let Some(dot) = hit_scaled(&dots, px - rect.x, py - rect.y)
+                    if let Some(dot) = hit_scaled(&dots, px - rect.x + ox, py - rect.y + oy)
                         && dot.node != ctrl.game.current
                     {
                         ctrl.dispatch(UserAction::JumpToNode(dot.node));
@@ -113,9 +115,11 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     && let Some((px, py)) = ui.pointer()
                 {
                     let rect = canvas_resp.rect();
+                    let ox = ui.scroll_offset_x(&canvas_resp);
+                    let oy = ui.scroll_offset(&canvas_resp);
                     let dots = layout_scaled(&vm, ZOOM_PAD, ZOOM_STEP_X, ZOOM_STEP_Y, ZOOM_STONE);
                     state.tree.set_menu_node(
-                        hit_scaled(&dots, px - rect.x, py - rect.y).map(|d| d.node),
+                        hit_scaled(&dots, px - rect.x + ox, py - rect.y + oy).map(|d| d.node),
                     );
                 }
                 if let Some(node) = state.tree.menu_node() {
@@ -169,6 +173,7 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                 }
 
                 let view_w = canvas_resp.rect().w;
+                let view_h = canvas_resp.rect().h;
                 if view_w > 1.0
                     && state.tree.zoom_last_scrolled() != Some(vm.current)
                     && let Some(dot) = layout_scaled(&vm, ZOOM_PAD, ZOOM_STEP_X, ZOOM_STEP_Y, ZOOM_STONE)
@@ -177,6 +182,9 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                 {
                     state.tree.set_zoom_last_scrolled(Some(vm.current));
                     ui.set_scroll_offset_x(&canvas_resp, (dot.x - view_w * 0.65).max(0.0));
+                    if view_h > 1.0 {
+                        ui.set_scroll_offset(&canvas_resp, (dot.y - view_h * 0.5).max(0.0));
+                    }
                 }
 
                 // Pinned footer outside scroll.

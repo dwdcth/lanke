@@ -294,23 +294,34 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         let mut enabled = state.modals.ogs.enabled;
                         ui.switch(&mut enabled, tr_ui(lang, "ogs:enabled"));
                         state.modals.ogs.enabled = enabled;
+                        let mut submit_cfg = false;
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "ogs:base_url")).selectable().text_sm().w(120.0);
-                            ui.text_input(&mut state.modals.ogs.base_url).w_fill().mono();
+                            submit_cfg |= ui
+                                .text_input(&mut state.modals.ogs.base_url)
+                                .w_fill()
+                                .mono()
+                                .submitted();
                         });
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "ogs:client_id")).selectable().text_sm().w(120.0);
-                            ui.text_input(&mut state.modals.ogs.client_id).w_fill().mono();
+                            submit_cfg |= ui
+                                .text_input(&mut state.modals.ogs.client_id)
+                                .w_fill()
+                                .mono()
+                                .submitted();
                         });
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "ogs:token_env")).selectable().text_sm().w(120.0);
-                            ui.text_input(&mut state.modals.ogs.token_env)
+                            submit_cfg |= ui
+                                .text_input(&mut state.modals.ogs.token_env)
                                 .w_fill()
                                 .mono()
-                                .placeholder("OGS_ACCESS_TOKEN");
+                                .placeholder("OGS_ACCESS_TOKEN")
+                                .submitted();
                         });
                         ui.row().w_fill().justify_end().children(|ui| {
-                            if ui.button(tr_ui(lang, "save")).small().clicked() {
+                            if submit_cfg || ui.button(tr_ui(lang, "save")).small().clicked() {
                                 let d = &state.modals.ogs;
                                 ctrl.dispatch(UserAction::UpdateOgsConfig(OgsConfig {
                                     enabled: d.enabled,

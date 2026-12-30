@@ -20,6 +20,7 @@ pub struct JosekiControllerState {
     pub drill_entered_draft: bool,
     pub drill_feedback: String,
     pub drill_hint_coord: Option<Coord>,
+    pub drill_last_wrong: bool,
     pub explore_mode: bool,
     pub explore_entered_draft: bool,
     pub explore_title: String,
@@ -42,6 +43,7 @@ impl Default for JosekiControllerState {
             drill_entered_draft: false,
             drill_feedback: String::new(),
             drill_hint_coord: None,
+            drill_last_wrong: false,
             explore_mode: false,
             explore_entered_draft: false,
             explore_title: String::new(),
@@ -315,11 +317,16 @@ impl AppController {
     }
 
     pub(crate) fn start_joseki_drill(&mut self, family: Option<String>) {
+        let lang = self.config.general.parsed_lang();
         let size = self.game.tree.board_size;
         let Some(session) =
             JosekiDrillSession::start(&self.joseki.index, family.as_deref(), size)
         else {
-            self.joseki.last_error = Some("未找到可用于闯关的定式序列".into());
+            self.joseki.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                "未找到可用于闯关的定式序列",
+                "No joseki sequence available for drill",
+            ));
             return;
         };
         self.dojo.board_mode = false;
@@ -327,11 +334,16 @@ impl AppController {
         self.joseki.explore_mode = false;
         self.joseki.explore_title.clear();
         self.joseki.drill_hint_coord = None;
+        self.joseki.drill_last_wrong = false;
         // Isolate the drill inside a Draft snapshot on a clean empty board so
         // drill moves never collide with or pollute the user's real game.
         if !self.game.is_in_draft() {
             if let Err(e) = self.game.enter_draft() {
-                self.joseki.last_error = Some(format!("无法进入隔离演练模式: {e}"));
+                self.joseki.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("无法进入隔离演练模式: {e}"),
+                    &format!("Failed to enter isolated drill mode: {e}"),
+                ));
                 return;
             }
             self.joseki.drill_entered_draft = true;
@@ -348,7 +360,11 @@ impl AppController {
         let name = session.family.clone();
         let total = session.sequence.len();
         self.joseki.drill = Some(session);
-        self.joseki.drill_feedback = format!("定式闯关开始：{name}（共 {total} 步，已隔离至空盘推演）");
+        self.joseki.drill_feedback = crate::i18n::tr_bi(
+            lang,
+            &format!("定式闯关开始：{name}（共 {total} 步，已隔离至空盘推演）"),
+            &format!("Joseki drill started: {name} ({total} moves on isolated board)"),
+        );
         self.joseki.last_error = None;
         self.after_board_change();
         self.bump_board();
@@ -356,6 +372,7 @@ impl AppController {
     }
 
     pub(crate) fn show_joseki_drill_hint(&mut self) {
+        let lang = self.config.general.parsed_lang();
         let Some((coord, _, label)) = self
             .joseki
             .drill
@@ -366,7 +383,12 @@ impl AppController {
         };
         let gtp = Move::play(self.game.next_player(), coord.x, coord.y).to_gtp();
         self.joseki.drill_hint_coord = Some(coord);
-        self.joseki.drill_feedback = format!("提示下一手：{gtp}（{label}）");
+        self.joseki.drill_last_wrong = false;
+        self.joseki.drill_feedback = crate::i18n::tr_bi(
+            lang,
+            &format!("提示下一手：{gtp}（{label}）"),
+            &format!("Next move hint: {gtp} ({label})"),
+        );
         self.bump_board();
     }
 
@@ -374,6 +396,7 @@ impl AppController {
         self.joseki.drill = None;
         self.joseki.drill_feedback.clear();
         self.joseki.drill_hint_coord = None;
+        self.joseki.drill_last_wrong = false;
         if self.joseki.drill_entered_draft {
             self.joseki.drill_entered_draft = false;
             if let Some(engine) = &self.engine {
@@ -392,11 +415,17 @@ impl AppController {
     }
 
     pub(crate) fn play_joseki_branch(&mut self, coord: Coord) {
+        let lang = self.config.general.parsed_lang();
         if let Some(mut drill) = self.joseki.drill.take() {
             match drill.step(coord) {
                 DrillOutcome::CorrectContinue { next_index, label } => {
                     self.joseki.drill_hint_coord = None;
-                    self.joseki.drill_feedback = format!("第 {next_index} 步正确：{label}");
+                    self.joseki.drill_last_wrong = false;
+                    self.joseki.drill_feedback = crate::i18n::tr_bi(
+                        lang,
+                        &format!("第 {next_index} 步正确：{label}"),
+                        &format!("Step {next_index} correct: {label}"),
+                    );
                     self.joseki.drill = Some(drill);
                     self.play_intersection(coord);
                 }
@@ -405,8 +434,12 @@ impl AppController {
                     mistakes,
                 } => {
                     self.joseki.drill_hint_coord = None;
-                    self.joseki.drill_feedback =
-                        format!("闯关完成！共 {moves_played} 步，失误 {mistakes} 次。");
+                    self.joseki.drill_last_wrong = false;
+                    self.joseki.drill_feedback = crate::i18n::tr_bi(
+                        lang,
+                        &format!("闯关完成！共 {moves_played} 步，失误 {mistakes} 次。"),
+                        &format!("Drill complete! {moves_played} moves, {mistakes} mistake(s)."),
+                    );
                     self.joseki.drill = Some(drill);
                     self.play_intersection(coord);
                 }
@@ -414,7 +447,12 @@ impl AppController {
                     let next = self.game.next_player();
                     let gtp = Move::play(next, expected.x, expected.y).to_gtp();
                     self.joseki.drill_hint_coord = Some(expected);
-                    self.joseki.drill_feedback = format!("偏离定式：提示正着在 {gtp}（{hint}）");
+                    self.joseki.drill_last_wrong = true;
+                    self.joseki.drill_feedback = crate::i18n::tr_bi(
+                        lang,
+                        &format!("偏离定式：提示正着在 {gtp}（{hint}）"),
+                        &format!("Off joseki: expected {gtp} ({hint})"),
+                    );
                     self.joseki.drill = Some(drill);
                     self.bump_board();
                 }

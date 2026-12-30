@@ -19,6 +19,12 @@ use super::DLG_BATTLE_CARD;
 /// Unconditionally polled save-file dialog key for exporting the battle card PNG.
 pub const FD_EXPORT_BATTLE_CARD: &str = "export-battle-card";
 
+#[derive(Debug, Clone, Default)]
+pub struct BattleCardCache {
+    pub key: Option<(u64, u64, u64)>,
+    pub snapshot: Option<BattleCardSnapshot>,
+}
+
 pub fn battle_card_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
     let t = ui.theme();
@@ -27,7 +33,16 @@ pub fn battle_card_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
         .size(720.0)
         .title(tr_ui(lang, "battle_card:title"))
         .children(|ui| {
-            let snap = ctrl.build_battle_card_snapshot();
+            let cache_key = (ctrl.game.game_gen, ctrl.board_rev, ctrl.tree_analysis_rev);
+            if state.modals.battle_card_cache.key != Some(cache_key)
+                || state.modals.battle_card_cache.snapshot.is_none()
+            {
+                state.modals.battle_card_cache.snapshot = Some(ctrl.build_battle_card_snapshot());
+                state.modals.battle_card_cache.key = Some(cache_key);
+            }
+            let Some(snap) = state.modals.battle_card_cache.snapshot.clone() else {
+                return;
+            };
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
                     render_battle_card_body(ui, &snap, lang);

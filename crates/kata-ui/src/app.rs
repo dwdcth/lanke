@@ -882,6 +882,10 @@ impl KataApp {
             || self.controller.fox.downloading
             || self.controller.records.db_importing
             || self.controller.records.db_location_busy
+            || self.controller.records.translating
+            || self.ui.modals.settings.download.running
+            || self.controller.assessment.scan.active
+            || self.controller.records.l2_backfill.active
         {
             // M5-52 / Phase A: steady frame cadence for contribute, coach stream,
             // diagnostics & manual update checks.

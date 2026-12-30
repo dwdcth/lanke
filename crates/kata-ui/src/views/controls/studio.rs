@@ -650,7 +650,12 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 kata_core::ReviewRating::Easy,
             ] {
                 ui.key(format!("st-dojo-rate-{}", rating.label_zh()), |ui| {
-                    if ui.button(rating.label_zh()).small().clicked() {
+                    if ui
+                        .button(rating.label_zh())
+                        .small()
+                        .disabled(ctrl.dojo.rated_this_attempt)
+                        .clicked()
+                    {
                         ctrl.dispatch(UserAction::RateDojoProblem(rating));
                     }
                 });
@@ -678,7 +683,7 @@ fn joseki_drill_banner(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     let feedback = ctrl.joseki.drill_feedback.clone();
     let fb_col = if completed {
         t.success
-    } else if feedback.contains("偏离") {
+    } else if ctrl.joseki.drill_last_wrong {
         t.danger
     } else {
         t.accent

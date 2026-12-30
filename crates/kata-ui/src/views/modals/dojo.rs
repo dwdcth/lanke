@@ -25,6 +25,7 @@ pub const FD_DOJO_DB_IMPORT: &str = "dojo-db-import";
 pub struct DojoDraft {
     pub topic_filter: usize,
     pub coord_input: String,
+    pub coord_error: Option<String>,
     pub selected_row: Option<usize>,
 }
 
@@ -52,8 +53,18 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 }
 
                 let (_, win_h) = ui.window_size();
+                let mut extra_h: f32 = 0.0;
+                if ctrl.dojo.board_mode {
+                    extra_h += 28.0;
+                }
+                if ctrl.dojo.judging {
+                    extra_h += 28.0;
+                }
+                if ctrl.dojo.last_error.is_some() {
+                    extra_h += 24.0;
+                }
                 let use_flex = ctrl.dojo.active_problem.is_none()
-                    && (win_h - 360.0) >= 200.0
+                    && (win_h - 360.0 - extra_h) >= 200.0
                     && (!ctrl.dojo.use_db_source || ctrl.dojo.db_packs.len() <= 20);
                 if use_flex {
                     ui.column().w_fill().h_fill().gap(8).children(|ui| {
@@ -68,11 +79,19 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 // Pinned close footer outside scroll.
                 ui.row().w_fill().justify_end().children(|ui| {
                     if ui.button(tr_ui(lang, "close")).clicked() {
+                        state.modals.dojo.coord_input.clear();
+                        state.modals.dojo.coord_error = None;
+                        state.modals.dojo.selected_row = None;
                         ui.close_dialog(DLG_DOJO);
                     }
                 });
             });
         });
+    if ui.dialog_dismissed(DLG_DOJO) {
+        state.modals.dojo.coord_input.clear();
+        state.modals.dojo.coord_error = None;
+        state.modals.dojo.selected_row = None;
+    }
 }
 
 fn dojo_sheet_body(
@@ -106,7 +125,9 @@ fn dojo_sheet_body(
                                 .clicked()
                             {
                                 ctrl.dispatch(UserAction::StartDueDbDojoReview);
-                                if ctrl.dojo.board_mode {
+                                if ctrl.dojo.db_total_matching > 0
+                                    || !ctrl.dojo.db_page_items.is_empty()
+                                {
                                     ui.close_dialog(DLG_DOJO);
                                 }
                             }
@@ -445,7 +466,11 @@ fn dojo_sheet_body(
                         {
                             let entering = !ctrl.dojo.board_mode;
                             ctrl.dispatch(UserAction::SetDojoBoardMode(entering));
-                            if entering && ctrl.dojo.board_mode {
+                            if entering
+                                && (ctrl.dojo.active_problem.is_some()
+                                    || !ctrl.dojo.problems.is_empty()
+                                    || !ctrl.dojo.db_page_items.is_empty())
+                            {
                                 ui.close_dialog(DLG_DOJO);
                             }
                         }
@@ -465,7 +490,7 @@ fn dojo_sheet_body(
                             .clicked()
                         {
                             ctrl.dispatch(UserAction::StartDueDojoReview);
-                            if ctrl.dojo.board_mode {
+                            if !ctrl.dojo.problems.is_empty() {
                                 ui.close_dialog(DLG_DOJO);
                             }
                         }
@@ -843,12 +868,16 @@ fn dojo_sheet_body(
                             }
 
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                let prev_coord = state.modals.dojo.coord_input.clone();
                                 let coord_sub = ui
                                     .text_input(&mut state.modals.dojo.coord_input)
                                     .w(120.0)
                                     .mono()
                                     .placeholder(tr_ui(lang, "dojo:move_placeholder"))
                                     .submitted();
+                                if state.modals.dojo.coord_input != prev_coord {
+                                    state.modals.dojo.coord_error = None;
+                                }
                                 if coord_sub
                                     || ui.button(tr_ui(lang, "dojo:submit_move")).small().clicked()
                                 {
@@ -857,7 +886,14 @@ fn dojo_sheet_body(
                                         && let Some(coord) = mv.coords
                                     {
                                         state.modals.dojo.coord_input.clear();
+                                        state.modals.dojo.coord_error = None;
                                         ctrl.dispatch(UserAction::PlayDojoMove(coord));
+                                    } else if !raw.is_empty() {
+                                        state.modals.dojo.coord_error = Some(crate::i18n::tr_bi(
+                                            lang,
+                                            &format!("无效坐标：{raw}（示例：D4）"),
+                                            &format!("Invalid coordinate: {raw} (e.g. D4)"),
+                                        ));
                                     }
                                 }
                                 if ui
@@ -907,11 +943,12 @@ fn dojo_sheet_body(
                                         .clicked()
                                 {
                                     ctrl.dispatch(UserAction::SetDojoBoardMode(true));
-                                    if ctrl.dojo.board_mode {
-                                        ui.close_dialog(DLG_DOJO);
-                                    }
+                                    ui.close_dialog(DLG_DOJO);
                                 }
                             });
+                            if let Some(err) = state.modals.dojo.coord_error.clone() {
+                                ui.text(err).selectable().text_size(11.0).text_color(t.danger);
+                            }
 
                             if let Some(verdict) = ctrl.dojo.last_verdict.clone() {
                                 let (badge, col, note) = match verdict {
@@ -944,7 +981,12 @@ fn dojo_sheet_body(
                                     ReviewRating::Easy,
                                 ] {
                                     ui.key(format!("dojo-rate-{}", rating.label_zh()), |ui| {
-                                        if ui.button(rating.label_zh()).small().clicked() {
+                                        if ui
+                                            .button(rating.label_zh())
+                                            .small()
+                                            .disabled(ctrl.dojo.rated_this_attempt)
+                                            .clicked()
+                                        {
                                             ctrl.dispatch(UserAction::RateDojoProblem(rating));
                                         }
                                     });

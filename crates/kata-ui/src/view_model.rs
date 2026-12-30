@@ -587,25 +587,29 @@ impl BoardViewModel {
         // moves' own player tags. M8-28: capped at `general.anim_pv_moves`
         // (0 disables the preview entirely, like upstream). M8-31: pass moves
         // are kept (`coord == None`) and painted as off-board badges.
-        let pv_preview = ctrl
-            .animating_pv
-            .as_ref()
-            .map(|pv| {
-                pv.iter()
-                    .take((ctrl.pv_index + 1).min(ctrl.config.general.anim_pv_moves))
-                    .enumerate()
-                    .map(|(i, mv)| PvStone {
-                        coord: mv.coords,
-                        color: mv.player,
-                        number: i + 1,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let pv_preview = if ctrl.assessment.board_exam_active {
+            Vec::new()
+        } else {
+            ctrl.animating_pv
+                .as_ref()
+                .map(|pv| {
+                    pv.iter()
+                        .take((ctrl.pv_index + 1).min(ctrl.config.general.anim_pv_moves))
+                        .enumerate()
+                        .map(|(i, mv)| PvStone {
+                            coord: mv.coords,
+                            color: mv.player,
+                            number: i + 1,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         let next = game.next_player();
 
-        // Hints are suppressed while the policy heatmap is up (badukpan.py:909).
-        let candidates = if overlays.hints && !overlays.policy {
+        // Hints are suppressed while the policy heatmap is up (badukpan.py:909)
+        // or during an active Joseki drill (so the top candidate does not spoil the answer).
+        let candidates = if overlays.hints && !overlays.policy && ctrl.joseki.drill.is_none() {
             candidate_views(ctrl, 10)
         } else {
             Vec::new()

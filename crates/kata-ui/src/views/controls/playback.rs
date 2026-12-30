@@ -117,6 +117,32 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 .muted();
             return;
         }
+        if ctrl.assessment.board_exam_active {
+            badge_pill(
+                ui,
+                &crate::i18n::tr_bi(lang, "水平测评", "Assessment"),
+                t.accent,
+                t.foreground,
+            );
+            if ui
+                .button(tr_ui(lang, "rotate"))
+                .small()
+                .ghost()
+                .tooltip(sc(SA::RotateBoard))
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::RotateBoard);
+            }
+            if ui
+                .button(tr_ui(lang, "assess:exit_exam"))
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ExitAssessmentExam);
+            }
+            return;
+        }
         if ctrl.dojo.board_mode {
             badge_pill(ui, &tr_ui(lang, "dojo:studio_badge"), t.accent, t.foreground);
             if ui.button(tr_ui(lang, "dojo:reset")).small().ghost().clicked() {

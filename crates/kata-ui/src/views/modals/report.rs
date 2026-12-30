@@ -13,9 +13,16 @@ use crate::i18n::{tr_key, tr_ui};
 use super::DLG_REPORT;
 
 /// Depth tab: 0 = all, 1 = opening, 2 = midgame, 3 = endgame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ReportState {
     pub depth_tab: usize,
+    cached_key: Option<(u64, u64, u64, usize)>,
+    cached_data: Option<(
+        kata_ai::GameReport,
+        Vec<kata_ai::AnnotatedMove>,
+        kata_ai::SkillRadar,
+        kata_ai::SkillRadar,
+    )>,
 }
 
 pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -23,28 +30,46 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
     ui.dialog(DLG_REPORT)
         .title(tr_key(lang, "analysis:report"))
         .children(|ui| {
-            // Depth filter -> the report is regenerated per tab.
-            let size = ctrl.game.tree.board_size;
-            let depth_filter = match state.modals.report.depth_tab {
-                1 => Some(kata_ai::depth_filter_from_fractions(size, 0.0, 0.14)),
-                2 => Some(kata_ai::depth_filter_from_fractions(size, 0.14, 0.4)),
-                3 => Some(kata_ai::depth_filter_from_fractions(size, 0.4, 10.0)),
-                _ => None,
+            // Depth filter -> cached by (game_gen, board_rev, tree_analysis_rev, depth_tab)
+            // so hover animations do not rescan the whole game tree every frame.
+            let cache_key = (
+                ctrl.game.game_gen,
+                ctrl.board_rev,
+                ctrl.tree_analysis_rev,
+                state.modals.report.depth_tab,
+            );
+            if state.modals.report.cached_key != Some(cache_key)
+                || state.modals.report.cached_data.is_none()
+            {
+                let size = ctrl.game.tree.board_size;
+                let depth_filter = match state.modals.report.depth_tab {
+                    1 => Some(kata_ai::depth_filter_from_fractions(size, 0.0, 0.14)),
+                    2 => Some(kata_ai::depth_filter_from_fractions(size, 0.14, 0.4)),
+                    3 => Some(kata_ai::depth_filter_from_fractions(size, 0.4, 10.0)),
+                    _ => None,
+                };
+                let report = kata_ai::generate_game_report(
+                    &ctrl.game,
+                    &ctrl.config.trainer.eval_thresholds,
+                    depth_filter,
+                );
+                let annotations = kata_ai::annotate_game(
+                    &ctrl.game.tree,
+                    &kata_ai::AnnotationThresholds::default(),
+                );
+                let radar_b =
+                    kata_ai::compute_skill_radar(&report, kata_core::Color::Black, &annotations);
+                let radar_w =
+                    kata_ai::compute_skill_radar(&report, kata_core::Color::White, &annotations);
+                state.modals.report.cached_key = Some(cache_key);
+                state.modals.report.cached_data = Some((report, annotations, radar_b, radar_w));
+            }
+            let Some((report, annotations, radar_b, radar_w)) =
+                state.modals.report.cached_data.clone()
+            else {
+                return;
             };
-            let report = kata_ai::generate_game_report(
-                &ctrl.game,
-                &ctrl.config.trainer.eval_thresholds,
-                depth_filter,
-            );
             let thresholds = &report.thresholds;
-            let annotations = kata_ai::annotate_game(
-                &ctrl.game.tree,
-                &kata_ai::AnnotationThresholds::default(),
-            );
-            let radar_b =
-                kata_ai::compute_skill_radar(&report, kata_core::Color::Black, &annotations);
-            let radar_w =
-                kata_ai::compute_skill_radar(&report, kata_core::Color::White, &annotations);
             // M9-19: tier dots follow the trainer eval palette so the
             // red-green colourblind theme recolors them too.
             let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
@@ -253,6 +278,7 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .icon(cpui::IconName::FileText)
                         .clicked()
                     {
+                        ui.close_dialog(DLG_REPORT);
                         state.modals.request(super::ModalId::BattleCard);
                     }
                     if ui.button(tr_ui(lang, "close")).primary().clicked() {

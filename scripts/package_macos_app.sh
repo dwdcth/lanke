@@ -74,8 +74,11 @@ for required in "$CONTENTS/Info.plist" "$CONTENTS/PkgInfo" "$RES_DIR/AppIcon.icn
 done
 
 mkdir -p "$MACOS_DIR" "$RES_DIR"
-cp -f "$BIN" "$MACOS_DIR/lanke"
-chmod 755 "$MACOS_DIR/lanke"
+TMP_BIN="$MACOS_DIR/.lanke.tmp.$$"
+rm -f "$TMP_BIN"
+cp "$BIN" "$TMP_BIN"
+chmod 755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$MACOS_DIR/lanke"
 
 if [[ "$AUDIT" -eq 1 ]]; then
     AUDITOR="${HOME}/.agents/skills/rust-cross-compile/scripts/audit_binary.py"
@@ -137,3 +140,4 @@ du -sh "$OUT" "$MACOS_DIR/lanke"
 if [[ -d "$DEST_DB" ]]; then
     du -sh "$DEST_DB"
 fi
+touch "$OUT" "$CONTENTS" "$MACOS_DIR" "$RES_DIR"

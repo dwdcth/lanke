@@ -996,6 +996,7 @@ impl AppController {
             UserAction::StartDueDbDojoReview => self.start_due_db_dojo_review(),
             UserAction::SetDbFilterOpening(op) => {
                 self.records.db_filter_opening = op;
+                self.records.db_page = 0;
                 self.refresh_db();
             }
             UserAction::SetDbPlayerStyleFilters {
@@ -2014,6 +2015,8 @@ fn blocked_during_dojo_board(action: &UserAction) -> bool {
             | UserAction::ReAnalyzeGame { .. }
             | UserAction::SelectRoi(_)
             | UserAction::ToggleInsertMode
+            | UserAction::ToggleEditMode
+            | UserAction::ToggleMode
             | UserAction::PlayPvSequence(_)
             | UserAction::RequestTerminalScore
             | UserAction::RequestProgressiveHint
@@ -2052,6 +2055,8 @@ fn blocked_during_joseki_drill(action: &UserAction) -> bool {
             | UserAction::ReAnalyzeGame { .. }
             | UserAction::SelectRoi(_)
             | UserAction::ToggleInsertMode
+            | UserAction::ToggleEditMode
+            | UserAction::ToggleMode
             | UserAction::PlayPvSequence(_)
             | UserAction::RequestTerminalScore
             | UserAction::RequestProgressiveHint

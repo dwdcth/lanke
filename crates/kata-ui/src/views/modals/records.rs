@@ -56,6 +56,7 @@ pub struct RecordsDraft {
     pub player_search: String,
     pub bind_alias_draft: String,
     pub selected_player_row: Option<usize>,
+    pub selected_player_recent_row: Option<usize>,
     pub player_search_dirty_since: Option<std::time::Instant>,
     pub show_db_manager: bool,
 }
@@ -86,6 +87,7 @@ impl RecordsDraft {
         self.player_search.clear();
         self.bind_alias_draft.clear();
         self.selected_player_row = None;
+        self.selected_player_recent_row = None;
         self.player_search_dirty_since = None;
         self.show_db_manager = false;
         self.tab = 0;
@@ -258,6 +260,18 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     && !ctrl.records.legacy_migrated_done
                 {
                     extra_banners_h += 44.0;
+                }
+                if ctrl.records.last_error.is_some() {
+                    extra_banners_h += 36.0;
+                }
+                if state.modals.records.tab == 2 {
+                    extra_banners_h += 24.0; // fox:disclaimer
+                    if ctrl.fox.last_error.is_some() {
+                        extra_banners_h += 36.0;
+                    }
+                    if ctrl.fox.downloading {
+                        extra_banners_h += 32.0;
+                    }
                 }
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     let prev_search = state.modals.records.search.clone();
@@ -591,15 +605,17 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                         .unwrap_or(r.as_str())
                                         .to_string();
                                     let active = !is_default && cur_dir == p;
-                                    let btn = ui.button(label).small();
-                                    let clicked = if active {
-                                        btn.primary().disabled(is_busy).clicked()
-                                    } else {
-                                        btn.ghost().disabled(is_busy).clicked()
-                                    };
-                                    if clicked && !active {
-                                        open_recent = Some(p);
-                                    }
+                                    ui.key(format!("rec-dir-{r}"), |ui| {
+                                        let btn = ui.button(label).small();
+                                        let clicked = if active {
+                                            btn.primary().disabled(is_busy).clicked()
+                                        } else {
+                                            btn.ghost().disabled(is_busy).clicked()
+                                        };
+                                        if clicked && !active {
+                                            open_recent = Some(p);
+                                        }
+                                    });
                                 }
                             });
                         }
@@ -752,6 +768,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 if switched {
                     state.modals.records.tab = tab;
                     state.modals.records.selected_library = None;
+                    state.modals.records.player_search_dirty_since = None;
                     state.modals.records.confirm_purge_db_id = None;
                     state.modals.records.confirm_empty_db_trash = false;
                     if tab == 4 && ctrl.records.db_players.is_empty() {
@@ -773,11 +790,13 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 "#{} {} ({}C/{}B)",
                                 ed.edition_id, ed.source_label, ed.comment_count, ed.branch_count
                             );
-                            let btn = ui.button(lbl).small();
-                            let clicked = if is_cur { btn.primary().clicked() } else { btn.clicked() };
-                            if clicked && !is_cur {
-                                switch_to = Some(ed.edition_id);
-                            }
+                            ui.key(format!("ed-sw-{}", ed.edition_id), |ui| {
+                                let btn = ui.button(lbl).small();
+                                let clicked = if is_cur { btn.primary().clicked() } else { btn.clicked() };
+                                if clicked && !is_cur {
+                                    switch_to = Some(ed.edition_id);
+                                }
+                            });
                         }
                     });
                     if let Some(ed_id) = switch_to {
@@ -794,10 +813,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             && state.modals.records.editing_name.is_none()
                             && (win_h - 490.0 - extra_banners_h) >= 180.0
                     }
-                    4 => {
-                        ctrl.records.db_selected_player.is_none()
-                            && (win_h - 440.0 - extra_banners_h) >= 180.0
-                    }
+                    4 => (win_h - 440.0 - extra_banners_h) >= 180.0,
                     2 => (win_h - 420.0 - extra_banners_h) >= 180.0,
                     1 => !both_trashes && (win_h - 330.0 - extra_banners_h) >= 180.0,
                     _ => false,
@@ -821,6 +837,10 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 });
             });
         });
+    if ui.dialog_dismissed(DLG_RECORDS) {
+        state.modals.records.search_dirty_since = None;
+        state.modals.records.player_search_dirty_since = None;
+    }
 }
 
 fn records_tab_body(
@@ -938,10 +958,10 @@ fn records_tab_body(
                                 let item = &trash[idx];
                                 row.cell(|ui| {
                                     ui.key(format!("tr-name-{}", item.name), |ui| {
-                                        ui.text(item.name.clone()).selectable().text_sm().mono().truncate();
+                                        ui.text(item.name.clone()).text_sm().mono().truncate();
                                     });
                                 });
-                                row.text(format_file_size(item.size_bytes)).selectable()
+                                row.text(format_file_size(item.size_bytes))
                                     .text_sm()
                                     .mono()
                                     .muted();
@@ -2109,8 +2129,19 @@ fn db_players_tab(
             .table(&columns, players.len())
             .row_height(row_h)
             .selected(&mut selected);
-        let tbl = if flex_table {
+        let tbl = if flex_table && ctrl.records.db_selected_player.is_none() {
             tbl.h_fill()
+        } else if flex_table {
+            // Keep the table in the exact same parent `ui.column()` container
+            // when a player detail card opens so `ui.table` never changes `Id`
+            // mid-double-click.
+            let table_h = adaptive_table_h(
+                players.len(),
+                row_h,
+                (win_h * 0.25).clamp(150.0, 220.0),
+                140.0,
+            );
+            tbl.h(table_h)
         } else {
             let avail_h = if ctrl.records.db_selected_player.is_none() {
                 (win_h - 520.0).clamp(180.0, 340.0)
@@ -2178,6 +2209,7 @@ fn db_players_tab(
     }
 
     if let Some(pid) = pending_select {
+        state.modals.records.selected_player_recent_row = None;
         ctrl.dispatch(UserAction::SelectDbPlayer(Some(pid)));
     }
     if let Some(pid) = pending_compare {
@@ -2217,6 +2249,25 @@ fn db_players_tab(
 
     // Selected player 6-axis style radar card + alias binding.
     if let Some(prof) = ctrl.records.db_selected_profile.clone() {
+        if flex_table {
+            ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                db_selected_player_card(ui, ctrl, state, lang, &players, &prof);
+            });
+        } else {
+            db_selected_player_card(ui, ctrl, state, lang, &players, &prof);
+        }
+    }
+}
+
+fn db_selected_player_card(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: kata_core::Lang,
+    players: &[kata_db::PlayerListEntry],
+    prof: &kata_db::PlayerStyleProfile,
+) {
+        let t = ui.theme();
         let name = ctrl
             .records
             .db
@@ -2742,7 +2793,11 @@ fn db_players_tab(
                 ];
                 let row_h = 30.0;
                 let tbl_h = ((recent.len() as f32) * row_h + 32.0).clamp(92.0, 220.0);
-                let mut recent_sel: Option<usize> = None;
+                let mut recent_sel = state
+                    .modals
+                    .records
+                    .selected_player_recent_row
+                    .filter(|&i| i < recent.len());
                 let recent_resp = ui
                     .table(&cols, recent.len())
                     .h(tbl_h)
@@ -2794,6 +2849,7 @@ fn db_players_tab(
                             });
                         });
                     });
+                state.modals.records.selected_player_recent_row = recent_sel;
                 if pending_open_recent.is_none()
                     && let Some(idx) = recent_resp.activated()
                     && let Some(item) = recent.get(idx)
@@ -2816,7 +2872,6 @@ fn db_players_tab(
             state.modals.records.selected_library = None;
             ctrl.dispatch(UserAction::FilterDbByPlayer(Some(pid)));
         }
-    }
 }
 
 fn db_trash_section(

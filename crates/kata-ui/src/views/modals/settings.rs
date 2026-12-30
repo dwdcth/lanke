@@ -475,17 +475,20 @@ fn path_row(
     placeholder: &str,
     status: &(String, bool),
     lang: Lang,
-) {
+) -> bool {
     let t = ui.theme();
     let label_w = if lang.is_cjk() { 88.0 } else { 104.0 };
     let (status_label, ok) = status;
+    let mut submitted = false;
     ui.row().gap(8).w_fill().items_center().children(|ui| {
         ui.text(label).selectable().text_sm().w(label_w);
         let mut buffer = value.clone();
-        ui.text_input(&mut buffer)
+        submitted = ui
+            .text_input(&mut buffer)
             .w_fill()
             .mono()
-            .placeholder(placeholder);
+            .placeholder(placeholder)
+            .submitted();
         if ui.button(tr_ui(lang, "browse")).small().clicked() {
             ui.show_file_dialog(
                 fd_key,
@@ -500,6 +503,7 @@ fn path_row(
         crate::cpui_compat::badge_pill(ui, status_label, dot, fg);
         *value = buffer;
     });
+    submitted
 }
 
 fn format_mb(bytes: u64) -> String {
@@ -708,15 +712,18 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 if changed {
                     draft.backend = backend;
                 }
+                let mut submit_save = false;
                 match draft.backend {
                     1 => {
                         let mut url = draft.remote_url.clone();
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
                             ui.text(tr_ui(lang, "remote_url")).selectable().text_sm().w(lw);
-                            ui.text_input(&mut url)
+                            submit_save |= ui
+                                .text_input(&mut url)
                                 .w_fill()
                                 .mono()
-                                .placeholder("ws://…");
+                                .placeholder("ws://…")
+                                .submitted();
                         });
                         draft.remote_url = url;
                     }
@@ -724,7 +731,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         let mut cmd = draft.altcommand.clone();
                         ui.row().gap(8).w_fill().items_center().children(|ui| {
                             ui.text(tr_ui(lang, "custom_cmd")).selectable().text_sm().w(lw);
-                            ui.text_input(&mut cmd).w_fill().mono();
+                            submit_save |= ui.text_input(&mut cmd).w_fill().mono().submitted();
                         });
                         draft.altcommand = cmd;
                     }
@@ -844,7 +851,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         // clips on short windows.
                         ui.scroll().w_fill().max_h(430.0).gap(8).children(|ui| {
                             let kg_status = katago_path_status(&draft.katago, lang);
-                            path_row(
+                            submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "katago_bin"),
                                 &mut draft.katago,
@@ -855,7 +862,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             );
                             let model_status =
                                 file_path_status(&draft.model, &["KATAGO_MODEL"], lang);
-                            path_row(
+                            submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "model"),
                                 &mut draft.model,
@@ -866,7 +873,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             );
                             let human_status =
                                 file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"], lang);
-                            path_row(
+                            submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "human_model"),
                                 &mut draft.human_model,
@@ -877,7 +884,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             );
                             let cfg_status =
                                 file_path_status(&draft.config_path, &["KATAGO_CONFIG"], lang);
-                            path_row(
+                            submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "config_file"),
                                 &mut draft.config_path,
@@ -1103,10 +1110,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         cancelled = true;
                         ui.close_dialog(DLG_ENGINE);
                     }
-                    if ui
-                        .button(tr_ui(lang, "save_and_restart"))
-                        .primary()
-                        .clicked()
+                    if submit_save
+                        || ui
+                            .button(tr_ui(lang, "save_and_restart"))
+                            .primary()
+                            .clicked()
                     {
                         let draft = draft.clone();
                         let mut config = kata_core::EngineConfig {
@@ -1205,6 +1213,9 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 }
             }
         });
+    if ui.dialog_dismissed(DLG_ENGINE) {
+        state.modals.settings.engine = EngineDraft::default();
+    }
 }
 
 fn localize_choice_label(lang: Lang, raw: &str) -> String {

@@ -24,6 +24,7 @@ pub struct ShortcutsDraft {
     /// 0 = All, 1 = Training, 2 = Coach, 3 = Navigation, 4 = Analysis, 5 = File & Popups.
     pub category_filter: usize,
     pub recording_id: Option<&'static str>,
+    pub record_error: Option<String>,
 }
 
 impl ShortcutsDraft {
@@ -33,6 +34,7 @@ impl ShortcutsDraft {
             search: String::new(),
             category_filter: 0,
             recording_id: None,
+            record_error: None,
         }
     }
 }
@@ -46,16 +48,12 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     let t = ui.theme();
     let is_open = ui.is_dialog_open(DLG_SHORTCUTS);
 
-    // Live key capture while recording (handled before declaring controls).
-    // Use `take_key(Key::Escape)` so cancelling recording does not also close
-    // the Shortcuts sheet (CPUI's modal Escape handler inspects raw input).
-    if is_open && let Some(rec_id) = state.modals.shortcuts.recording_id {
-        if ui.take_key(Key::Escape) {
-            state.modals.shortcuts.recording_id = None;
-        } else if let Some(text) = ui.input().shortcuts.iter().find_map(|sc| sc.to_text()) {
-            state.modals.shortcuts.overrides.insert(rec_id.to_string(), text);
-            state.modals.shortcuts.recording_id = None;
-        }
+    // Live key capture runs AFTER the search input is rendered so typing into
+    // the search box is never hijacked as a shortcut binding.
+    let mut pending_capture: Option<&'static str> = None;
+    let mut pending_cancel_record = false;
+    if is_open && state.modals.shortcuts.recording_id.is_some() && ui.take_key(Key::Escape) {
+        pending_cancel_record = true;
     }
 
     ui.sheet(DLG_SHORTCUTS)
@@ -65,11 +63,45 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 // Toolbar: search + category filter.
+                let mut search_focused = false;
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.text_input(&mut state.modals.shortcuts.search)
+                    let resp = ui
+                        .text_input(&mut state.modals.shortcuts.search)
                         .w_fill()
-                        .placeholder(tr_ui(lang, "shortcuts:search_hint"));
+                        .placeholder(tr_ui(lang, "shortcuts:search_hint"))
+                        .response();
+                    search_focused = resp.focused();
                 });
+                if is_open
+                    && !pending_cancel_record
+                    && !search_focused
+                    && let Some(rec_id) = state.modals.shortcuts.recording_id
+                    && let Some(text) = ui.input().shortcuts.iter().find_map(|sc| sc.to_text())
+                {
+                    let lower = text.trim().to_ascii_lowercase();
+                    let reserved_bare = matches!(
+                        lower.as_str(),
+                        "escape" | "esc" | "enter" | "return" | "tab" | "backspace" | "delete"
+                    );
+                    if reserved_bare {
+                        state.modals.shortcuts.record_error = Some(crate::i18n::tr_bi(
+                            lang,
+                            &format!("保留键 {text} 不可绑定，请按其他按键或组合键"),
+                            &format!("Reserved key {text} cannot be bound; press another key"),
+                        ));
+                    } else {
+                        state.modals.shortcuts.overrides.insert(rec_id.to_string(), text);
+                        state.modals.shortcuts.recording_id = None;
+                        state.modals.shortcuts.record_error = None;
+                    }
+                }
+                if pending_cancel_record {
+                    state.modals.shortcuts.recording_id = None;
+                    state.modals.shortcuts.record_error = None;
+                }
+                if let Some(err) = state.modals.shortcuts.record_error.clone() {
+                    ui.text(err).selectable().text_sm().text_color(t.danger);
+                }
                 let mut cat = state.modals.shortcuts.category_filter;
                 if ui.segmented(&mut cat).small().w_fill().children(|g| {
                     g.item(0, tr_ui(lang, "shortcuts:cat_all"));
@@ -246,7 +278,7 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                                     .small()
                                     .clicked()
                                 {
-                                    state.modals.shortcuts.recording_id = Some(spec.id);
+                                    pending_capture = Some(spec.id);
                                 }
                                 if ui
                                     .button(tr_ui(lang, "shortcuts:clear"))
@@ -287,6 +319,7 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     {
                         state.modals.shortcuts.overrides.clear();
                         state.modals.shortcuts.recording_id = None;
+                        state.modals.shortcuts.record_error = None;
                     }
                     ui.spacer();
                     if ui.button(tr_ui(lang, "close")).clicked() {
@@ -296,10 +329,18 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     if ui.button(tr_ui(lang, "save")).primary().clicked() {
                         let map = state.modals.shortcuts.overrides.clone();
                         state.modals.shortcuts.recording_id = None;
+                        state.modals.shortcuts.record_error = None;
                         ctrl.dispatch(UserAction::UpdateShortcuts(map));
                         ui.close_dialog(DLG_SHORTCUTS);
                     }
                 });
+                if let Some(id) = pending_capture {
+                    state.modals.shortcuts.recording_id = Some(id);
+                    state.modals.shortcuts.record_error = None;
+                }
             });
         });
+    if ui.dialog_dismissed(DLG_SHORTCUTS) {
+        sync_from_config(ctrl, state);
+    }
 }

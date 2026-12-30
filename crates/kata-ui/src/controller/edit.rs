@@ -138,6 +138,13 @@ impl AppController {
             self.set_status_bi("贡献模式已锁定", "Locked while contributing");
             return true;
         }
+        if self.assessment.board_exam_active {
+            self.set_status_bi(
+                "当前处于水平测评作答模式，请先完成或退出测评",
+                "In assessment exam mode; finish or exit exam first",
+            );
+            return true;
+        }
         false
     }
 

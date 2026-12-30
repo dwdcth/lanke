@@ -291,9 +291,7 @@ impl AppController {
             self.set_status(self.ogs_lock_message());
             return;
         }
-        self.clear_pending_ai();
-        self.pondering = false;
-        self.selfplaying = false;
+        self.suspend_main_game_background();
         self.edit.active = false;
         self.dojo.board_mode = false;
         self.joseki.drill = None;
@@ -528,6 +526,7 @@ impl AppController {
             .unwrap_or(0.0);
 
         let mut record_res: Option<AssessmentItemResult> = None;
+        let lang = self.config.general.parsed_lang();
         let mut wrong_to_push: Option<DojoProblem> = None;
         let mut query_choice_coord: Option<Coord> = None;
 
@@ -560,7 +559,11 @@ impl AppController {
                         *board = self.game.board.clone();
                         *solved = true;
                         let score = if *tries == 0 { 1.0 } else { 0.35 };
-                        *feedback = format!("正解！{note_zh}");
+                        *feedback = crate::i18n::tr_bi(
+                            lang,
+                            &format!("正解！{note_zh}"),
+                            &format!("Solved! {note_zh}"),
+                        );
                         record_res = Some(AssessmentItemResult {
                             item_id: problem.id.clone(),
                             is_choice: false,
@@ -577,7 +580,11 @@ impl AppController {
                         *board = self.game.board.clone();
                         *solved = true;
                         let score = if *tries == 0 { 0.8 } else { 0.35 };
-                        *feedback = format!("劫争正解！{note_zh}");
+                        *feedback = crate::i18n::tr_bi(
+                            lang,
+                            &format!("劫争正解！{note_zh}"),
+                            &format!("Ko solved! {note_zh}"),
+                        );
                         record_res = Some(AssessmentItemResult {
                             item_id: problem.id.clone(),
                             is_choice: false,
@@ -601,7 +608,11 @@ impl AppController {
                         }
                         *board = self.game.board.clone();
                         *feedback = if note_zh.is_empty() {
-                            "好手，请继续应对。".into()
+                            crate::i18n::tr_bi(
+                                lang,
+                                "好手，请继续应对。",
+                                "Good move. Continue.",
+                            )
                         } else {
                             note_zh
                         };
@@ -610,7 +621,11 @@ impl AppController {
                         *tries = tries.saturating_add(1);
                         if *tries >= 2 {
                             *failed = true;
-                            *feedback = "未命中正解，已记录到测评错题列表。".into();
+                            *feedback = crate::i18n::tr_bi(
+                                lang,
+                                "未命中正解，已记录到测评错题列表。",
+                                "Not the solution; added to exam review list.",
+                            );
                             wrong_to_push = Some(problem.clone());
                             record_res = Some(AssessmentItemResult {
                                 item_id: problem.id.clone(),
@@ -622,7 +637,11 @@ impl AppController {
                                 elapsed_secs: elapsed,
                             });
                         } else {
-                            *feedback = "再试一次（第 1 次失误）。".into();
+                            *feedback = crate::i18n::tr_bi(
+                                lang,
+                                "再试一次（第 1 次失误）。",
+                                "Try again (1st mistake).",
+                            );
                         }
                     }
                 }
@@ -659,12 +678,22 @@ impl AppController {
                     *board = self.game.board.clone();
                     *answered = true;
                     *point_loss = Some(cand.point_loss);
-                    *feedback = format!(
-                        "目损 {:.1} · 得分 {:.0}%（首选 {best_gtp}）\n{}\n{}",
-                        cand.point_loss,
-                        score * 100.0,
-                        cand.note_zh,
-                        question.explain_zh
+                    *feedback = crate::i18n::tr_bi(
+                        lang,
+                        &format!(
+                            "目损 {:.1} · 得分 {:.0}%（首选 {best_gtp}）\n{}\n{}",
+                            cand.point_loss,
+                            score * 100.0,
+                            cand.note_zh,
+                            question.explain_zh
+                        ),
+                        &format!(
+                            "Loss {:.1} · Score {:.0}% (best {best_gtp})\n{}\n{}",
+                            cand.point_loss,
+                            score * 100.0,
+                            cand.note_zh,
+                            question.explain_zh
+                        ),
                     );
                     record_res = Some(AssessmentItemResult {
                         item_id: question.id.clone(),
@@ -677,7 +706,11 @@ impl AppController {
                     });
                 } else if self.engine.is_some() && self.engine_status == EngineStatus::Ready {
                     *waiting_engine = true;
-                    *feedback = "正在用 KataGo 评估该选点目差…".into();
+                    *feedback = crate::i18n::tr_bi(
+                        lang,
+                        "正在用 KataGo 评估该选点目差…",
+                        "Evaluating move loss with KataGo…",
+                    );
                     query_choice_coord = Some(coord);
                 } else {
                     // Offline distance fallback so Mode A never hangs without KataGo.
@@ -700,9 +733,16 @@ impl AppController {
                     *board = self.game.board.clone();
                     *answered = true;
                     *point_loss = Some(est_loss);
-                    *feedback = format!(
-                        "离线估值目损 ~{est_loss:.1}（参考首选 {best_gtp}）\n{}",
-                        question.explain_zh
+                    *feedback = crate::i18n::tr_bi(
+                        lang,
+                        &format!(
+                            "离线估值目损 ~{est_loss:.1}（参考首选 {best_gtp}）\n{}",
+                            question.explain_zh
+                        ),
+                        &format!(
+                            "Offline est. loss ~{est_loss:.1} (best {best_gtp})\n{}",
+                            question.explain_zh
+                        ),
                     );
                     record_res = Some(AssessmentItemResult {
                         item_id: question.id.clone(),
@@ -744,7 +784,12 @@ impl AppController {
                 }
                 Err(_) => {
                     // Graceful offline fallback on engine send failure.
-                    self.finalize_choice_with_loss(coord, 5.5, elapsed, "引擎暂不可用，按离线估值计分");
+                    let prefix = crate::i18n::tr_bi(
+                        lang,
+                        "引擎暂不可用，按离线估值计分",
+                        "Engine unavailable; scored offline",
+                    );
+                    self.finalize_choice_with_loss(coord, 5.5, elapsed, &prefix);
                 }
             }
         }
@@ -752,6 +797,7 @@ impl AppController {
     }
 
     fn finalize_choice_with_loss(&mut self, coord: Coord, loss: f64, elapsed: f32, prefix: &str) {
+        let lang = self.config.general.parsed_lang();
         let mut record_res = None;
         if let Some(AssessmentBoardItem::Choice {
             question,
@@ -774,10 +820,18 @@ impl AppController {
             *answered = true;
             *waiting_engine = false;
             *point_loss = Some(loss);
-            *feedback = format!(
-                "{prefix}：目损 {loss:.1} · 得分 {:.0}%（参考首选 {best_gtp}）\n{}",
-                score * 100.0,
-                question.explain_zh
+            *feedback = crate::i18n::tr_bi(
+                lang,
+                &format!(
+                    "{prefix}：目损 {loss:.1} · 得分 {:.0}%（参考首选 {best_gtp}）\n{}",
+                    score * 100.0,
+                    question.explain_zh
+                ),
+                &format!(
+                    "{prefix}: loss {loss:.1} · score {:.0}% (best {best_gtp})\n{}",
+                    score * 100.0,
+                    question.explain_zh
+                ),
             );
             record_res = Some(AssessmentItemResult {
                 item_id: question.id.clone(),
@@ -1370,6 +1424,9 @@ impl AppController {
         if self.assessment.board_exam_active {
             self.exit_assessment_exam(false);
         }
+        if !self.assessment.placement_active {
+            self.assessment.saved_game_snapshot = Some((self.game.clone(), self.mode));
+        }
         let session = PlacementSession::new(start_kyu, board_size, total_games);
         self.assessment.placement = Some(session);
         self.assessment.placement_active = true;
@@ -1479,6 +1536,11 @@ impl AppController {
         self.rating.campaign_ai_kyu_override = None;
         self.assessment.placement_active = false;
         self.assessment.placement = None;
+        if let Some((saved_game, saved_mode)) = self.assessment.saved_game_snapshot.take() {
+            self.game = saved_game;
+            self.mode = saved_mode;
+            self.bump_board();
+        }
         self.set_status_bi("已结束阶梯定级赛", "Placement match ended");
     }
 

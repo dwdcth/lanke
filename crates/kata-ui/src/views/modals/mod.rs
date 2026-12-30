@@ -271,6 +271,7 @@ pub struct ModalState {
     pub recovery_open: bool,
     pub settings: settings::SettingsDrafts,
     pub report: report::ReportState,
+    pub battle_card_cache: battle_card::BattleCardCache,
     pub contribute: contribute::ContributeDraft,
     pub records: records::RecordsDraft,
     pub coach: coach::CoachDraft,
@@ -328,6 +329,7 @@ impl ModalState {
             recovery_open: false,
             settings: settings::SettingsDrafts::default(),
             report: report::ReportState::default(),
+            battle_card_cache: battle_card::BattleCardCache::default(),
             contribute: contribute::ContributeDraft::default(),
             records: records::RecordsDraft::default(),
             coach: coach::CoachDraft::default(),
@@ -1695,7 +1697,12 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         .get(state.modals.save_dojo.topic_idx)
                         .map(|(tp, _)| *tp)
                         .unwrap_or(DojoTopic::LifeDeath);
-                    if ui.button(tr_ui(lang, "save_dojo:save_only")).clicked() {
+                    let title_empty = state.modals.save_dojo.title.trim().is_empty();
+                    if ui
+                        .button(tr_ui(lang, "save_dojo:save_only"))
+                        .disabled(title_empty)
+                        .clicked()
+                    {
                         ctrl.dispatch(UserAction::SaveEditedToDojo {
                             title: state.modals.save_dojo.title.clone(),
                             topic,
@@ -1704,10 +1711,11 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         });
                         ui.close_dialog(DLG_SAVE_DOJO);
                     }
-                    if (submit_save && !state.modals.save_dojo.title.trim().is_empty())
+                    if (!title_empty && submit_save)
                         || ui
                             .button(tr_ui(lang, "save_dojo:save_open"))
                             .primary()
+                            .disabled(title_empty)
                             .clicked()
                     {
                         ctrl.dispatch(UserAction::SaveEditedToDojo {

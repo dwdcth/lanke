@@ -560,7 +560,11 @@ impl AppController {
         // PV animation stepping: `anim_pv_time` is seconds PER MOVE (upstream
         // `anim_pv_time`), never divided by the PV length. Pause while hidden
         // behind Dojo board mode or an open modal/sheet.
-        if self.animating_pv.is_some() && !self.dojo.board_mode && !self.ui_modal_open {
+        if self.animating_pv.is_some()
+            && !self.dojo.board_mode
+            && !self.assessment.board_exam_active
+            && !self.ui_modal_open
+        {
             let per_step = self.config.general.anim_pv_time.max(0.02);
             self.pv_timer += dt;
             while self.pv_timer >= per_step {

@@ -102,7 +102,8 @@ fn text_row(
     locked: bool,
     placeholder: &str,
     mono: bool,
-) {
+) -> bool {
+    let mut submitted = false;
     ui.row().gap(8).w_fill().items_center().children(|ui| {
         ui.text(label).selectable().text_sm().w(118.0);
         if locked {
@@ -114,17 +115,22 @@ fn text_row(
             ui.text(shown).selectable().text_sm().mono().w_fill();
         } else {
             let mut buffer = value.clone();
-            if mono {
+            submitted = if mono {
                 ui.text_input(&mut buffer)
                     .w_fill()
                     .mono()
-                    .placeholder(placeholder);
+                    .placeholder(placeholder)
+                    .submitted()
             } else {
-                ui.text_input(&mut buffer).w_fill().placeholder(placeholder);
-            }
+                ui.text_input(&mut buffer)
+                    .w_fill()
+                    .placeholder(placeholder)
+                    .submitted()
+            };
             *value = buffer;
         }
     });
+    submitted
 }
 
 pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -136,12 +142,13 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
             let t = ui.theme();
             // The full form (3 sections + live status) can exceed the dialog
             // height on small windows: scroll the body, keep the dialog frame.
+            let mut submit_start = false;
             ui.scroll().w_fill().max_h(460.0).gap(10).children(|ui| {
                 // --- KataGo binary / config overrides -------------------
                 ui.text(tr_key(lang, "katago settings")).selectable()
                     .text_sm()
                     .font_semibold();
-                text_row(
+                submit_start |= text_row(
                     ui,
                     &tr_key(lang, "engine:katago"),
                     &mut state.modals.contribute.katago,
@@ -149,7 +156,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                     &tr_key(lang, "engine:katago:hint"),
                     true,
                 );
-                text_row(
+                submit_start |= text_row(
                     ui,
                     &tr_key(lang, "engine:config"),
                     &mut state.modals.contribute.config,
@@ -212,7 +219,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                         state.modals.contribute.savesgf = saves;
                     }
                 });
-                text_row(
+                submit_start |= text_row(
                     ui,
                     &tr_ui(lang, "contrib:savepath"),
                     &mut state.modals.contribute.savepath,
@@ -241,7 +248,7 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                 ui.text(tr_key(lang, "contribute:login")).selectable()
                     .text_sm()
                     .font_semibold();
-                text_row(
+                submit_start |= text_row(
                     ui,
                     &tr_key(lang, "contribute:username"),
                     &mut state.modals.contribute.username,
@@ -265,7 +272,12 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                         .w_fill();
                     } else {
                         let mut buffer = state.modals.contribute.password.clone();
-                        ui.text_input(&mut buffer).w_fill().password().revealable();
+                        submit_start |= ui
+                            .text_input(&mut buffer)
+                            .w_fill()
+                            .password()
+                            .revealable()
+                            .submitted();
                         state.modals.contribute.password = buffer;
                     }
                     if ui
@@ -307,12 +319,12 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
             ui.separator();
             // --- Buttons (pinned below scroll so actions stay visible) ---
             ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                if ui
+                let start_clicked = ui
                     .button(tr_key(lang, "contribute:start"))
                     .primary()
                     .disabled(locked)
-                    .clicked()
-                {
+                    .clicked();
+                if !locked && (submit_start || start_clicked) {
                     state.modals.contribute.error.clear();
                     let draft = state.modals.contribute.clone();
                     if commit_config(ctrl, &draft) {

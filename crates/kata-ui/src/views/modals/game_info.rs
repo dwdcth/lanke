@@ -69,12 +69,13 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
         .children(|ui| {
             let t = ui.theme();
             ui.column().w_fill().gap(8).children(|ui| {
+                let mut submit_save = false;
                 ui.scroll().w_fill().max_h(440.0).gap(8).children(|ui| {
                     let draft = &mut state.modals.game_info;
                     ui.container(Style::grid_cols(2).gap(8).w_fill())
                         .children(|ui| {
-                            labeled_input(ui, &tr_ui(lang, "game_info:black"), &mut draft.black_name);
-                            labeled_input(
+                            submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:black"), &mut draft.black_name);
+                            submit_save |= labeled_input(
                                 ui,
                                 &tr_ui(lang, "game_info:black_rank"),
                                 &mut draft.black_rank,
@@ -82,19 +83,19 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
                         });
                     ui.container(Style::grid_cols(2).gap(8).w_fill())
                         .children(|ui| {
-                            labeled_input(ui, &tr_ui(lang, "game_info:white"), &mut draft.white_name);
-                            labeled_input(
+                            submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:white"), &mut draft.white_name);
+                            submit_save |= labeled_input(
                                 ui,
                                 &tr_ui(lang, "game_info:white_rank"),
                                 &mut draft.white_rank,
                             );
                         });
-                    labeled_input(ui, &tr_ui(lang, "game_info:name"), &mut draft.game_name);
-                    labeled_input(ui, &tr_ui(lang, "game_info:event"), &mut draft.event);
+                    submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:name"), &mut draft.game_name);
+                    submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:event"), &mut draft.event);
                     ui.container(Style::grid_cols(2).gap(8).w_fill())
                         .children(|ui| {
-                            labeled_input(ui, &tr_ui(lang, "game_info:date"), &mut draft.date);
-                            labeled_input(ui, &tr_ui(lang, "game_info:place"), &mut draft.place);
+                            submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:date"), &mut draft.date);
+                            submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:place"), &mut draft.place);
                         });
                     ui.container(Style::grid_cols(2).gap(8).w_fill())
                         .children(|ui| {
@@ -103,11 +104,13 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
                                     .selectable()
                                     .text_size(11.0)
                                     .muted();
-                                ui.text_input(&mut draft.result)
+                                submit_save |= ui
+                                    .text_input(&mut draft.result)
                                     .w_fill()
-                                    .placeholder("B+R / W+2.5");
+                                    .placeholder("B+R / W+2.5")
+                                    .submitted();
                             });
-                            labeled_input(ui, &tr_ui(lang, "game_info:komi"), &mut draft.komi_text);
+                            submit_save |= labeled_input(ui, &tr_ui(lang, "game_info:komi"), &mut draft.komi_text);
                         });
                     ui.text(tr_ui(lang, "game_info:komi_hint"))
                         .selectable()
@@ -134,7 +137,7 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
                         state.modals.game_info.error = None;
                         ui.close_dialog(DLG_GAME_INFO);
                     }
-                    if ui.button(tr_ui(lang, "save")).primary().clicked() {
+                    if submit_save || ui.button(tr_ui(lang, "save")).primary().clicked() {
                         let parsed = state.modals.game_info.komi_text.trim().parse::<f64>();
                         match parsed {
                             Ok(komi) if komi.is_finite() && (-100.0..=100.0).contains(&komi) => {
@@ -167,9 +170,11 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
         });
 }
 
-fn labeled_input(ui: &mut Ui<'_>, label: &str, value: &mut String) {
+fn labeled_input(ui: &mut Ui<'_>, label: &str, value: &mut String) -> bool {
+    let mut submitted = false;
     ui.column().w_fill().gap(2).children(|ui| {
         ui.text(label).selectable().text_size(11.0).muted();
-        ui.text_input(value).w_fill();
+        submitted = ui.text_input(value).w_fill().submitted();
     });
+    submitted
 }

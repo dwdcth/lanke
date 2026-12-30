@@ -215,10 +215,13 @@ fn render_checkup_tab(
             .text_sm()
             .muted();
 
+        let mut submit_checkup = false;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text_input(&mut ctrl.assessment.checkup_player_hint)
+            submit_checkup |= ui
+                .text_input(&mut ctrl.assessment.checkup_player_hint)
                 .w_fill()
-                .placeholder(tr_ui(lang, "assess:player_hint_placeholder"));
+                .placeholder(tr_ui(lang, "assess:player_hint_placeholder"))
+                .submitted();
             for v in [30u32, 50] {
                 let active = ctrl.assessment.checkup_visits == v
                     || (ctrl.assessment.checkup_visits == 0 && v == 30);
@@ -317,14 +320,17 @@ fn render_checkup_tab(
                 .text_sm()
                 .mono()
                 .muted();
-            if ui
+            let start_clicked = ui
                 .button(tr_ui(lang, "assess:start_checkup_btn"))
                 .icon(IconName::Sparkle)
                 .primary()
                 .disabled(
                     ctrl.assessment.scan.active || ctrl.assessment.selected_checkup_ids.is_empty(),
                 )
-                .clicked()
+                .clicked();
+            if (submit_checkup || start_clicked)
+                && !ctrl.assessment.scan.active
+                && !ctrl.assessment.selected_checkup_ids.is_empty()
             {
                 let ids = ctrl.assessment.selected_checkup_ids.clone();
                 let hint = ctrl.assessment.checkup_player_hint.clone();

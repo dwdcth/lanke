@@ -202,6 +202,7 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         .children(|ui| {
             ui.column().w_fill().gap(8).children(|ui| {
                 // Scrollable body — footer stays pinned outside this scroll.
+                let mut submit_save = false;
                 ui.scroll().w_fill().max_h(560.0).gap(6).children(|ui| {
                     // Backend selector: OpenAI-compatible recommended first, LocalLlama fallback.
                     let mut backend = state.modals.coach.backend;
@@ -237,10 +238,12 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ui.text(tr_ui(lang, "coach:api_base_url")).selectable()
                                     .text_sm()
                                     .w(96.0);
-                                ui.text_input(&mut state.modals.coach.api_base_url)
+                                submit_save |= ui
+                                    .text_input(&mut state.modals.coach.api_base_url)
                                     .w_fill()
                                     .mono()
-                                    .placeholder("http://127.0.0.1:8080/v1");
+                                    .placeholder("http://127.0.0.1:8080/v1")
+                                    .submitted();
                             });
                             let mut ep_mode = state.modals.coach.api_endpoint_mode;
                             let ep_changed = ui.segmented(&mut ep_mode).small().w_fill().children(|g| {
@@ -304,12 +307,14 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                         ui.text(tr_ui(lang, "coach:api_key")).selectable()
                                             .text_sm()
                                             .w(96.0);
-                                        ui.text_input(&mut state.modals.coach.api_key)
+                                        submit_save |= ui
+                                            .text_input(&mut state.modals.coach.api_key)
                                             .w_fill()
                                             .mono()
                                             .password()
                                             .revealable()
-                                            .placeholder("sk-... / wk-...");
+                                            .placeholder("sk-... / wk-...")
+                                            .submitted();
                                         let (badge_label, badge_color) = if has_key {
                                             (tr_ui(lang, "coach:key_set"), t.success)
                                         } else {
@@ -333,10 +338,12 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                         ui.text(tr_ui(lang, "coach:api_key_env")).selectable()
                                             .text_sm()
                                             .w(96.0);
-                                        ui.text_input(&mut state.modals.coach.api_key_env)
+                                        submit_save |= ui
+                                            .text_input(&mut state.modals.coach.api_key_env)
                                             .w_fill()
                                             .mono()
-                                            .placeholder("KATA_COACH_API_KEY");
+                                            .placeholder("KATA_COACH_API_KEY")
+                                            .submitted();
                                         let (badge_label, badge_color) = if env_name.is_empty() {
                                             (tr_ui(lang, "coach:auth_optional"), t.muted_foreground)
                                         } else if env_set {
@@ -373,10 +380,12 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ui.text(tr_ui(lang, "coach:api_model")).selectable()
                                     .text_sm()
                                     .w(96.0);
-                                ui.text_input(&mut state.modals.coach.api_model)
+                                submit_save |= ui
+                                    .text_input(&mut state.modals.coach.api_model)
                                     .w_fill()
                                     .mono()
-                                    .placeholder("LoGos-7B");
+                                    .placeholder("LoGos-7B")
+                                    .submitted();
                                 let probe_label = if ctrl.coach.probe_running {
                                     tr_ui(lang, "coach:probing")
                                 } else {
@@ -422,10 +431,12 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ui.text(tr_ui(lang, "coach:llama_server")).selectable()
                                     .text_sm()
                                     .w(96.0);
-                                ui.text_input(&mut state.modals.coach.llama_server_path)
+                                submit_save |= ui
+                                    .text_input(&mut state.modals.coach.llama_server_path)
                                     .w_fill()
                                     .mono()
-                                    .placeholder("llama-server");
+                                    .placeholder("llama-server")
+                                    .submitted();
                                 if ui.button(tr_ui(lang, "browse")).small().clicked() {
                                     state.file.llama_server_request = true;
                                 }
@@ -434,10 +445,12 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ui.text(tr_ui(lang, "coach:model_path")).selectable()
                                     .text_sm()
                                     .w(96.0);
-                                ui.text_input(&mut state.modals.coach.model_path)
+                                submit_save |= ui
+                                    .text_input(&mut state.modals.coach.model_path)
                                     .w_fill()
                                     .mono()
-                                    .placeholder("LoGos-7B-Dyn-4.8bpw.gguf");
+                                    .placeholder("LoGos-7B-Dyn-4.8bpw.gguf")
+                                    .submitted();
                                 if ui.button(tr_ui(lang, "browse")).small().clicked() {
                                     state.file.coach_model_request = true;
                                 }
@@ -671,7 +684,7 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         sync_from_config(ctrl, state);
                         ui.close_dialog(DLG_COACH_SETTINGS);
                     }
-                    if ui.button(tr_ui(lang, "save")).primary().clicked() {
+                    if submit_save || ui.button(tr_ui(lang, "save")).primary().clicked() {
                         let next = state.modals.coach.to_config(&ctrl.config.coach);
                         let open_panel = next.backend != CoachBackend::Disabled;
                         ctrl.dispatch(UserAction::UpdateCoachConfig(next));

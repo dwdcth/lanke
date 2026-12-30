@@ -160,12 +160,14 @@ pub fn declare_arc(
                     });
             });
 
-        // Click a node to jump.
+        // Click a node to jump. `flex_row()` single-axis horizontal scroll stores its offset in
+        // `ui.scroll_offset(&canvas_resp)` (not `scroll_offset_x`).
         if canvas_resp.clicked()
             && let Some((px, py)) = ui.pointer()
         {
             let rect = canvas_resp.rect();
-            let (lx, ly) = (px - rect.x, py - rect.y);
+            let ox = ui.scroll_offset(&canvas_resp);
+            let (lx, ly) = (px - rect.x + ox, py - rect.y);
             let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
             if let Some(dot) = hit_scaled(&dots, lx, ly)
                 && dot.node != ctrl.game.current
@@ -179,8 +181,9 @@ pub fn declare_arc(
             && let Some((px, py)) = ui.pointer()
         {
             let rect = canvas_resp.rect();
+            let ox = ui.scroll_offset(&canvas_resp);
             let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
-            state.menu_node = hit_scaled(&dots, px - rect.x, py - rect.y).map(|d| d.node);
+            state.menu_node = hit_scaled(&dots, px - rect.x + ox, py - rect.y).map(|d| d.node);
         }
         if let Some(node) = state.menu_node {
             ui.context_menu(&canvas_resp).children(|ui| {

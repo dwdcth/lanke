@@ -2976,3 +2976,214 @@ fn visual_50_assessment_board_exam() {
         &target.snapshot().pixels,
     );
 }
+
+#[test]
+fn test_movetree_and_tree_zoom_scrolled_hit_test() {
+    let mut ctrl = build_midgame_controller();
+    // Play enough moves to make the horizontal move-tree extend well past a narrow viewport.
+    for i in 0..35u8 {
+        let x = i % 19;
+        let y = (i / 19) + 6;
+        let _ = ctrl.game.play(kata_core::Move::play(ctrl.game.next_player(), x, y), false);
+    }
+    let vm = crate::view_model::MoveTreeViewModel::build(&ctrl);
+    let dots = crate::views::movetree::layout_scaled(&vm, 14.0, 28.0, 24.0, 10.0);
+    let target_dot = dots.iter().copied().last().expect("last dot");
+    // Simulate a viewport scrolled right by `ox = 500.0`, left edge at `rect_x = 100.0`,
+    // and vertically scrolled by `oy = 40.0` (tree_zoom 2D scroll).
+    let ox = 500.0;
+    let oy = 40.0;
+    let rect_x = 100.0;
+    let rect_y = 50.0;
+    let px = rect_x + target_dot.x - ox;
+    let py = rect_y + target_dot.y - oy;
+    // Uncompensated viewport coords miss the target node.
+    assert_ne!(
+        crate::views::movetree::hit_scaled(&dots, px - rect_x, py - rect_y).map(|d| d.node),
+        Some(target_dot.node),
+    );
+    // Compensated content coords hit the exact target node.
+    assert_eq!(
+        crate::views::movetree::hit_scaled(&dots, px - rect_x + ox, py - rect_y + oy)
+            .map(|d| d.node),
+        Some(target_dot.node),
+    );
+}
+
+#[test]
+fn test_exam_drill_dojo_and_placement_guards() {
+    // 1) P1-3 / P1-4 / P2-15: Exam suspends background PV/overlays & blocks Edit / ToggleMode.
+    let mut ctrl = build_midgame_controller();
+    ctrl.animating_pv = Some(vec![kata_core::Move::play(kata_core::Color::Black, 3, 3)]);
+    ctrl.teaching_loss_grid = Some(vec![0.0; 361]);
+    let pre_exam_moves = ctrl.game.tree.nodes.len();
+    ctrl.dispatch(crate::actions::UserAction::StartAdaptiveAssessment {
+        start_kyu: 8.0,
+        question_count: 6,
+    });
+    assert!(ctrl.assessment.board_exam_active);
+    assert!(ctrl.animating_pv.is_none());
+    assert!(ctrl.teaching_loss_grid.is_none());
+    let mode_during_exam = ctrl.mode;
+    ctrl.dispatch(crate::actions::UserAction::ToggleEditMode);
+    assert!(!ctrl.edit.active, "exam must block ToggleEditMode");
+    ctrl.dispatch(crate::actions::UserAction::ToggleMode);
+    assert_eq!(ctrl.mode, mode_during_exam, "exam must block ToggleMode");
+    // Even if animating_pv were forced, BoardViewModel suppresses pv_preview during exam.
+    ctrl.animating_pv = Some(vec![kata_core::Move::play(kata_core::Color::Black, 4, 4)]);
+    let vm = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(vm.pv_preview.is_empty());
+    ctrl.dispatch(crate::actions::UserAction::ExitAssessmentExam);
+    assert_eq!(ctrl.game.tree.nodes.len(), pre_exam_moves);
+
+    // 2) P1-5 / P2-17: Joseki drill suppresses engine candidate bubbles & sets drill_last_wrong.
+    let mut jctrl = build_midgame_controller();
+    jctrl.config.trainer.eval_thresholds = kata_core::Config::default().trainer.eval_thresholds;
+    jctrl.dispatch(crate::actions::UserAction::StartJosekiDrill(None));
+    assert!(jctrl.joseki.drill.is_some());
+    assert!(!jctrl.joseki.drill_last_wrong);
+    let jvm = crate::view_model::BoardViewModel::build(&jctrl);
+    assert!(jvm.candidates.is_empty(), "joseki drill must hide candidate hints");
+    // Play an obviously wrong center point (9,9).
+    jctrl.dispatch(crate::actions::UserAction::PlayJosekiBranch(kata_core::Coord {
+        x: 9,
+        y: 9,
+    }));
+    assert!(jctrl.joseki.drill_last_wrong, "wrong move must set structured flag");
+    jctrl.dispatch(crate::actions::UserAction::StopJosekiDrill);
+    assert!(!jctrl.joseki.drill_last_wrong);
+
+    // 3) P2-16: Dojo SM-2 rating ignores duplicate click on same attempt.
+    let dir = std::env::temp_dir().join(format!("lanke-dojo-sm2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut dctrl = build_midgame_controller();
+    dctrl.dojo.dir_override = Some(dir.clone());
+    let prob = kata_core::DojoProblem {
+        id: "sm2-guard".into(),
+        title: "SM2 Guard".into(),
+        topic: kata_core::DojoTopic::LifeDeath,
+        rank_label: "5k".into(),
+        board_size: kata_core::BoardSize::square(9),
+        first_player: kata_core::Color::Black,
+        komi: 0.0,
+        roi: None,
+        setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, 2, 2)],
+        solution_tree_sgf: "(;GM[1]SZ[9];B[dd]C[OK])".into(),
+        source_note: String::new(),
+        source_game_gen: None,
+        lesson_brief: None,
+        srs: kata_core::SrsCard::default(),
+    };
+    dctrl.dojo_library().save(&prob).unwrap();
+    dctrl.dispatch(crate::actions::UserAction::OpenDojoProblem("sm2-guard".into()));
+    assert!(!dctrl.dojo.rated_this_attempt);
+    dctrl.dispatch(crate::actions::UserAction::RateDojoProblem(
+        kata_core::ReviewRating::Good,
+    ));
+    assert!(dctrl.dojo.rated_this_attempt);
+    let reps_once = dctrl.dojo.active_problem.as_ref().unwrap().srs.reps;
+    dctrl.dispatch(crate::actions::UserAction::RateDojoProblem(
+        kata_core::ReviewRating::Good,
+    ));
+    assert_eq!(
+        dctrl.dojo.active_problem.as_ref().unwrap().srs.reps,
+        reps_once,
+        "duplicate rating on same attempt must be ignored"
+    );
+    dctrl.dispatch(crate::actions::UserAction::ResetDojoProblem);
+    assert!(!dctrl.dojo.rated_this_attempt, "reset clears rated_this_attempt");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 4) P2-19: cancel_placement_match restores pre-placement game & mode snapshot.
+    let mut pctrl = build_midgame_controller();
+    let orig_nodes = pctrl.game.tree.nodes.len();
+    let orig_mode = pctrl.mode;
+    pctrl.dispatch(crate::actions::UserAction::StartPlacementMatch {
+        start_kyu: 5.0,
+        board_size: 19,
+        total_games: 3,
+    });
+    assert!(pctrl.assessment.placement_active);
+    pctrl.dispatch(crate::actions::UserAction::CancelPlacementMatch);
+    assert!(!pctrl.assessment.placement_active);
+    assert_eq!(pctrl.mode, orig_mode);
+    assert_eq!(pctrl.game.tree.nodes.len(), orig_nodes);
+
+    // 5) P2-1: SetDbFilterOpening resets db_page = 0.
+    let mut rctrl = build_midgame_controller();
+    rctrl.records.db_page = 4;
+    rctrl.dispatch(crate::actions::UserAction::SetDbFilterOpening(Some(1)));
+    assert_eq!(rctrl.records.db_page, 0);
+}
+
+#[test]
+fn test_players_tab_double_click_keeps_stable_table_id() {
+    let dir = std::env::temp_dir().join(format!("lanke-pl-dbl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let cid = db
+        .create_or_get_collection("DblTest", kata_db::CollectionKind::Book)
+        .unwrap();
+    for i in 0..8usize {
+        let col = (b'a' + (i % 19) as u8) as char;
+        let sgf = format!(
+            "(;GM[1]FF[4]SZ[19]PB[Alpha{i:02}]PW[Beta{i:02}]DT[2024-03-0{}]RE[B+R];B[pd];W[dd];B[pp];W[{col}f])",
+            i + 1
+        );
+        let t = kata_core::parse_sgf(&sgf).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(
+                &t,
+                sgf.as_bytes(),
+                sgf.clone(),
+                kata_db::GameSource::ImportFile,
+                format!("pl-{i}.sgf"),
+            ),
+            Some(cid),
+        )
+        .unwrap();
+    }
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..10 {
+        ctx.frame(&mut target, &mut app);
+    }
+    assert_eq!(app.ui.modals.records.tab, 4);
+
+    // Double-click the first player row name cell (dead center of row 0 below header/filters).
+    let (x, y) = (720.0, 308.0);
+    ctx.input.pointer = Some((x, y));
+    ctx.frame(&mut target, &mut app);
+    for _ in 0..2 {
+        ctx.input.pointer = Some((x, y));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pointer = Some((x, y));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut app);
+    }
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    assert_eq!(
+        app.ui.modals.records.tab, 0,
+        "double-clicking a player row must not lose table Id on first click and must jump to tab 0"
+    );
+    assert!(app.controller.records.db_filter_player.is_some());
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

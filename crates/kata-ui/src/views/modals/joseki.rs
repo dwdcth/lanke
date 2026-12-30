@@ -172,9 +172,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 ctrl.dispatch(UserAction::StartJosekiDrill(
                                     (!fam.is_empty()).then_some(fam),
                                 ));
-                                if ctrl.joseki.drill.is_some() {
-                                    ui.close_dialog(DLG_JOSEKI);
-                                }
+                                ui.close_dialog(DLG_JOSEKI);
                             }
                         });
                         if let Some(drill) = &ctrl.joseki.drill {
@@ -293,9 +291,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         }
                         if let Some(fam) = pending_drill {
                             ctrl.dispatch(UserAction::StartJosekiDrill(Some(fam)));
-                            if ctrl.joseki.drill.is_some() {
-                                ui.close_dialog(DLG_JOSEKI);
-                            }
+                            ui.close_dialog(DLG_JOSEKI);
                         }
                     }
 
