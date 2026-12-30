@@ -864,7 +864,9 @@ impl KataApp {
             && !self.controller.dojo.board_mode
             && !self.controller.ui_modal_open;
         let contribute_active = self.controller.contribute_status().is_some();
-        if timer_active || pv_active {
+        let search_debouncing = self.ui.modals.records.search_dirty_since.is_some()
+            || self.ui.modals.records.player_search_dirty_since.is_some();
+        if timer_active || pv_active || search_debouncing {
             ui.request_repaint_after(Duration::from_millis(80));
         } else if contribute_active
             || !self.controller.contribute.active_games.is_empty()
@@ -876,6 +878,10 @@ impl KataApp {
             || self.controller.ogs.loading
             || self.controller.joseki.downloading_pack
             || self.controller.dojo.judging
+            || self.controller.fox.searching
+            || self.controller.fox.downloading
+            || self.controller.records.db_importing
+            || self.controller.records.db_location_busy
         {
             // M5-52 / Phase A: steady frame cadence for contribute, coach stream,
             // diagnostics & manual update checks.
@@ -2561,7 +2567,10 @@ impl App for KataApp {
         self.sidebar_w = sidebar_w;
         // Flush deferred UI actions BEFORE polling worker launchers so clicks
         // (e.g. FoxWQ "Review"/"Download"/"Search") start immediately this frame.
-        self.controller.end_deferred_frame();
+        let dispatched = self.controller.end_deferred_frame();
+        if dispatched > 0 {
+            ui.request_repaint();
+        }
         self.poll_download_requests();
         self.poll_fetch_list_requests();
         self.poll_coach_jobs();

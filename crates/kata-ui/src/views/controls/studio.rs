@@ -1039,10 +1039,12 @@ fn player_card(
         let info = ctrl.game.player_info(color).clone();
         if state.editing_player == Some(color) {
             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                ui.text_input(&mut state.player_name_draft)
+                let pname_sub = ui
+                    .text_input(&mut state.player_name_draft)
                     .w_fill()
-                    .placeholder(tr_ui(lang, "player:name_hint"));
-                if ui.button(tr_ui(lang, "save")).small().primary().clicked() {
+                    .placeholder(tr_ui(lang, "player:name_hint"))
+                    .submitted();
+                if pname_sub || ui.button(tr_ui(lang, "save")).small().primary().clicked() {
                     let next_name = state.player_name_draft.trim().to_string();
                     state.editing_player = None;
                     ctrl.dispatch(UserAction::RenamePlayer {

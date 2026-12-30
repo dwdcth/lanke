@@ -622,15 +622,19 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             }
                         });
                         ui.row().gap(6).w_fill().items_center().children(|ui| {
-                            ui.text_input(&mut draft.profile_name_draft)
+                            let name_sub = ui
+                                .text_input(&mut draft.profile_name_draft)
                                 .w_fill()
-                                .placeholder(tr_ui(lang, "engine:profile_name_hint"));
-                            if ui
+                                .placeholder(tr_ui(lang, "engine:profile_name_hint"))
+                                .submitted();
+                            let save_clicked = ui
                                 .button(tr_ui(lang, "engine:profile_save"))
                                 .small()
                                 .primary()
                                 .disabled(draft.profile_name_draft.trim().is_empty())
-                                .clicked()
+                                .clicked();
+                            if (name_sub || save_clicked)
+                                && !draft.profile_name_draft.trim().is_empty()
                             {
                                 let backend = match draft.backend {
                                     1 => "remote".to_string(),

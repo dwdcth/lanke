@@ -30,29 +30,60 @@ pub struct DojoDraft {
 
 pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
-    let t = ui.theme();
     ui.sheet(DLG_DOJO)
         .side(cpui::Side::Right)
         .size(760.0)
         .title(tr_ui(lang, "dojo:title"))
         .children(|ui| {
-            ui.column().w_fill().h_fill().gap(10).children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
-                    // Source switcher: Local / Built-in vs Database (37k+ problems).
-                    let mut src_idx = usize::from(ctrl.dojo.use_db_source);
-                    let db_tab_lbl = tr_format(
-                        lang,
-                        "dojo:source_db",
-                        &[("n", FmtArg::Int(ctrl.dojo.db_total_all as i64))],
-                    );
-                    if ui.segmented(&mut src_idx).small().w_fill().children(|g| {
-                        g.item(0, tr_ui(lang, "dojo:source_local"));
-                        g.item(1, db_tab_lbl);
-                    }) {
-                        state.modals.dojo.selected_row = None;
-                        ctrl.dispatch(UserAction::SetDojoUseDb(src_idx == 1));
-                    }
+            ui.column().w_fill().h_fill().gap(8).children(|ui| {
+                // Source switcher: Local / Built-in vs Database (37k+ problems), pinned at top.
+                let mut src_idx = usize::from(ctrl.dojo.use_db_source);
+                let db_tab_lbl = tr_format(
+                    lang,
+                    "dojo:source_db",
+                    &[("n", FmtArg::Int(ctrl.dojo.db_total_all as i64))],
+                );
+                if ui.segmented(&mut src_idx).small().w_fill().children(|g| {
+                    g.item(0, tr_ui(lang, "dojo:source_local"));
+                    g.item(1, db_tab_lbl);
+                }) {
+                    state.modals.dojo.selected_row = None;
+                    ctrl.dispatch(UserAction::SetDojoUseDb(src_idx == 1));
+                }
 
+                let (_, win_h) = ui.window_size();
+                let use_flex = ctrl.dojo.active_problem.is_none()
+                    && (win_h - 360.0) >= 200.0
+                    && (!ctrl.dojo.use_db_source || ctrl.dojo.db_packs.len() <= 20);
+                if use_flex {
+                    ui.column().w_fill().h_fill().gap(8).children(|ui| {
+                        dojo_sheet_body(ui, ctrl, state, lang, true);
+                    });
+                } else {
+                    ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                        dojo_sheet_body(ui, ctrl, state, lang, false);
+                    });
+                }
+
+                // Pinned close footer outside scroll.
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "close")).clicked() {
+                        ui.close_dialog(DLG_DOJO);
+                    }
+                });
+            });
+        });
+}
+
+fn dojo_sheet_body(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: kata_core::Lang,
+    flex_table: bool,
+) {
+    let t = ui.theme();
+    let (_, win_h) = ui.window_size();
                     if ctrl.dojo.use_db_source {
                         let is_importing = ctrl.records.db_importing;
                         // Database Dojo browser (paginated 50/page, pack pills, topic filter, AI judge badge).
@@ -188,10 +219,13 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 
                         let items = ctrl.dojo.db_page_items.clone();
                         if items.is_empty() {
+                            let empty_style = if flex_table {
+                                Style::column().w_fill().h_fill().min_h(140.0)
+                            } else {
+                                Style::column().w_fill().h(140)
+                            };
                             ui.container(
-                                Style::column()
-                                    .w_fill()
-                                    .h(140)
+                                empty_style
                                     .items_center()
                                     .justify_center()
                                     .bg(t.muted)
@@ -219,7 +253,6 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 TableColumn::new(&col_ops).w(64.0),
                             ];
                             let row_h = 34.0;
-                            let table_h = ((items.len() as f32) * row_h + 36.0).clamp(150.0, 320.0);
                             let active_did = ctrl.dojo.active_db_dojo_id;
                             let mut pending_open_db: Option<u64> = None;
                             let mut selected = state
@@ -227,11 +260,18 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 .dojo
                                 .selected_row
                                 .filter(|&i| i < items.len());
-                            let table_resp = ui
+                            let tbl = ui
                                 .table(&columns, items.len())
-                                .h(table_h)
                                 .row_height(row_h)
-                                .selected(&mut selected)
+                                .selected(&mut selected);
+                            let tbl = if flex_table {
+                                tbl.h_fill()
+                            } else {
+                                let max_h = (win_h - 460.0).clamp(180.0, 360.0);
+                                let table_h = ((items.len() as f32) * row_h + 36.0).clamp(150.0, max_h);
+                                tbl.h(table_h)
+                            };
+                            let table_resp = tbl
                                 .show(|row, idx| {
                                     let it = &items[idx];
                                     let p = &it.problem;
@@ -295,6 +335,14 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                 ],
                             );
                             ui.row().w_fill().gap(6).items_center().justify_center().children(|ui| {
+                                if ui.button("«").small().ghost().disabled(page == 0).clicked() {
+                                    state.modals.dojo.selected_row = None;
+                                    ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                        pack_id: cur_pack,
+                                        topic: cur_topic,
+                                        page: 0,
+                                    });
+                                }
                                 if ui.button("‹").small().ghost().disabled(page == 0).clicked() {
                                     state.modals.dojo.selected_row = None;
                                     ctrl.dispatch(UserAction::SetDojoDbFilter {
@@ -310,6 +358,14 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                                         pack_id: cur_pack,
                                         topic: cur_topic,
                                         page: page + 1,
+                                    });
+                                }
+                                if ui.button("»").small().ghost().disabled(page + 1 >= pages).clicked() {
+                                    state.modals.dojo.selected_row = None;
+                                    ctrl.dispatch(UserAction::SetDojoDbFilter {
+                                        pack_id: cur_pack,
+                                        topic: cur_topic,
+                                        page: pages.saturating_sub(1),
                                     });
                                 }
                             });
@@ -554,7 +610,6 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         TableColumn::new(&col_ops).w(72.0),
                     ];
                     let row_h = 34.0;
-                    let table_h = ((filtered.len() as f32) * row_h + 36.0).clamp(150.0, 320.0);
                     let open_label = tr_ui(lang, "records:open");
                     let active_id = ctrl.dojo.active_problem.as_ref().map(|p| p.id.clone());
 
@@ -563,11 +618,18 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         .dojo
                         .selected_row
                         .filter(|&i| i < filtered.len());
-                    let table_resp = ui
+                    let tbl = ui
                         .table(&columns, filtered.len())
-                        .h(table_h)
                         .row_height(row_h)
-                        .selected(&mut selected)
+                        .selected(&mut selected);
+                    let tbl = if flex_table {
+                        tbl.h_fill()
+                    } else {
+                        let max_h = (win_h - 460.0).clamp(180.0, 360.0);
+                        let table_h = ((filtered.len() as f32) * row_h + 36.0).clamp(150.0, max_h);
+                        tbl.h(table_h)
+                    };
+                    let table_resp = tbl
                         .show(|row, idx| {
                             let p = &filtered[idx];
                             let is_active = active_id.as_deref() == Some(p.id.as_str());
@@ -781,15 +843,20 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             }
 
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                ui.text_input(&mut state.modals.dojo.coord_input)
+                                let coord_sub = ui
+                                    .text_input(&mut state.modals.dojo.coord_input)
                                     .w(120.0)
                                     .mono()
-                                    .placeholder(tr_ui(lang, "dojo:move_placeholder"));
-                                if ui.button(tr_ui(lang, "dojo:submit_move")).small().clicked() {
+                                    .placeholder(tr_ui(lang, "dojo:move_placeholder"))
+                                    .submitted();
+                                if coord_sub
+                                    || ui.button(tr_ui(lang, "dojo:submit_move")).small().clicked()
+                                {
                                     let raw = state.modals.dojo.coord_input.trim().to_string();
                                     if let Ok(mv) = Move::from_gtp(&raw, prob.first_player)
                                         && let Some(coord) = mv.coords
                                     {
+                                        state.modals.dojo.coord_input.clear();
                                         ctrl.dispatch(UserAction::PlayDojoMove(coord));
                                     }
                                 }
@@ -885,14 +952,4 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             });
                         });
                     }
-                });
-
-                // Pinned close footer outside scroll.
-                ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button(tr_ui(lang, "close")).clicked() {
-                        ui.close_dialog(DLG_DOJO);
-                    }
-                });
-            });
-        });
 }

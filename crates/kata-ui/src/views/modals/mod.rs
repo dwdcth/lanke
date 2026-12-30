@@ -1615,11 +1615,15 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
         .title(tr_ui(lang, "save_dojo:title"))
         .children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
+                let mut submit_save = false;
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.container(Style::row().w(68.0).items_center()).children(|ui| {
                         ui.text(tr_ui(lang, "save_dojo:name")).text_sm().muted();
                     });
-                    ui.text_input(&mut state.modals.save_dojo.title).w_fill();
+                    submit_save |= ui
+                        .text_input(&mut state.modals.save_dojo.title)
+                        .w_fill()
+                        .submitted();
                 });
 
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -1639,9 +1643,11 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     ui.container(Style::row().w(68.0).items_center()).children(|ui| {
                         ui.text(tr_ui(lang, "save_dojo:rank")).text_sm().muted();
                     });
-                    ui.text_input(&mut state.modals.save_dojo.rank_label)
+                    submit_save |= ui
+                        .text_input(&mut state.modals.save_dojo.rank_label)
                         .w(76.0)
-                        .mono();
+                        .mono()
+                        .submitted();
                     ui.flow().gap(4).w_fill().children(|ui| {
                         for preset in ["15K", "10K", "5K", "1D", "3D"] {
                             ui.key(preset, |ui| {
@@ -1698,10 +1704,11 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         });
                         ui.close_dialog(DLG_SAVE_DOJO);
                     }
-                    if ui
-                        .button(tr_ui(lang, "save_dojo:save_open"))
-                        .primary()
-                        .clicked()
+                    if (submit_save && !state.modals.save_dojo.title.trim().is_empty())
+                        || ui
+                            .button(tr_ui(lang, "save_dojo:save_open"))
+                            .primary()
+                            .clicked()
                     {
                         ctrl.dispatch(UserAction::SaveEditedToDojo {
                             title: state.modals.save_dojo.title.clone(),

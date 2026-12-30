@@ -2582,9 +2582,11 @@ fn visual_48_records_adaptive_pagination() {
     let cid = db
         .create_or_get_collection("ProGames", kata_db::CollectionKind::Book)
         .unwrap();
-    for i in 0..30usize {
+    for i in 0..60usize {
+        let col = (b'a' + (i % 19) as u8) as char;
+        let row = (b'f' + (i / 19) as u8) as char;
         let sgf = format!(
-            "(;GM[1]FF[4]SZ[19]PB[PlayerA{i}]PW[PlayerB{i}]DT[2024-01-{:02}]RE[B+R];B[pd];W[dd];B[pp];W[dp])",
+            "(;GM[1]FF[4]SZ[19]PB[PlayerA{i:02}]PW[PlayerB{i:02}]DT[2024-01-{:02}]EV[Cup #{i:02}]RE[B+R];B[pd];W[dd];B[pp];W[{col}{row}])",
             (i % 28) + 1
         );
         let t = kata_core::parse_sgf(&sgf).unwrap();
@@ -2594,16 +2596,69 @@ fn visual_48_records_adaptive_pagination() {
                 sgf.as_bytes(),
                 sgf.clone(),
                 kata_db::GameSource::ImportFile,
-                format!("g{i}.sgf"),
+                format!("g{i:02}.sgf"),
             ),
             Some(cid),
         )
         .unwrap();
     }
-    ctrl.records.db_player_page_size = 25;
-    ctrl.records.db_page_size = 25;
+    let pk = db.create_or_get_dojo_pack("Vis48Pack", false).unwrap();
+    for i in 0..55usize {
+        let x = (i % 9) as u8;
+        let y = (i / 9) as u8;
+        let mv_x = ((i + 1) % 9) as u8;
+        let mv_y = ((i + 2) % 9) as u8;
+        let sgf_x = (b'a' + mv_x) as char;
+        let sgf_y = (b'a' + mv_y) as char;
+        db.ingest_dojo_problem(
+            pk,
+            kata_core::DojoProblem {
+                id: format!("v48-dojo-{i:02}"),
+                title: format!("Dojo Problem #{i:02} — Life & Death"),
+                topic: match i % 4 {
+                    0 => kata_core::DojoTopic::LifeDeath,
+                    1 => kata_core::DojoTopic::Tesuji,
+                    2 => kata_core::DojoTopic::Endgame,
+                    _ => kata_core::DojoTopic::Ko,
+                },
+                rank_label: "3k".into(),
+                board_size: kata_core::BoardSize::square(9),
+                first_player: kata_core::Color::Black,
+                komi: 0.0,
+                roi: None,
+                setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, x, y)],
+                solution_tree_sgf: format!("(;GM[1]SZ[9];B[{sgf_x}{sgf_y}]C[OK])"),
+                source_note: String::new(),
+                source_game_gen: None,
+                lesson_brief: None,
+                srs: kata_core::SrsCard::default(),
+            },
+            false,
+        )
+        .unwrap();
+    }
+    ctrl.records.db_player_page_size = 50;
+    ctrl.records.db_page_size = 50;
     ctrl.dispatch(crate::actions::UserAction::RefreshDb);
     ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(None));
+    assert_eq!(ctrl.records.db_items.len(), 50);
+    assert_eq!(ctrl.records.db_total_matching, 60);
+    ctrl.fox.results = (0..65usize)
+        .map(|i| kata_engine::FoxGameEntry {
+            chessid: format!("fox-{i:03}"),
+            black_uid: format!("{}", 1000 + i),
+            white_uid: format!("{}", 2000 + i),
+            black_name: format!("KeJie{i:02}"),
+            white_name: format!("Shin{i:02}"),
+            black_rank: "9d".into(),
+            white_rank: "9d".into(),
+            winner: 1,
+            result_text: "B+R".into(),
+            move_count: 180 + (i as u32),
+            end_time: format!("2026-12-{:02} 12:00:00", (i % 28) + 1),
+            title: format!("Fox Game #{i:02}"),
+        })
+        .collect();
 
     let mut app = studio_app(ctrl, false);
     let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
@@ -2612,17 +2667,21 @@ fn visual_48_records_adaptive_pagination() {
     for _ in 0..2 {
         ctx.frame(&mut target, &mut app);
     }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+
+    // 48: Players tab (50 rows on page 1/3).
     app.ui.modals.records.tab = 4;
     for _ in 0..4 {
         ctx.frame(&mut target, &mut app);
     }
-    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
     write_png(
         &output_dir().join("48_records_adaptive_pagination.png"),
         1360,
         860,
         &target.snapshot().pixels,
     );
+
+    // 48b: DB Games tab (50 rows on page 1/2 — reproduces user's scenario).
     app.ui.modals.records.tab = 0;
     for _ in 0..3 {
         ctx.frame(&mut target, &mut app);
@@ -2633,6 +2692,183 @@ fn visual_48_records_adaptive_pagination() {
         860,
         &target.snapshot().pixels,
     );
+
+    // 48c: FoxWQ tab (65 mock entries, page_size=25 -> page 1/3).
+    app.ui.modals.records.tab = 2;
+    app.ui.modals.records.fox_page = 0;
+    app.ui.modals.records.fox_page_size = 25;
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("48c_records_fox_pager.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // 48d: DB Games tab with show_db_manager expanded.
+    app.ui.modals.records.tab = 0;
+    app.ui.modals.records.show_db_manager = true;
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("48d_records_games_with_db_manager.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    app.ui.modals.records.show_db_manager = false;
+    app.ui.modals.records.tab = 0;
+
+    // 48e: Dojo sheet in DB mode (50 rows on page 1/2).
+    // Close Records and reuse the same `app` so we never open a second fjall handle on `dir`.
+    app.controller
+        .dispatch(crate::actions::UserAction::SetDojoUseDb(true));
+    app.ui.modals.request(ModalId::Dojo);
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("48e_dojo_db_adaptive_pager.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_fox_pagination_slicing_and_reset() {
+    let mut draft = crate::views::modals::records::RecordsDraft::default();
+    assert_eq!(draft.fox_page_size_effective(), 50);
+    draft.fox_page_size = 25;
+    let total = 65usize;
+    let pages = total.div_ceil(draft.fox_page_size_effective()).max(1);
+    assert_eq!(pages, 3);
+    let slice_len = |page: usize, total: usize, ps: usize| {
+        let pages = total.div_ceil(ps).max(1);
+        let cur = page.min(pages - 1);
+        let start = cur.saturating_mul(ps);
+        let end = (start + ps).min(total);
+        (cur, end - start)
+    };
+    assert_eq!(slice_len(0, 65, 25), (0, 25));
+    assert_eq!(slice_len(1, 65, 25), (1, 25));
+    assert_eq!(slice_len(2, 65, 25), (2, 15));
+    // Clamp when result set shrinks.
+    assert_eq!(slice_len(2, 10, 25), (0, 10));
+    draft.fox_page = 2;
+    draft.selected_fox = Some(5);
+    draft.reset();
+    assert_eq!(draft.fox_page, 0);
+    assert_eq!(draft.selected_fox, None);
+    assert_eq!(draft.fox_page_size_effective(), 25);
+}
+
+#[test]
+fn test_search_enter_key_submits_and_requests_repaint() {
+    let dir = std::env::temp_dir().join(format!("lanke-enter-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let cid = db
+        .create_or_get_collection("EnterTest", kata_db::CollectionKind::Book)
+        .unwrap();
+    for (i, (pb, pw, mv4)) in [
+        ("KeJie", "Shin", "af"),
+        ("Lee", "Park", "bf"),
+        ("GuLi", "Cho", "cf"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sgf = format!(
+            "(;GM[1]FF[4]SZ[19]PB[{pb}]PW[{pw}]DT[2024-02-0{}]RE[B+R];B[pd];W[dd];B[pp];W[{mv4}])",
+            i + 1
+        );
+        let t = kata_core::parse_sgf(&sgf).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(
+                &t,
+                sgf.as_bytes(),
+                sgf.clone(),
+                kata_db::GameSource::ImportFile,
+                format!("enter-{i}.sgf"),
+            ),
+            Some(cid),
+        )
+        .unwrap();
+    }
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    assert_eq!(ctrl.records.db_items.len(), 3);
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+
+    // Focus top library search box inside the right sheet (x ~ 612..820, y ~ 65..100).
+    let click = |ctx: &mut Context, target: &mut Offscreen, app: &mut KataApp, x: f32, y: f32| {
+        ctx.input.pointer = Some((x, y));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(target, app);
+        ctx.input.pointer = Some((x, y));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(target, app);
+    };
+    click(&mut ctx, &mut target, &mut app, 680.0, 80.0);
+
+    // Switch to Tab 4 first to also verify submitting top search switches back to Tab 0.
+    app.ui.modals.records.tab = 4;
+    ctx.frame(&mut target, &mut app);
+    // Re-click top search to guarantee focus.
+    click(&mut ctx, &mut target, &mut app, 680.0, 80.0);
+    app.ui.modals.records.search = "KeJie".to_string();
+    ctx.input.push_key(cpui::Key::Enter);
+    let out = ctx.frame(&mut target, &mut app);
+    assert!(out.repaint, "deferred RefreshDb after Enter must request repaint");
+    assert_eq!(app.ui.modals.records.tab, 0);
+    assert_eq!(app.controller.records.db_query_text, "KeJie");
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.controller.records.db_items.len(), 1);
+    assert_eq!(app.controller.records.db_items[0].meta.pb_raw, "KeJie");
+
+    // Verify Enter in FoxWQ query starts searching and resets fox_page to 0.
+    // Note: in headless `studio_app` (`bus == None`), `poll_fox_jobs` clears `searching`
+    // immediately after taking `pending_search_job`, so assert on `search_epoch` & `search_status`.
+    app.ui.modals.records.tab = 2;
+    app.ui.modals.records.fox_page = 2;
+    app.ui.modals.records.fox_query = "KeJie".to_string();
+    let prev_epoch = app.controller.fox.search_epoch;
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+    // Click FoxWQ query input inside right sheet below toolbar + segmented tabs.
+    click(&mut ctx, &mut target, &mut app, 680.0, 165.0);
+    ctx.input.push_key(cpui::Key::Enter);
+    let fox_out = ctx.frame(&mut target, &mut app);
+    assert!(
+        fox_out.repaint,
+        "deferred FoxStartSearch after Enter must request repaint"
+    );
+    assert_eq!(
+        app.controller.fox.search_epoch,
+        prev_epoch + 1,
+        "Enter in fox_query must dispatch FoxStartSearch"
+    );
+    assert_eq!(app.ui.modals.records.fox_page, 0);
+    app.controller.fox.cancel_all_threads();
+    drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -43,6 +43,8 @@ pub struct RecordsDraft {
     pub fox_query: String,
     pub fox_opponent: String,
     pub fox_full_history: bool,
+    pub fox_page: usize,
+    pub fox_page_size: usize,
     pub selected_library: Option<usize>,
     pub selected_fox: Option<usize>,
     pub editing_db_id: Option<u64>,
@@ -59,6 +61,14 @@ pub struct RecordsDraft {
 }
 
 impl RecordsDraft {
+    pub fn fox_page_size_effective(&self) -> usize {
+        if self.fox_page_size == 0 {
+            50
+        } else {
+            self.fox_page_size
+        }
+    }
+
     pub fn reset(&mut self) {
         self.editing_name = None;
         self.editing_db_id = None;
@@ -67,7 +77,9 @@ impl RecordsDraft {
         self.note_draft.clear();
         self.black_draft.clear();
         self.white_draft.clear();
+        self.fox_page = 0;
         self.selected_library = None;
+        self.selected_fox = None;
         self.search_dirty_since = None;
         self.confirm_purge_db_id = None;
         self.confirm_empty_db_trash = false;
@@ -129,8 +141,8 @@ fn render_pagination_bar(
     let mut new_page: Option<usize> = None;
     let mut new_size: Option<usize> = None;
     ui.key(format!("{key_prefix}-pager"), |ui| {
-        ui.flow().w_fill().gap(6).items_center().children(|ui| {
-            ui.text(info).text_sm().mono().muted();
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(info).text_sm().mono().muted().truncate();
             ui.spacer();
             if show_size_pills {
                 for sz in [25usize, 50, 100] {
@@ -209,11 +221,44 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         .size(760.0)
         .title(tr_ui(lang, "records:title"))
         .children(|ui| {
-            ui.column().w_fill().h_fill().gap(10).children(|ui| {
-                ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+            ui.column().w_fill().h_fill().gap(8).children(|ui| {
                 // Toolbar: search + import ZIP/files + switch DB + coach + refresh.
                 let is_importing = ctrl.records.db_importing;
                 let is_busy = is_importing || ctrl.records.db_location_busy;
+                let mut extra_banners_h: f32 = 0.0;
+                if is_importing {
+                    extra_banners_h += 40.0;
+                }
+                if ctrl.records.db_location_busy {
+                    extra_banners_h += 40.0;
+                }
+                if ctrl.records.db_path_missing.is_some() {
+                    extra_banners_h += 95.0;
+                }
+                if ctrl.records.db_location_notice.is_some() {
+                    extra_banners_h += 50.0;
+                }
+                if ctrl.records.pending_db_source.is_some() {
+                    extra_banners_h += 110.0;
+                }
+                if state.modals.records.show_db_manager {
+                    extra_banners_h += 140.0;
+                }
+                if ctrl.records.last_import_report.is_some() {
+                    extra_banners_h += 65.0;
+                }
+                if ctrl.records.bundled_seed_available {
+                    extra_banners_h += 50.0;
+                }
+                if ctrl.records.active_editions.len() > 1 && ctrl.records.active_db_game.is_some() {
+                    extra_banners_h += 36.0;
+                }
+                if state.modals.records.tab == 0
+                    && !ctrl.records.entries.is_empty()
+                    && !ctrl.records.legacy_migrated_done
+                {
+                    extra_banners_h += 44.0;
+                }
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     let prev_search = state.modals.records.search.clone();
                     let submitted = ui
@@ -238,6 +283,9 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .is_some_and(|t0| t0.elapsed() >= std::time::Duration::from_millis(300));
                     if submitted || search_clicked || debounce_elapsed {
                         state.modals.records.search_dirty_since = None;
+                        if submitted || search_clicked {
+                            state.modals.records.tab = 0;
+                        }
                         ctrl.records.db_query_text = state.modals.records.search.clone();
                         ctrl.records.db_page = 0;
                         state.modals.records.selected_library = None;
@@ -737,16 +785,64 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 }
 
+                let (_, win_h) = ui.window_size();
+                let both_trashes =
+                    !ctrl.records.db_trash.is_empty() && !ctrl.records.trash_entries.is_empty();
+                let use_flex = match state.modals.records.tab {
+                    0 => {
+                        state.modals.records.editing_db_id.is_none()
+                            && state.modals.records.editing_name.is_none()
+                            && (win_h - 490.0 - extra_banners_h) >= 180.0
+                    }
+                    4 => {
+                        ctrl.records.db_selected_player.is_none()
+                            && (win_h - 440.0 - extra_banners_h) >= 180.0
+                    }
+                    2 => (win_h - 420.0 - extra_banners_h) >= 180.0,
+                    1 => !both_trashes && (win_h - 330.0 - extra_banners_h) >= 180.0,
+                    _ => false,
+                };
+                if use_flex {
+                    ui.column().w_fill().h_fill().gap(8).children(|ui| {
+                        records_tab_body(ui, ctrl, state, lang, true);
+                    });
+                } else {
+                    ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                        records_tab_body(ui, ctrl, state, lang, false);
+                    });
+                }
+
+                // Pinned close footer outside scroll.
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button(tr_ui(lang, "close")).clicked() {
+                        state.modals.records.reset();
+                        ui.close_dialog(DLG_RECORDS);
+                    }
+                });
+            });
+        });
+}
+
+fn records_tab_body(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    lang: kata_core::Lang,
+    flex_table: bool,
+) {
+    let t = ui.theme();
+    let is_importing = ctrl.records.db_importing;
                 if state.modals.records.tab == 4 {
-                    db_players_tab(ui, ctrl, state, lang);
+                    db_players_tab(ui, ctrl, state, lang, flex_table);
                 } else if state.modals.records.tab == 3 {
                     db_collections_tab(ui, ctrl, state, lang);
                 } else if state.modals.records.tab == 2 {
-                    fox_records_tab(ui, ctrl, state, lang);
+                    fox_records_tab(ui, ctrl, state, lang, flex_table);
                 } else if state.modals.records.tab == 1 {
                     if !ctrl.records.db_trash.is_empty() {
-                        db_trash_section(ui, ctrl, state, lang);
+                        db_trash_section(ui, ctrl, state, lang, flex_table);
                     }
+                    if ctrl.records.db_trash.is_empty() || !ctrl.records.trash_entries.is_empty() {
                     if let Some(err) = ctrl.records.last_error.clone() {
                         ui.container(
                             Style::row()
@@ -793,10 +889,13 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     let mut pending_restore: Option<String> = None;
                     let mut pending_purge: Option<String> = None;
                     if trash.is_empty() {
+                        let empty_style = if flex_table {
+                            Style::column().w_fill().h_fill().min_h(160.0)
+                        } else {
+                            Style::column().w_fill().h(180)
+                        };
                         ui.container(
-                            Style::column()
-                                .w_fill()
-                                .h(180)
+                            empty_style
                                 .items_center()
                                 .justify_center()
                                 .gap(6)
@@ -828,17 +927,14 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             TableColumn::new(&col_ops).w(160.0),
                         ];
                         let row_h = 34.0;
-                        let (_, win_h) = ui.window_size();
-                        let table_h = adaptive_table_h(
-                            trash.len(),
-                            row_h,
-                            (win_h - 320.0).clamp(260.0, 760.0),
-                            160.0,
-                        );
-                        ui.table(&columns, trash.len())
-                            .h(table_h)
-                            .row_height(row_h)
-                            .show(|row, idx| {
+                        let tbl = ui.table(&columns, trash.len()).row_height(row_h);
+                        let tbl = if flex_table {
+                            tbl.h_fill()
+                        } else {
+                            let h = adaptive_table_h(trash.len(), row_h, 240.0, 140.0);
+                            tbl.h(h)
+                        };
+                        tbl.show(|row, idx| {
                                 let item = &trash[idx];
                                 row.cell(|ui| {
                                     ui.key(format!("tr-name-{}", item.name), |ui| {
@@ -889,20 +985,23 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     if let Some(name) = pending_purge {
                         ctrl.dispatch(UserAction::PurgeTrashedRecord(name));
                     }
+                    }
                 } else {
                 // Save current game into GoDatabase (plus legacy fallback banner when legacy files exist).
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.text_input(&mut state.modals.records.save_name)
+                    let save_sub = ui
+                        .text_input(&mut state.modals.records.save_name)
                         .w_fill()
                         .mono()
-                        .placeholder(tr_ui(lang, "records:save_name_hint"));
-                    if ui
+                        .placeholder(tr_ui(lang, "records:save_name_hint"))
+                        .submitted();
+                    let save_clicked = ui
                         .button(tr_ui(lang, "records:save_current"))
                         .icon(IconName::Save)
                         .small()
                         .primary()
-                        .clicked()
-                    {
+                        .clicked();
+                    if save_sub || save_clicked {
                         let requested = state.modals.records.save_name.trim().to_string();
                         ctrl.dispatch(UserAction::SaveCurrentToDb {
                             collection_name: None,
@@ -1166,7 +1265,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ui.text(err).selectable().text_sm().text_color(t.danger).truncate();
                         });
                     }
-                    db_games_table(ui, ctrl, state, lang);
+                    db_games_table(ui, ctrl, state, lang, flex_table);
                     db_meta_editor(ui, ctrl, state, lang);
                 } else {
                 if let Some(err) = ctrl.records.last_error.clone() {
@@ -1207,10 +1306,13 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 let mut pending_delete: Option<String> = None;
 
                 if filtered.is_empty() {
+                    let empty_style = if flex_table {
+                        Style::column().w_fill().h_fill().min_h(160.0)
+                    } else {
+                        Style::column().w_fill().h(180)
+                    };
                     ui.container(
-                        Style::column()
-                            .w_fill()
-                            .h(180)
+                        empty_style
                             .items_center()
                             .justify_center()
                             .gap(6)
@@ -1239,12 +1341,6 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     ];
                     let row_h = 34.0;
                     let (_, win_h) = ui.window_size();
-                    let table_h = adaptive_table_h(
-                        filtered.len(),
-                        row_h,
-                        (win_h - 320.0).clamp(260.0, 760.0),
-                        180.0,
-                    );
                     let active_name = ctrl.records.active_name.clone();
                     let tip_open = tr_ui(lang, "records:open");
                     let tip_edit = tr_ui(lang, "records:edit");
@@ -1257,11 +1353,22 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .records
                         .selected_library
                         .filter(|&i| i < filtered.len());
-                    let table_resp = ui
+                    let tbl = ui
                         .table(&columns, filtered.len())
-                        .h(table_h)
                         .row_height(row_h)
-                        .selected(&mut selected)
+                        .selected(&mut selected);
+                    let tbl = if flex_table {
+                        tbl.h_fill()
+                    } else {
+                        let table_h = adaptive_table_h(
+                            filtered.len(),
+                            row_h,
+                            (win_h - 520.0).clamp(180.0, 340.0),
+                            150.0,
+                        );
+                        tbl.h(table_h)
+                    };
+                    let table_resp = tbl
                         .show(|row, idx| {
                             let entry = &filtered[idx];
                             let is_active = active_name.as_deref() == Some(entry.name.as_str());
@@ -1380,37 +1487,46 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .text_sm()
                         .font_semibold()
                         .truncate();
+                        let mut submit_edit = false;
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "records:col_name")).selectable()
                                 .text_sm()
                                 .w(68.0);
-                            ui.text_input(&mut state.modals.records.rename_draft)
+                            submit_edit |= ui
+                                .text_input(&mut state.modals.records.rename_draft)
                                 .w_fill()
-                                .mono();
+                                .mono()
+                                .submitted();
                         });
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "records:col_players")).selectable()
                                 .text_sm()
                                 .w(68.0);
-                            ui.text_input(&mut state.modals.records.black_draft)
+                            submit_edit |= ui
+                                .text_input(&mut state.modals.records.black_draft)
                                 .w_fill()
-                                .placeholder(tr_ui(lang, "black_player"));
-                            ui.text_input(&mut state.modals.records.white_draft)
+                                .placeholder(tr_ui(lang, "black_player"))
+                                .submitted();
+                            submit_edit |= ui
+                                .text_input(&mut state.modals.records.white_draft)
                                 .w_fill()
-                                .placeholder(tr_ui(lang, "white_player"));
+                                .placeholder(tr_ui(lang, "white_player"))
+                                .submitted();
                         });
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "records:col_note")).selectable()
                                 .text_sm()
                                 .w(68.0);
-                            ui.text_input(&mut state.modals.records.note_draft)
-                                .w_fill();
+                            submit_edit |= ui
+                                .text_input(&mut state.modals.records.note_draft)
+                                .w_fill()
+                                .submitted();
                         });
                         ui.row().w_fill().gap(8).justify_end().children(|ui| {
                             if ui.button(tr_ui(lang, "cancel")).small().clicked() {
                                 state.modals.records.reset();
                             }
-                            if ui.button(tr_ui(lang, "save")).small().primary().clicked() {
+                            if submit_edit || ui.button(tr_ui(lang, "save")).small().primary().clicked() {
                                 let draft = state.modals.records.clone();
                                 let trimmed_new = draft.rename_draft.trim().to_string();
                                 // Note & players allow clearing to empty (no `!is_empty()` guard).
@@ -1436,17 +1552,6 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 }
                 }
                 }
-                });
-
-                // Pinned close footer outside scroll.
-                ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button(tr_ui(lang, "close")).clicked() {
-                        state.modals.records.reset();
-                        ui.close_dialog(DLG_RECORDS);
-                    }
-                });
-            });
-        });
 }
 
 fn db_games_table(
@@ -1454,14 +1559,18 @@ fn db_games_table(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     lang: kata_core::Lang,
+    flex_table: bool,
 ) {
     let t = ui.theme();
     let items = ctrl.records.db_items.clone();
     if items.is_empty() {
+        let empty_style = if flex_table {
+            Style::column().w_fill().h_fill().min_h(160.0)
+        } else {
+            Style::column().w_fill().h(180)
+        };
         ui.container(
-            Style::column()
-                .w_fill()
-                .h(180)
+            empty_style
                 .items_center()
                 .justify_center()
                 .gap(6)
@@ -1492,12 +1601,6 @@ fn db_games_table(
     ];
     let row_h = 34.0;
     let (_, win_h) = ui.window_size();
-    let avail_h = if state.modals.records.editing_db_id.is_some() {
-        (win_h - 540.0).clamp(200.0, 500.0)
-    } else {
-        (win_h - 400.0).clamp(260.0, 780.0)
-    };
-    let table_h = adaptive_table_h(items.len(), row_h, avail_h, 200.0);
     let active_pair = ctrl.records.active_db_game;
     let badge_comment = tr_ui(lang, "records:db_badge_comment");
     let badge_edition = tr_ui(lang, "records:db_badge_editions");
@@ -1516,11 +1619,17 @@ fn db_games_table(
         .records
         .selected_library
         .filter(|&i| i < items.len());
-    let table_resp = ui
+    let tbl = ui
         .table(&columns, items.len())
-        .h(table_h)
         .row_height(row_h)
-        .selected(&mut selected)
+        .selected(&mut selected);
+    let tbl = if flex_table {
+        tbl.h_fill()
+    } else {
+        let avail_h = (win_h - 520.0).clamp(180.0, 340.0);
+        tbl.h(adaptive_table_h(items.len(), row_h, avail_h, 150.0))
+    };
+    let table_resp = tbl
         .show(|row, idx| {
             let item = &items[idx];
             let m = &item.meta;
@@ -1692,24 +1801,39 @@ fn db_meta_editor(
         ui.text(format!("{} #{gid}", tr_ui(lang, "records:edit")))
             .text_sm()
             .font_semibold();
+        let mut submit_meta = false;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text(tr_ui(lang, "records:col_players")).text_sm().w(68.0);
-            ui.text_input(&mut state.modals.records.black_draft).w_fill().placeholder(tr_ui(lang, "black_player"));
-            ui.text_input(&mut state.modals.records.white_draft).w_fill().placeholder(tr_ui(lang, "white_player"));
+            submit_meta |= ui
+                .text_input(&mut state.modals.records.black_draft)
+                .w_fill()
+                .placeholder(tr_ui(lang, "black_player"))
+                .submitted();
+            submit_meta |= ui
+                .text_input(&mut state.modals.records.white_draft)
+                .w_fill()
+                .placeholder(tr_ui(lang, "white_player"))
+                .submitted();
         });
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text(tr_ui(lang, "records:db_col_event")).text_sm().w(68.0);
-            ui.text_input(&mut state.modals.records.db_event_draft).w_fill();
+            submit_meta |= ui
+                .text_input(&mut state.modals.records.db_event_draft)
+                .w_fill()
+                .submitted();
         });
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text(tr_ui(lang, "records:col_note")).text_sm().w(68.0);
-            ui.text_input(&mut state.modals.records.note_draft).w_fill();
+            submit_meta |= ui
+                .text_input(&mut state.modals.records.note_draft)
+                .w_fill()
+                .submitted();
         });
         ui.row().w_fill().gap(8).justify_end().children(|ui| {
             if ui.button(tr_ui(lang, "cancel")).small().clicked() {
                 state.modals.records.editing_db_id = None;
             }
-            if ui.button(tr_ui(lang, "save")).small().primary().clicked() {
+            if submit_meta || ui.button(tr_ui(lang, "save")).small().primary().clicked() {
                 let d = state.modals.records.clone();
                 ctrl.dispatch(UserAction::UpdateDbGameMeta {
                     game_id: gid,
@@ -1776,6 +1900,7 @@ fn db_players_tab(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     lang: kata_core::Lang,
+    flex_table: bool,
 ) {
     let t = ui.theme();
     ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -1943,10 +2068,13 @@ fn db_players_tab(
     let mut pending_filter: Option<u32> = None;
 
     if players.is_empty() {
+        let empty_style = if flex_table {
+            Style::column().w_fill().h_fill().min_h(160.0)
+        } else {
+            Style::column().w_fill().h(140)
+        };
         ui.container(
-            Style::column()
-                .w_fill()
-                .h(140)
+            empty_style
                 .items_center()
                 .justify_center()
                 .gap(6)
@@ -1972,27 +2100,27 @@ fn db_players_tab(
         ];
         let row_h = 34.0;
         let (_, win_h) = ui.window_size();
-        let avail_h = if ctrl.records.db_selected_player.is_none() {
-            (win_h - 390.0).clamp(280.0, 760.0)
-        } else {
-            (win_h * 0.28).clamp(190.0, 300.0)
-        };
-        let min_h = if ctrl.records.db_selected_player.is_none() {
-            240.0
-        } else {
-            150.0
-        };
-        let table_h = adaptive_table_h(players.len(), row_h, avail_h, min_h);
         let mut selected = state
             .modals
             .records
             .selected_player_row
             .filter(|&i| i < players.len());
-        let table_resp = ui
+        let tbl = ui
             .table(&columns, players.len())
-            .h(table_h)
             .row_height(row_h)
-            .selected(&mut selected)
+            .selected(&mut selected);
+        let tbl = if flex_table {
+            tbl.h_fill()
+        } else {
+            let avail_h = if ctrl.records.db_selected_player.is_none() {
+                (win_h - 520.0).clamp(180.0, 340.0)
+            } else {
+                (win_h * 0.25).clamp(160.0, 260.0)
+            };
+            let table_h = adaptive_table_h(players.len(), row_h, avail_h, 150.0);
+            tbl.h(table_h)
+        };
+        let table_resp = tbl
             .show(|row, idx| {
                 let entry = &players[idx];
                 let pid = entry.entity.player_id;
@@ -2310,15 +2438,17 @@ fn db_players_tab(
                             .muted();
                     }
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        ui.text_input(&mut state.modals.records.bind_alias_draft)
+                        let bind_sub = ui
+                            .text_input(&mut state.modals.records.bind_alias_draft)
                             .w_fill()
-                            .placeholder(tr_ui(lang, "records:db_bind_alias_hint"));
-                        if ui
+                            .placeholder(tr_ui(lang, "records:db_bind_alias_hint"))
+                            .submitted();
+                        let bind_clicked = ui
                             .button(tr_ui(lang, "records:db_bind_alias"))
                             .small()
                             .primary()
-                            .clicked()
-                        {
+                            .clicked();
+                        if bind_sub || bind_clicked {
                             let alias = state.modals.records.bind_alias_draft.trim().to_string();
                             if !alias.is_empty() {
                                 state.modals.records.bind_alias_draft.clear();
@@ -2694,6 +2824,7 @@ fn db_trash_section(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     lang: kata_core::Lang,
+    flex_table: bool,
 ) {
     let confirm_empty = state.modals.records.confirm_empty_db_trash;
     let confirm_purge_id = state.modals.records.confirm_purge_db_id;
@@ -2748,17 +2879,14 @@ fn db_trash_section(
         TableColumn::new(&col_players),
         TableColumn::new(&col_ops).w(170.0),
     ];
-    let (_, win_h) = ui.window_size();
-    let h = adaptive_table_h(
-        trash.len(),
-        34.0,
-        (win_h - 320.0).clamp(260.0, 760.0),
-        140.0,
-    );
-    ui.table(&columns, trash.len())
-        .h(h)
-        .row_height(34.0)
-        .show(|row, idx| {
+    let tbl = ui.table(&columns, trash.len()).row_height(34.0);
+    let tbl = if flex_table {
+        tbl.h_fill()
+    } else {
+        let h = adaptive_table_h(trash.len(), 34.0, 240.0, 140.0);
+        tbl.h(h)
+    };
+    tbl.show(|row, idx| {
             let m = &trash[idx].meta;
             let is_confirming = confirm_purge_id == Some(m.game_id);
             row.text(format!("#{}", m.game_id)).text_sm().mono().muted();
@@ -2827,16 +2955,22 @@ fn fox_records_tab(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     lang: kata_core::Lang,
+    flex_table: bool,
 ) {
     let t = ui.theme();
     // Search input row.
     ui.row().w_fill().gap(6).items_center().children(|ui| {
-        ui.text_input(&mut state.modals.records.fox_query)
+        let q_sub = ui
+            .text_input(&mut state.modals.records.fox_query)
             .w_fill()
-            .placeholder(tr_ui(lang, "fox:query_hint"));
-        ui.text_input(&mut state.modals.records.fox_opponent)
+            .placeholder(tr_ui(lang, "fox:query_hint"))
+            .submitted();
+        let opp_sub = ui
+            .text_input(&mut state.modals.records.fox_opponent)
             .w(150.0)
-            .placeholder(tr_ui(lang, "fox:opponent_hint"));
+            .placeholder(tr_ui(lang, "fox:opponent_hint"))
+            .submitted();
+        let mut start_search = false;
         if ctrl.fox.searching {
             if ui
                 .button(tr_ui(lang, "fox:stop"))
@@ -2847,13 +2981,18 @@ fn fox_records_tab(
             {
                 ctrl.dispatch(UserAction::FoxCancelSearch);
             }
-        } else if ui
-            .button(tr_ui(lang, "fox:search"))
-            .icon(IconName::Search)
-            .small()
-            .primary()
-            .clicked()
-        {
+        } else {
+            let search_clicked = ui
+                .button(tr_ui(lang, "fox:search"))
+                .icon(IconName::Search)
+                .small()
+                .primary()
+                .clicked();
+            start_search = q_sub || opp_sub || search_clicked;
+        }
+        if start_search {
+            state.modals.records.fox_page = 0;
+            state.modals.records.selected_fox = None;
             let q = state.modals.records.fox_query.clone();
             let opp = state.modals.records.fox_opponent.clone();
             let full = state.modals.records.fox_full_history;
@@ -2985,10 +3124,13 @@ fn fox_records_tab(
     let mut download_one: Option<(String, bool)> = None;
 
     if entries.is_empty() {
+        let empty_style = if flex_table {
+            Style::column().w_fill().h_fill().min_h(160.0)
+        } else {
+            Style::column().w_fill().h(180)
+        };
         ui.container(
-            Style::column()
-                .w_fill()
-                .h(180)
+            empty_style
                 .items_center()
                 .justify_center()
                 .gap(6)
@@ -3006,6 +3148,15 @@ fn fox_records_tab(
                 .muted();
         });
     } else {
+        let total = entries.len();
+        let page_size = state.modals.records.fox_page_size_effective();
+        let pages = total.div_ceil(page_size).max(1);
+        let page = state.modals.records.fox_page.min(pages - 1);
+        state.modals.records.fox_page = page;
+        let start = page.saturating_mul(page_size);
+        let end = (start + page_size).min(total);
+        let page_entries = &entries[start..end];
+
         let col_players = tr_ui(lang, "fox:col_players");
         let col_result = tr_ui(lang, "fox:col_result");
         let col_moves = tr_ui(lang, "fox:col_moves");
@@ -3024,24 +3175,29 @@ fn fox_records_tab(
         ];
         let row_h = 34.0;
         let (_, win_h) = ui.window_size();
-        let table_h = adaptive_table_h(
-            entries.len(),
-            row_h,
-            (win_h - 320.0).clamp(260.0, 760.0),
-            180.0,
-        );
         let mut fox_selected = state
             .modals
             .records
             .selected_fox
-            .filter(|&i| i < entries.len());
-        let table_resp = ui
-            .table(&columns, entries.len())
-            .h(table_h)
+            .filter(|&i| i < page_entries.len());
+        let tbl = ui
+            .table(&columns, page_entries.len())
             .row_height(row_h)
-            .selected(&mut fox_selected)
+            .selected(&mut fox_selected);
+        let tbl = if flex_table {
+            tbl.h_fill()
+        } else {
+            let table_h = adaptive_table_h(
+                page_entries.len(),
+                row_h,
+                (win_h - 520.0).clamp(180.0, 340.0),
+                150.0,
+            );
+            tbl.h(table_h)
+        };
+        let table_resp = tbl
             .show(|row, idx| {
-                let item = &entries[idx];
+                let item = &page_entries[idx];
                 let is_sel = selected.contains(&item.chessid);
                 let is_saved = downloaded_ids.contains(item.chessid.as_str());
                 row.cell(|ui| {
@@ -3115,9 +3271,30 @@ fn fox_records_tab(
             && toggle_id.is_none()
             && !is_downloading
             && let Some(idx) = table_resp.activated()
-            && let Some(item) = entries.get(idx)
+            && let Some(item) = page_entries.get(idx)
         {
             download_one = Some((item.chessid.clone(), true));
+        }
+
+        let (fox_new_page, fox_new_size) = render_pagination_bar(
+            ui,
+            lang,
+            PagerSpec {
+                page,
+                page_size,
+                total,
+                capped: false,
+                show_size_pills: true,
+                key_prefix: "fox-games",
+            },
+        );
+        if let Some(sz) = fox_new_size {
+            state.modals.records.fox_page_size = sz;
+            state.modals.records.fox_page = 0;
+            state.modals.records.selected_fox = None;
+        } else if let Some(p) = fox_new_page {
+            state.modals.records.fox_page = p;
+            state.modals.records.selected_fox = None;
         }
     }
 

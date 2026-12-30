@@ -232,18 +232,22 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             .text_sm()
                             .font_semibold();
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text_input(&mut state.modals.ogs.game_id_text)
+                            let id_sub = ui
+                                .text_input(&mut state.modals.ogs.game_id_text)
                                 .w(180.0)
                                 .mono()
-                                .placeholder(tr_ui(lang, "ogs:game_id_placeholder"));
+                                .placeholder(tr_ui(lang, "ogs:game_id_placeholder"))
+                                .submitted();
                             let parsed_id = state.modals.ogs.game_id_text.trim().parse::<u64>().ok();
-                            if ui
+                            let fetch_clicked = ui
                                 .button(tr_ui(lang, "ogs:fetch_spectator"))
                                 .icon(IconName::Download)
                                 .small()
                                 .primary()
                                 .disabled(ctrl.ogs.loading || parsed_id.is_none())
-                                .clicked()
+                                .clicked();
+                            if (id_sub || fetch_clicked)
+                                && !ctrl.ogs.loading
                                 && let Some(id) = parsed_id
                             {
                                 ctrl.dispatch(UserAction::FetchOgsSpectatorGame(id));
