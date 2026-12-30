@@ -21,6 +21,10 @@ pub const FD_RECORDS_IMPORT: &str = "records-import";
 pub const FD_RECORDS_MIGRATE: &str = "records-migrate";
 /// File-dialog key for importing files/ZIP archives into `GoDatabase`.
 pub const FD_DB_IMPORT: &str = "db-import";
+/// File-dialog key for selecting an external `fjall` database folder.
+pub const FD_DB_OPEN_FOLDER: &str = "db-open-folder";
+/// File-dialog key for selecting an external `fjall` database `.zip` archive.
+pub const FD_DB_OPEN_ZIP: &str = "db-open-zip";
 /// File-dialog key for exporting a game edition as `.sgf`.
 pub const FD_DB_EXPORT_SGF: &str = "db-export-sgf";
 
@@ -51,6 +55,7 @@ pub struct RecordsDraft {
     pub bind_alias_draft: String,
     pub selected_player_row: Option<usize>,
     pub player_search_dirty_since: Option<std::time::Instant>,
+    pub show_db_manager: bool,
 }
 
 impl RecordsDraft {
@@ -70,6 +75,7 @@ impl RecordsDraft {
         self.bind_alias_draft.clear();
         self.selected_player_row = None;
         self.player_search_dirty_since = None;
+        self.show_db_manager = false;
         self.tab = 0;
     }
 }
@@ -94,8 +100,9 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
-                // Toolbar: search + import ZIP/files + legacy migrate + coach + refresh.
+                // Toolbar: search + import ZIP/files + switch DB + coach + refresh.
                 let is_importing = ctrl.records.db_importing;
+                let is_busy = is_importing || ctrl.records.db_location_busy;
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     let prev_search = state.modals.records.search.clone();
                     let submitted = ui
@@ -128,19 +135,23 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .button(tr_ui(lang, "records:db_import_zip"))
                         .icon(IconName::FolderOpen)
                         .small()
-                        .disabled(is_importing)
+                        .disabled(is_busy)
                         .clicked()
                     {
                         state.file.db_import_request = true;
                     }
-                    if ui
-                        .button(tr_ui(lang, "records:migrate"))
+                    let mgr_btn = ui
+                        .button(tr_ui(lang, "records:db_manage_btn"))
                         .icon(IconName::ArrowLeftRight)
-                        .small()
-                        .disabled(is_importing)
-                        .clicked()
-                    {
-                        state.file.migrate_records_request = true;
+                        .small();
+                    let mgr_clicked = if state.modals.records.show_db_manager {
+                        mgr_btn.primary().clicked()
+                    } else {
+                        mgr_btn.clicked()
+                    };
+                    if mgr_clicked {
+                        state.modals.records.show_db_manager =
+                            !state.modals.records.show_db_manager;
                     }
                     if ui
                         .button(tr_ui(lang, "coach:batch_start"))
@@ -155,6 +166,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .button(tr_ui(lang, "records:refresh"))
                         .icon(IconName::Refresh)
                         .small()
+                        .disabled(is_busy)
                         .clicked()
                     {
                         state.modals.records.search_dirty_since = None;
@@ -163,7 +175,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     }
                 });
 
-                // Background DB import indicator.
+                // Background DB import / location switch indicator.
                 if is_importing {
                     ui.row()
                         .w_fill()
@@ -180,6 +192,263 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 .text_sm()
                                 .muted();
                         });
+                }
+                if ctrl.records.db_location_busy {
+                    ui.row()
+                        .w_fill()
+                        .px(8)
+                        .py(6)
+                        .gap(8)
+                        .items_center()
+                        .bg(t.muted)
+                        .border(1, t.border)
+                        .rounded(t.radius_sm)
+                        .children(|ui| {
+                            ui.spinner();
+                            ui.text(tr_ui(lang, "records:db_location_busy"))
+                                .text_sm()
+                                .muted();
+                        });
+                }
+
+                // Missing custom DB path banner (never silently creates an empty DB).
+                if let Some(missing_path) = ctrl.records.db_path_missing.clone() {
+                    let msg = tr_format(
+                        lang,
+                        "records:db_missing_banner",
+                        &[("path", FmtArg::Text(missing_path.display().to_string()))],
+                    );
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .px(10)
+                            .py(8)
+                            .gap(6)
+                            .bg(t.danger.alpha(0.12))
+                            .border(1, t.danger.alpha(0.45))
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(msg)
+                            .selectable()
+                            .text_sm()
+                            .text_color(t.foreground);
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "records:db_relocate_btn"))
+                                .small()
+                                .primary()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                state.file.db_open_folder_request = true;
+                            }
+                            if ui
+                                .button(tr_ui(lang, "records:db_reset_default_btn"))
+                                .small()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                ctrl.dispatch(UserAction::ResetDbToDefaultDir);
+                            }
+                        });
+                    });
+                }
+
+                // Dismissible DB location notice (e.g. safe-to-delete source hint or cloud-sync warning).
+                if let Some(notice) = ctrl.records.db_location_notice.clone() {
+                    ui.container(
+                        Style::row()
+                            .w_fill()
+                            .px(10)
+                            .py(8)
+                            .gap(8)
+                            .items_center()
+                            .bg(t.accent.alpha(0.12))
+                            .border(1, t.accent.alpha(0.45))
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(notice)
+                            .selectable()
+                            .text_sm()
+                            .text_color(t.foreground);
+                        ui.spacer();
+                        if ui
+                            .button(tr_ui(lang, "records:db_dismiss"))
+                            .small()
+                            .ghost()
+                            .clicked()
+                        {
+                            ctrl.records.db_location_notice = None;
+                        }
+                    });
+                }
+
+                // Pending external DB choice card: use in place vs import to default dir.
+                if let Some(pending) = ctrl.records.pending_db_source.clone() {
+                    let title = tr_format(
+                        lang,
+                        "records:db_pending_title",
+                        &[("path", FmtArg::Text(pending.path.display().to_string()))],
+                    );
+                    let in_place_key = if pending.is_zip {
+                        "records:db_extract_open_btn"
+                    } else {
+                        "records:db_use_in_place_btn"
+                    };
+                    let mut chosen: Option<UserAction> = None;
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .px(10)
+                            .py(8)
+                            .gap(6)
+                            .bg(t.muted)
+                            .border(1, t.accent.alpha(0.6))
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(title)
+                            .selectable()
+                            .text_sm()
+                            .text_color(t.foreground);
+                        if pending.is_cloud_sync {
+                            ui.text(tr_ui(lang, "records:db_cloud_sync_warn"))
+                                .selectable()
+                                .text_sm()
+                                .text_color(t.danger);
+                        }
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, in_place_key))
+                                .small()
+                                .primary()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                chosen =
+                                    Some(UserAction::OpenDbDirInPlace(pending.path.clone()));
+                            }
+                            if ui
+                                .button(tr_ui(lang, "records:db_import_default_btn"))
+                                .small()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                chosen = Some(UserAction::ImportExternalDbToDefault(
+                                    pending.path.clone(),
+                                ));
+                            }
+                            if ui
+                                .button(tr_ui(lang, "cancel"))
+                                .small()
+                                .ghost()
+                                .clicked()
+                            {
+                                chosen = Some(UserAction::CancelExternalDbSource);
+                            }
+                        });
+                    });
+                    if let Some(act) = chosen {
+                        ctrl.dispatch(act);
+                    }
+                }
+
+                // Collapsible external/default DB location manager panel.
+                if state.modals.records.show_db_manager {
+                    let cur_dir = ctrl.records_db_dir();
+                    let is_default = ctrl.is_using_default_db_dir();
+                    let cur_label = tr_format(
+                        lang,
+                        "records:db_current_path",
+                        &[("path", FmtArg::Text(cur_dir.display().to_string()))],
+                    );
+                    let recent = ctrl.config.records.recent_db_dirs.clone();
+                    let mut open_recent: Option<std::path::PathBuf> = None;
+                    let mut do_reset = false;
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .px(10)
+                            .py(8)
+                            .gap(6)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            ui.text(cur_label).selectable().text_sm().truncate();
+                            if is_default {
+                                badge_pill(
+                                    ui,
+                                    &tr_ui(lang, "records:db_default_tag"),
+                                    t.accent,
+                                    t.foreground,
+                                );
+                            }
+                        });
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button(tr_ui(lang, "records:db_open_folder_btn"))
+                                .icon(IconName::FolderOpen)
+                                .small()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                state.file.db_open_folder_request = true;
+                            }
+                            if ui
+                                .button(tr_ui(lang, "records:db_open_zip_btn"))
+                                .icon(IconName::Download)
+                                .small()
+                                .disabled(is_busy)
+                                .clicked()
+                            {
+                                state.file.db_open_zip_request = true;
+                            }
+                            if ui
+                                .button(tr_ui(lang, "records:db_reset_default_btn"))
+                                .small()
+                                .disabled(is_default || is_busy)
+                                .clicked()
+                            {
+                                do_reset = true;
+                            }
+                        });
+                        if !recent.is_empty() {
+                            ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "records:db_recent_title"))
+                                    .text_sm()
+                                    .muted();
+                                for r in &recent {
+                                    let p = std::path::PathBuf::from(r);
+                                    let label = p
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(r.as_str())
+                                        .to_string();
+                                    let active = !is_default && cur_dir == p;
+                                    let btn = ui.button(label).small();
+                                    let clicked = if active {
+                                        btn.primary().disabled(is_busy).clicked()
+                                    } else {
+                                        btn.ghost().disabled(is_busy).clicked()
+                                    };
+                                    if clicked && !active {
+                                        open_recent = Some(p);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    if do_reset {
+                        ctrl.dispatch(UserAction::ResetDbToDefaultDir);
+                    } else if let Some(p) = open_recent {
+                        ctrl.dispatch(UserAction::OpenDbDirInPlace(p));
+                    }
                 }
 
                 // Dismissible import summary bar.

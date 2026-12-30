@@ -42,7 +42,8 @@ pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
 pub use rating::{BattleCardSnapshot, RatingControllerState};
 pub use records::{
-    DbImportJobKind, PendingDbImportJob, PendingTranslationJob, RecordsControllerState,
+    DbImportJobKind, DbLocationOpMode, PendingDbImportJob, PendingDbLocationJob, PendingDbSource,
+    PendingTranslationJob, RecordsControllerState, is_cloud_sync_path,
 };
 
 /// Error report for the engine-recovery dialog.

@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use kata_core::{BoardSize, Color, DojoProblem, DojoTopic, Move, SrsCard, parse_sgf};
 use kata_db::{
     CollectionKind, DbError, EXT_COACH, GameQuery, GameSource, GoDatabase, IngestOutcome,
-    PreparedGame, export_collection_zip, export_game_sgf, import_path, merge_user_db_onto_bundled,
-    migrate_legacy_records, seed_db_from_bundle_if_empty,
+    PreparedGame, export_collection_zip, export_game_sgf, extract_db_zip_to_dir,
+    import_external_db_to_default, import_path, is_db_zip_archive, is_valid_db_dir,
+    merge_user_db_onto_bundled, migrate_legacy_records, seed_db_from_bundle_if_empty,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -754,5 +755,143 @@ fn merge_user_db_onto_bundled_upgrades_revision_and_drops_old_bundled_mojibake()
         Some(br#"{"ok":true}"#.as_slice())
     );
     assert_eq!(upgraded.get_dojo_problem(1).unwrap().unwrap().problem.srs.reps, 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn zip_dir_to_file(src_dir: &std::path::Path, zip_path: &std::path::Path, wrapper: Option<&str>) {
+    use std::io::Write as _;
+    let file = std::fs::File::create(zip_path).unwrap();
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    fn walk(
+        zw: &mut zip::ZipWriter<std::fs::File>,
+        base: &std::path::Path,
+        cur: &std::path::Path,
+        wrapper: Option<&str>,
+        opts: zip::write::SimpleFileOptions,
+    ) {
+        for entry in std::fs::read_dir(cur).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let archive_name = match wrapper {
+                Some(w) => format!("{w}/{rel}"),
+                None => rel,
+            };
+            if path.is_dir() {
+                walk(zw, base, &path, wrapper, opts);
+            } else if path.is_file() {
+                zw.start_file(archive_name, opts).unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                zw.write_all(&bytes).unwrap();
+            }
+        }
+    }
+
+    walk(&mut zw, src_dir, src_dir, wrapper, opts);
+    zw.finish().unwrap();
+}
+
+#[test]
+fn external_db_zip_detect_extract_and_import_to_default() {
+    let root = temp_dir("ext_db_zip");
+    let ext_db = root.join("ext_db");
+    {
+        let db = GoDatabase::open(&ext_db).unwrap();
+        let cid = db.create_or_get_collection("ExtPack", CollectionKind::Book).unwrap();
+        let g1 = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[ExtBlack]PW[ExtWhite];B[pd];W[dd];B[pp];W[dp])";
+        assert!(matches!(
+            db.ingest_game(prep(g1, "ext1.sgf"), Some(cid)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        let pid = db.create_or_get_dojo_pack("ExtDojo", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("ed1", 2, 2), false).unwrap().is_some());
+        db.compact().unwrap();
+    }
+    assert!(is_valid_db_dir(&ext_db));
+    assert!(!is_valid_db_dir(&root));
+
+    // Wrapped DB zip is detected and extracts cleanly (skipping locks).
+    let wrapped_zip = root.join("lanke_db_wrapped.zip");
+    zip_dir_to_file(&ext_db, &wrapped_zip, Some("lanke_db_full"));
+    assert!(is_db_zip_archive(&wrapped_zip));
+
+    // Regular SGF zip is NOT detected as a fjall DB archive.
+    let sgf_zip = root.join("plain_games.zip");
+    {
+        use std::io::Write as _;
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&sgf_zip).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("game1.sgf", opts).unwrap();
+        zw.write_all(b"(;GM[1]SZ[19];B[pd])").unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(!is_db_zip_archive(&sgf_zip));
+
+    let extracted = root.join("extracted_db");
+    extract_db_zip_to_dir(&wrapped_zip, &extracted).unwrap();
+    assert!(is_valid_db_dir(&extracted));
+    assert!(!extracted.join("lock").exists());
+    assert!(!extracted.join(".lanke.lock").exists());
+    {
+        let reopened = GoDatabase::open(&extracted).unwrap();
+        assert_eq!(reopened.stats().unwrap().total_games, 1);
+        assert_eq!(reopened.stats().unwrap().total_dojo_problems, 1);
+    }
+
+    // Importing DB zip into a populated default DB preserves existing user game
+    // and leaves the source zip untouched.
+    let default_db = root.join("default_db");
+    {
+        let db = GoDatabase::open(&default_db).unwrap();
+        let uc = db.create_or_get_collection("MyGames", CollectionKind::UserFolder).unwrap();
+        let ug = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[LocalUser]PW[Opponent];B[cp];W[ep];B[eq];W[dq])";
+        assert!(matches!(
+            db.ingest_game(prep(ug, "local.sgf"), Some(uc)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        db.persist().unwrap();
+    }
+    let rep = import_external_db_to_default(&wrapped_zip, &default_db).unwrap();
+    assert_eq!(rep.preserved_games, 1);
+    assert_eq!(rep.total_games, 2);
+    assert_eq!(rep.total_dojo, 1);
+    assert!(wrapped_zip.is_file());
+    {
+        let db = GoDatabase::open(&default_db).unwrap();
+        assert_eq!(
+            db.list_games(&GameQuery {
+                text: "LocalUser".into(),
+                limit: 10,
+                ..GameQuery::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            db.list_games(&GameQuery {
+                text: "ExtBlack".into(),
+                limit: 10,
+                ..GameQuery::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+
+    // Importing directly from an external directory also merges cleanly.
+    let default_db2 = root.join("default_db2");
+    let rep2 = import_external_db_to_default(&ext_db, &default_db2).unwrap();
+    assert_eq!(rep2.total_games, 1);
+    assert_eq!(rep2.total_dojo, 1);
+    assert!(matches!(
+        import_external_db_to_default(&default_db2, &default_db2),
+        Err(DbError::Invalid(_))
+    ));
+
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -73,6 +73,14 @@ pub enum AppMsg {
         is_dojo: bool,
         error: Option<String>,
     },
+    DbLocationOpFinished {
+        epoch: u64,
+        mode: crate::controller::DbLocationOpMode,
+        source: PathBuf,
+        result_dir: PathBuf,
+        report: Option<kata_db::MergeBundledReport>,
+        error: Option<String>,
+    },
     TranslationFinished {
         epoch: u64,
         game_gen: u64,

@@ -473,6 +473,13 @@ pub struct RecordsConfig {
     pub dir: String,
     #[serde(default)]
     pub tighten_comments: bool,
+    /// Custom external `fjall` game/dojo database directory; empty string means
+    /// use the default app data dir (`<data_dir>/db`).
+    #[serde(default)]
+    pub db_dir: String,
+    /// Recently opened external `fjall` database directories (MRU, max 5).
+    #[serde(default)]
+    pub recent_db_dirs: Vec<String>,
     /// Forward-compatible preservation of unknown records config keys.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

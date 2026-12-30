@@ -3683,3 +3683,282 @@ pub fn merge_user_db_onto_bundled(
 
     Ok(report)
 }
+
+fn unique_temp_suffix() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}_{nanos}", std::process::id())
+}
+
+/// Return `true` when `dir` looks like a complete `fjall` database directory.
+pub fn is_valid_db_dir(dir: &Path) -> bool {
+    dir.is_dir() && dir.join("version").is_file() && dir.join("keyspaces").is_dir()
+}
+
+fn zip_clean_segments(raw: &str) -> Option<Vec<String>> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let norm = raw.replace('\\', "/");
+    if norm.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (idx, seg) in norm.split('/').enumerate() {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || (idx == 0 && seg.len() >= 2 && seg.as_bytes()[1] == b':') {
+            return None;
+        }
+        parts.push(seg.to_string());
+    }
+    Some(parts)
+}
+
+fn zip_entry_decoded_name<R: std::io::Read>(entry: &zip::read::ZipFile<'_, R>) -> String {
+    // ZIP general purpose bit 11 signals explicit UTF-8 filename encoding;
+    // `decode_zip_entry_name` also handles flagless UTF-8 and GB18030.
+    crate::importer::decode_zip_entry_name(entry.name_raw(), false)
+}
+
+fn detect_db_zip_prefix<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+) -> Option<Vec<String>> {
+    let mut all_parts: Vec<Vec<String>> = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).ok()?;
+        let name = zip_entry_decoded_name(&entry);
+        if crate::importer::is_junk_archive_path(&name) {
+            continue;
+        }
+        let parts = zip_clean_segments(&name)?;
+        if parts.is_empty() {
+            continue;
+        }
+        all_parts.push(parts);
+    }
+    if all_parts.is_empty() {
+        return None;
+    }
+    let check_prefix = |prefix: &[String]| -> bool {
+        let plen = prefix.len();
+        let mut has_version = false;
+        let mut has_keyspaces = false;
+        for parts in &all_parts {
+            if parts.len() <= plen || parts[..plen] != *prefix {
+                return false;
+            }
+            let rel = &parts[plen..];
+            if rel.len() == 1 && rel[0] == "version" {
+                has_version = true;
+            } else if rel.len() >= 2 && rel[0] == "keyspaces" {
+                has_keyspaces = true;
+            }
+        }
+        has_version && has_keyspaces
+    };
+    if check_prefix(&[]) {
+        return Some(Vec::new());
+    }
+    let first_top = all_parts[0][0].clone();
+    let wrapped = vec![first_top];
+    if check_prefix(&wrapped) {
+        return Some(wrapped);
+    }
+    None
+}
+
+/// Return `true` when `zip_path` is a `fjall` database archive (flat root or
+/// wrapped in a single top-level directory) containing `version` and `keyspaces/`.
+pub fn is_db_zip_archive(zip_path: &Path) -> bool {
+    if !zip_path.is_file() {
+        return false;
+    }
+    let Ok(file) = File::open(zip_path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    detect_db_zip_prefix(&mut archive).is_some()
+}
+
+/// Safely extract a `fjall` database `.zip` archive into a brand-new `dest_dir`.
+///
+/// Strips an optional single wrapper directory, blocks zip-slip paths and
+/// symlinks, skips `lock`/`.lanke.lock`/junk entries, enforces a 2 GiB
+/// cumulative uncompressed cap via streaming `Read::take`, and atomically
+/// renames a staging directory into `dest_dir`.
+pub fn extract_db_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> DbResult<PathBuf> {
+    if dest_dir.exists() {
+        return Err(DbError::Invalid(format!(
+            "destination directory already exists: {}",
+            dest_dir.display()
+        )));
+    }
+    let file = File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let prefix = detect_db_zip_prefix(&mut archive).ok_or_else(|| {
+        DbError::Invalid(format!(
+            "archive is not a valid LanKe fjall database zip: {}",
+            zip_path.display()
+        ))
+    })?;
+
+    let parent = match dest_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(".db_extract_tmp_{}", unique_temp_suffix()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+
+    let extract_res: DbResult<()> = (|| {
+        use std::io::{BufWriter, Read as _};
+        let mut total_written: u64 = 0;
+        let plen = prefix.len();
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            if entry
+                .unix_mode()
+                .is_some_and(|m| (m & 0o170000) == 0o120000)
+            {
+                continue;
+            }
+            let name = zip_entry_decoded_name(&entry);
+            if crate::importer::is_junk_archive_path(&name) {
+                continue;
+            }
+            let parts = zip_clean_segments(&name).ok_or_else(|| {
+                DbError::Invalid(format!("unsafe path inside database zip: {name}"))
+            })?;
+            if parts.len() <= plen || parts[..plen] != *prefix {
+                continue;
+            }
+            let rel = &parts[plen..];
+            if rel.len() == 1 && (rel[0] == "lock" || rel[0] == ".lanke.lock") {
+                continue;
+            }
+            let mut out_path = staging.clone();
+            for seg in rel {
+                out_path.push(seg);
+            }
+            if let Some(p) = out_path.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let remaining = crate::importer::MAX_ZIP_TOTAL_BYTES.saturating_sub(total_written);
+            if remaining == 0 {
+                return Err(DbError::Invalid(format!(
+                    "database zip exceeded cumulative extraction cap ({} bytes)",
+                    crate::importer::MAX_ZIP_TOTAL_BYTES
+                )));
+            }
+            let out_file = File::create(&out_path)?;
+            let mut writer = BufWriter::new(out_file);
+            let mut limited = entry.take(remaining.saturating_add(1));
+            let copied = std::io::copy(&mut limited, &mut writer)?;
+            if copied > remaining {
+                return Err(DbError::Invalid(format!(
+                    "database zip exceeded cumulative extraction cap ({} bytes)",
+                    crate::importer::MAX_ZIP_TOTAL_BYTES
+                )));
+            }
+            total_written = total_written.saturating_add(copied);
+        }
+        if !is_valid_db_dir(&staging) {
+            return Err(DbError::Invalid(format!(
+                "extracted archive is missing version or keyspaces/: {}",
+                zip_path.display()
+            )));
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    if dest_dir.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(DbError::Invalid(format!(
+            "destination directory already exists: {}",
+            dest_dir.display()
+        )));
+    }
+    if let Err(e) = std::fs::rename(&staging, dest_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+    Ok(dest_dir.to_path_buf())
+}
+
+/// Import an external `fjall` database directory or `.zip` archive into
+/// `default_dir` via copy/merge, preserving existing user games, editions,
+/// coach notes, AI evals, translations, trash, and dojo SRS progress.
+pub fn import_external_db_to_default(
+    source_path: &Path,
+    default_dir: &Path,
+) -> DbResult<MergeBundledReport> {
+    if source_path.exists()
+        && default_dir.exists()
+        && let (Ok(s_canon), Ok(d_canon)) = (
+            std::fs::canonicalize(source_path),
+            std::fs::canonicalize(default_dir),
+        )
+        && s_canon == d_canon
+    {
+        return Err(DbError::Invalid(
+            "source database and default database directory are identical".to_string(),
+        ));
+    }
+
+    if source_path.is_dir() {
+        if !is_valid_db_dir(source_path) {
+            return Err(DbError::Invalid(format!(
+                "invalid database directory: {}",
+                source_path.display()
+            )));
+        }
+        return merge_user_db_onto_bundled(default_dir, source_path);
+    }
+
+    if source_path.is_file()
+        && source_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        if !is_db_zip_archive(source_path) {
+            return Err(DbError::Invalid(format!(
+                "zip file is not a valid LanKe database archive: {}",
+                source_path.display()
+            )));
+        }
+        let parent = match default_dir.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        std::fs::create_dir_all(parent)?;
+        let tmp_extract = parent.join(format!(".db_zip_import_tmp_{}", unique_temp_suffix()));
+        let _ = std::fs::remove_dir_all(&tmp_extract);
+        let extract_res = extract_db_zip_to_dir(source_path, &tmp_extract);
+        let res = match extract_res {
+            Ok(_) => merge_user_db_onto_bundled(default_dir, &tmp_extract),
+            Err(e) => Err(e),
+        };
+        let _ = std::fs::remove_dir_all(&tmp_extract);
+        return res;
+    }
+
+    Err(DbError::Invalid(format!(
+        "unsupported external database source: {}",
+        source_path.display()
+    )))
+}

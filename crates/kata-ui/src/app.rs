@@ -69,6 +69,8 @@ pub struct FileUiState {
     pub import_records_request: bool,
     pub migrate_records_request: bool,
     pub db_import_request: bool,
+    pub db_open_folder_request: bool,
+    pub db_open_zip_request: bool,
     pub db_export_request: Option<(u64, u16)>,
     pub export_translated_sgf_request: bool,
     pub llama_server_request: bool,
@@ -461,12 +463,32 @@ impl KataApp {
             self.controller
                 .dispatch(crate::actions::UserAction::MigrateRecordsDir(dir.clone()));
         }
-        // Phase 1 `kata-db`: unconditional polling for DB import (files/ZIP) & export SGF.
+        // Phase 1 `kata-db`: unconditional polling for DB import (files/ZIP),
+        // external DB open (folder/ZIP), & export SGF.
         if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_IMPORT)
             && !paths.is_empty()
         {
+            if paths.len() == 1 && kata_db::is_db_zip_archive(&paths[0]) {
+                self.controller.dispatch(
+                    crate::actions::UserAction::SelectExternalDbSource(paths[0].clone()),
+                );
+            } else {
+                self.controller
+                    .dispatch(crate::actions::UserAction::ImportPathsToDb(paths.to_vec()));
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_OPEN_FOLDER)
+            && let Some(dir) = paths.first()
+        {
             self.controller
-                .dispatch(crate::actions::UserAction::ImportPathsToDb(paths.to_vec()));
+                .dispatch(crate::actions::UserAction::SelectExternalDbSource(dir.clone()));
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_OPEN_ZIP)
+            && let Some(zip_path) = paths.first()
+        {
+            self.controller.dispatch(
+                crate::actions::UserAction::SelectExternalDbSource(zip_path.clone()),
+            );
         }
         if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_EXPORT_SGF)
             && let Some(path) = paths.first()
@@ -608,6 +630,21 @@ impl KataApp {
                         "Go Records / ZIP",
                         &["sgf", "mgt", "ngf", "gib", "zgf", "zip"],
                     ),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.db_open_folder_request) {
+            ui.show_file_dialog(
+                modals::records::FD_DB_OPEN_FOLDER,
+                cpui::FileDialog::open_folder()
+                    .title(crate::i18n::tr_ui(lang, "records:db_open_folder_title")),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.db_open_zip_request) {
+            ui.show_file_dialog(
+                modals::records::FD_DB_OPEN_ZIP,
+                cpui::FileDialog::open_file()
+                    .title(crate::i18n::tr_ui(lang, "records:db_open_zip_title"))
+                    .filter("LanKe DB Archive", &["zip"]),
             );
         }
         if let Some((gid, ed)) = self.ui.file.db_export_request.take() {
@@ -1604,6 +1641,70 @@ impl KataApp {
             }
         }
 
+        if let Some(job) = self.controller.records.pending_db_location_job.take()
+            && let Some(bus) = self.bus.clone()
+        {
+            let epoch = job.epoch;
+            let mode = job.mode;
+            let source = job.source.clone();
+            let dest_dir = job.dest_dir.clone();
+            let bus_err = bus.clone();
+            let source_err = source.clone();
+            let dest_err = dest_dir.clone();
+            let spawned = std::thread::Builder::new()
+                .name("db-location".into())
+                .spawn(move || {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                        crate::controller::DbLocationOpMode::ExtractZipInPlace => {
+                            kata_db::extract_db_zip_to_dir(&source, &dest_dir)
+                                .map(|out| (out, None))
+                                .map_err(|e| e.to_string())
+                        }
+                        crate::controller::DbLocationOpMode::ImportToDefault => {
+                            kata_db::import_external_db_to_default(&source, &dest_dir)
+                                .map(|rep| (dest_dir.clone(), Some(rep)))
+                                .map_err(|e| e.to_string())
+                        }
+                    }));
+                    match res {
+                        Ok(Ok((result_dir, report))) => bus.send(AppMsg::DbLocationOpFinished {
+                            epoch,
+                            mode,
+                            source,
+                            result_dir,
+                            report,
+                            error: None,
+                        }),
+                        Ok(Err(e)) => bus.send(AppMsg::DbLocationOpFinished {
+                            epoch,
+                            mode,
+                            source,
+                            result_dir: dest_dir,
+                            report: None,
+                            error: Some(e),
+                        }),
+                        Err(_) => bus.send(AppMsg::DbLocationOpFinished {
+                            epoch,
+                            mode,
+                            source,
+                            result_dir: dest_dir,
+                            report: None,
+                            error: Some("background database operation panicked".into()),
+                        }),
+                    }
+                });
+            if let Err(e) = spawned {
+                bus_err.send(AppMsg::DbLocationOpFinished {
+                    epoch,
+                    mode,
+                    source: source_err,
+                    result_dir: dest_err,
+                    report: None,
+                    error: Some(format!("failed to spawn db-location thread: {e}")),
+                });
+            }
+        }
+
         if let Some(job) = self.controller.records.pending_translation_job.take() {
             if let Some(bus) = self.bus.clone() {
                 let epoch = job.epoch;
@@ -2240,6 +2341,23 @@ impl App for KataApp {
                 } => {
                     self.controller
                         .on_db_import_finished(epoch, report, is_migration, is_dojo, error);
+                }
+                AppMsg::DbLocationOpFinished {
+                    epoch,
+                    mode,
+                    source,
+                    result_dir,
+                    report,
+                    error,
+                } => {
+                    self.controller.on_db_location_op_finished(
+                        epoch,
+                        mode,
+                        source,
+                        result_dir,
+                        report,
+                        error,
+                    );
                 }
                 AppMsg::TranslationFinished {
                     epoch,

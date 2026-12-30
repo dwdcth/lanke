@@ -34,6 +34,71 @@ pub enum DbImportJobKind {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbLocationOpMode {
+    ExtractZipInPlace,
+    ImportToDefault,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingDbSource {
+    pub path: PathBuf,
+    pub is_zip: bool,
+    pub is_cloud_sync: bool,
+}
+
+#[derive(Debug)]
+pub struct PendingDbLocationJob {
+    pub epoch: u64,
+    pub mode: DbLocationOpMode,
+    pub source: PathBuf,
+    pub dest_dir: PathBuf,
+}
+
+/// Detect common cloud-sync folders where live `fjall` lock/WAL files risk
+/// conflict copies or corruption.
+pub fn is_cloud_sync_path(path: &std::path::Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "icloud",
+        "mobile documents",
+        "dropbox",
+        "onedrive",
+        "google drive",
+        "googledrive",
+        "nutstore",
+        "baidunetdisk",
+    ];
+    if MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    let raw = path.to_string_lossy();
+    raw.contains("坚果云") || raw.contains("百度网盘")
+}
+
+fn unique_sibling_extract_dir(zip_path: &std::path::Path) -> PathBuf {
+    let parent = match zip_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    let stem = zip_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("lanke_db");
+    let first = parent.join(stem);
+    if !first.exists() {
+        return first;
+    }
+    for i in 2..=99 {
+        let cand = parent.join(format!("{stem}-{i}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    parent.join(format!("{stem}-{}", std::process::id()))
+}
+
 #[derive(Debug)]
 pub struct PendingDbImportJob {
     pub epoch: u64,
@@ -136,6 +201,13 @@ pub struct RecordsControllerState {
     // --- Bundled DB merge offer & inline player recent games ---
     pub bundled_seed_available: bool,
     pub db_player_recent_games: Vec<kata_db::GameListItem>,
+    // --- External/movable database location management ---
+    pub db_path_missing: Option<PathBuf>,
+    pub pending_db_source: Option<PendingDbSource>,
+    pub db_location_notice: Option<String>,
+    pub db_location_busy: bool,
+    pub db_location_epoch: u64,
+    pub pending_db_location_job: Option<PendingDbLocationJob>,
 }
 
 impl Default for RecordsControllerState {
@@ -191,6 +263,12 @@ impl Default for RecordsControllerState {
             l2_backfill: DbL2BackfillState::default(),
             bundled_seed_available: false,
             db_player_recent_games: Vec::new(),
+            db_path_missing: None,
+            pending_db_source: None,
+            db_location_notice: None,
+            db_location_busy: false,
+            db_location_epoch: 0,
+            pending_db_location_job: None,
         }
     }
 }
@@ -209,19 +287,41 @@ impl AppController {
         RecordLibrary::new(kata_engine::local::katrain_data_dir().join("records"))
     }
 
-    pub fn records_db_dir(&self) -> PathBuf {
+    pub fn default_records_db_dir(&self) -> PathBuf {
         if let Some(dir) = &self.records.dir_override {
             return dir.join("lanke_db");
         }
         kata_engine::local::katrain_data_dir().join("db")
     }
 
+    pub fn is_using_default_db_dir(&self) -> bool {
+        self.config.records.db_dir.trim().is_empty()
+    }
+
+    pub fn records_db_dir(&self) -> PathBuf {
+        let configured = self.config.records.db_dir.trim();
+        if !configured.is_empty() {
+            return PathBuf::from(configured);
+        }
+        self.default_records_db_dir()
+    }
+
     pub fn records_db(&mut self) -> Result<Arc<kata_db::GoDatabase>, String> {
+        if self.records.db_location_busy {
+            return Err("database switch/import operation in progress".into());
+        }
         if let Some(db) = &self.records.db {
             return Ok(Arc::clone(db));
         }
         let dir = self.records_db_dir();
+        let is_custom = !self.is_using_default_db_dir();
+        if is_custom && !kata_db::is_valid_db_dir(&dir) {
+            self.records.db_path_missing = Some(dir.clone());
+            return Err(format!("database directory not found: {}", dir.display()));
+        }
+        self.records.db_path_missing = None;
         if self.records.dir_override.is_none()
+            && !is_custom
             && let Some(bundled) = kata_engine::local::find_bundled_seed_db()
         {
             match kata_db::seed_db_from_bundle_if_empty(&dir, &bundled) {
@@ -244,6 +344,14 @@ impl AppController {
             Ok(d) => d,
             Err(e) => {
                 self.records.last_error = Some(e);
+                if self.records.db_path_missing.is_some() {
+                    self.records.db_items.clear();
+                    self.records.db_trash.clear();
+                    self.records.db_collections.clear();
+                    self.records.db_players.clear();
+                    self.records.db_stats = kata_db::DbStats::default();
+                    self.records.bundled_seed_available = false;
+                }
                 return;
             }
         };
@@ -275,6 +383,7 @@ impl AppController {
             self.records.db_stats = stats;
         }
         self.records.bundled_seed_available = self.records.dir_override.is_none()
+            && self.is_using_default_db_dir()
             && kata_engine::local::find_bundled_seed_db().is_some_and(|bundled| {
                 let needs_initial = self.records.db_stats.total_games < 10_000
                     && !db.is_bundled_seed_merged();
@@ -410,7 +519,7 @@ impl AppController {
     }
 
     pub(crate) fn merge_bundled_seed_db(&mut self) {
-        if self.records.dir_override.is_some() {
+        if self.records.dir_override.is_some() || !self.is_using_default_db_dir() {
             return;
         }
         let Some(bundled) = kata_engine::local::find_bundled_seed_db() else {
@@ -444,6 +553,386 @@ impl AppController {
                 self.set_status_bi(
                     format!("合并内置棋谱库失败: {e}"),
                     format!("Failed to merge bundled DB: {e}"),
+                );
+            }
+        }
+    }
+
+    // --- External/movable database location management ---
+
+    fn same_dir_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+        if a == b {
+            return true;
+        }
+        if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            return ca == cb;
+        }
+        false
+    }
+
+    fn record_recent_db_dir(&mut self, dir: &std::path::Path) {
+        let s = dir.to_string_lossy().into_owned();
+        if s.trim().is_empty() || Self::same_dir_path(dir, &self.default_records_db_dir()) {
+            return;
+        }
+        let target_path = std::path::Path::new(&s);
+        self.config
+            .records
+            .recent_db_dirs
+            .retain(|existing| !Self::same_dir_path(std::path::Path::new(existing), target_path));
+        self.config.records.recent_db_dirs.insert(0, s);
+        self.config.records.recent_db_dirs.truncate(5);
+    }
+
+    fn clear_active_db_view_state(&mut self) {
+        self.stop_db_l2_backfill();
+        self.records.db = None;
+        self.records.active_db_game = None;
+        self.records.active_editions.clear();
+        self.records.db_edition_sig = None;
+        self.records.last_l2_backfilled = None;
+        self.records.db_filter_collection = None;
+        self.records.db_filter_player = None;
+        self.records.db_filter_opening = None;
+        self.records.db_selected_player = None;
+        self.records.db_compare_player = None;
+        self.records.db_selected_profile = None;
+        self.records.db_compare_profile = None;
+        self.records.db_player_h2h = None;
+        self.records.db_player_openings.clear();
+        self.records.db_player_trend.clear();
+        self.records.db_player_game_stats = None;
+        self.records.db_player_l2_deep = None;
+        self.records.db_player_recent_games.clear();
+        self.records.db_items.clear();
+        self.records.db_trash.clear();
+        self.records.db_collections.clear();
+        self.records.db_players.clear();
+        self.records.db_stats = kata_db::DbStats::default();
+        self.records.bundled_seed_available = false;
+        if self.dojo.use_db_source {
+            self.dojo.active_db_dojo_id = None;
+        }
+    }
+
+    pub(crate) fn select_external_db_source(&mut self, path: &std::path::Path) {
+        if self.records.db_location_busy || self.records.db_importing {
+            return;
+        }
+        if path.is_dir() {
+            if !kata_db::is_valid_db_dir(path) {
+                let msg = format!(
+                    "not a valid LanKe database directory: {}",
+                    path.display()
+                );
+                self.records.last_error = Some(msg);
+                self.set_status_bi(
+                    "所选文件夹不是有效的 LanKe 棋谱库（缺少 version 或 keyspaces）",
+                    "Selected folder is not a valid LanKe DB (missing version or keyspaces)",
+                );
+                return;
+            }
+            self.records.pending_db_source = Some(PendingDbSource {
+                path: path.to_path_buf(),
+                is_zip: false,
+                is_cloud_sync: is_cloud_sync_path(path),
+            });
+            self.records.last_error = None;
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            if !kata_db::is_db_zip_archive(path) {
+                let msg = format!(
+                    "not a valid LanKe database zip archive: {}",
+                    path.display()
+                );
+                self.records.last_error = Some(msg);
+                self.set_status_bi(
+                    "所选压缩包不是有效的 LanKe 棋谱库（缺少 version 或 keyspaces）",
+                    "Selected ZIP is not a valid LanKe DB archive",
+                );
+                return;
+            }
+            self.records.pending_db_source = Some(PendingDbSource {
+                path: path.to_path_buf(),
+                is_zip: true,
+                is_cloud_sync: is_cloud_sync_path(path),
+            });
+            self.records.last_error = None;
+        } else {
+            self.records.last_error = Some(format!(
+                "unsupported database source: {}",
+                path.display()
+            ));
+            self.set_status_bi(
+                "请选择棋谱库目录或 .zip 压缩包",
+                "Please select a database folder or .zip archive",
+            );
+        }
+    }
+
+    pub(crate) fn open_db_dir_in_place(&mut self, path: &std::path::Path) {
+        if self.records.db_location_busy || self.records.db_importing {
+            return;
+        }
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            if !kata_db::is_db_zip_archive(path) {
+                self.records.pending_db_source = None;
+                self.set_status_bi(
+                    "所选压缩包不是有效的 LanKe 棋谱库",
+                    "Selected ZIP is not a valid LanKe DB archive",
+                );
+                return;
+            }
+            let dest_dir = unique_sibling_extract_dir(path);
+            self.clear_active_db_view_state();
+            self.records.pending_db_source = None;
+            self.records.db_location_busy = true;
+            self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
+            let epoch = self.records.db_location_epoch;
+            if self.records.db_async_import {
+                self.records.pending_db_location_job = Some(PendingDbLocationJob {
+                    epoch,
+                    mode: DbLocationOpMode::ExtractZipInPlace,
+                    source: path.to_path_buf(),
+                    dest_dir,
+                });
+            } else {
+                let res = kata_db::extract_db_zip_to_dir(path, &dest_dir);
+                match res {
+                    Ok(out_dir) => self.on_db_location_op_finished(
+                        epoch,
+                        DbLocationOpMode::ExtractZipInPlace,
+                        path.to_path_buf(),
+                        out_dir,
+                        None,
+                        None,
+                    ),
+                    Err(e) => self.on_db_location_op_finished(
+                        epoch,
+                        DbLocationOpMode::ExtractZipInPlace,
+                        path.to_path_buf(),
+                        dest_dir,
+                        None,
+                        Some(e.to_string()),
+                    ),
+                }
+            }
+            return;
+        }
+
+        if !kata_db::is_valid_db_dir(path) {
+            self.records.pending_db_source = None;
+            self.records.db_path_missing = Some(path.to_path_buf());
+            self.records.last_error = Some(format!("database directory not found: {}", path.display()));
+            self.set_status_bi(
+                format!("未找到有效棋谱库：{}", path.display()),
+                format!("Valid database not found: {}", path.display()),
+            );
+            return;
+        }
+
+        if Self::same_dir_path(path, &self.default_records_db_dir()) {
+            self.reset_db_to_default_dir();
+            return;
+        }
+
+        self.clear_active_db_view_state();
+        self.config.records.db_dir = path.to_string_lossy().into_owned();
+        self.record_recent_db_dir(path);
+        self.records.pending_db_source = None;
+        self.records.db_path_missing = None;
+        self.records.last_error = None;
+        let lang = self.config.general.parsed_lang();
+        self.records.db_location_notice = is_cloud_sync_path(path)
+            .then(|| crate::i18n::tr_ui(lang, "records:db_cloud_sync_warn"));
+        self.persist_config();
+        self.refresh_db();
+        if self.dojo.use_db_source {
+            self.refresh_dojo_db();
+        }
+        self.set_status_bi(
+            format!("已切换棋谱库：{}", path.display()),
+            format!("Switched database: {}", path.display()),
+        );
+    }
+
+    pub(crate) fn import_external_db_to_default(&mut self, source_path: &std::path::Path) {
+        if self.records.db_location_busy || self.records.db_importing {
+            return;
+        }
+        let default_dir = self.default_records_db_dir();
+        if source_path.exists()
+            && default_dir.exists()
+            && Self::same_dir_path(source_path, &default_dir)
+        {
+            self.records.pending_db_source = None;
+            self.set_status_bi(
+                "所选目录已经是默认棋谱库",
+                "Selected folder is already the default database",
+            );
+            return;
+        }
+        let valid_dir = source_path.is_dir() && kata_db::is_valid_db_dir(source_path);
+        let valid_zip = source_path.is_file()
+            && source_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            && kata_db::is_db_zip_archive(source_path);
+        if !valid_dir && !valid_zip {
+            self.records.pending_db_source = None;
+            self.set_status_bi(
+                "所选路径不是有效的棋谱库目录或压缩包",
+                "Selected path is not a valid database folder or archive",
+            );
+            return;
+        }
+
+        self.clear_active_db_view_state();
+        self.records.pending_db_source = None;
+        self.records.db_location_busy = true;
+        self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
+        let epoch = self.records.db_location_epoch;
+        if self.records.db_async_import {
+            self.records.pending_db_location_job = Some(PendingDbLocationJob {
+                epoch,
+                mode: DbLocationOpMode::ImportToDefault,
+                source: source_path.to_path_buf(),
+                dest_dir: default_dir,
+            });
+        } else {
+            match kata_db::import_external_db_to_default(source_path, &default_dir) {
+                Ok(rep) => self.on_db_location_op_finished(
+                    epoch,
+                    DbLocationOpMode::ImportToDefault,
+                    source_path.to_path_buf(),
+                    default_dir,
+                    Some(rep),
+                    None,
+                ),
+                Err(e) => self.on_db_location_op_finished(
+                    epoch,
+                    DbLocationOpMode::ImportToDefault,
+                    source_path.to_path_buf(),
+                    default_dir,
+                    None,
+                    Some(e.to_string()),
+                ),
+            }
+        }
+    }
+
+    pub(crate) fn reset_db_to_default_dir(&mut self) {
+        if self.records.db_location_busy || self.records.db_importing {
+            return;
+        }
+        self.clear_active_db_view_state();
+        self.config.records.db_dir.clear();
+        self.records.pending_db_source = None;
+        self.records.db_path_missing = None;
+        self.records.db_location_notice = None;
+        self.records.last_error = None;
+        self.persist_config();
+        self.refresh_db();
+        if self.dojo.use_db_source {
+            self.refresh_dojo_db();
+        }
+        self.set_status_bi("已恢复默认棋谱库", "Restored default database");
+    }
+
+    pub fn on_db_location_op_finished(
+        &mut self,
+        epoch: u64,
+        mode: DbLocationOpMode,
+        source: PathBuf,
+        result_dir: PathBuf,
+        report: Option<kata_db::MergeBundledReport>,
+        error: Option<String>,
+    ) {
+        if epoch != self.records.db_location_epoch {
+            return;
+        }
+        self.records.db_location_busy = false;
+        if let Some(err) = error {
+            self.records.last_error = Some(err.clone());
+            self.set_status_bi(
+                format!("棋谱库操作失败: {err}"),
+                format!("Database operation failed: {err}"),
+            );
+            return;
+        }
+        let lang = self.config.general.parsed_lang();
+        match mode {
+            DbLocationOpMode::ExtractZipInPlace => {
+                self.config.records.db_dir = result_dir.to_string_lossy().into_owned();
+                self.record_recent_db_dir(&result_dir);
+                self.records.db_path_missing = None;
+                self.records.last_error = None;
+                let mut notice = kata_core::i18n::tr_format(
+                    lang,
+                    "records:db_extract_success_delete_hint",
+                    &[
+                        ("src", kata_core::i18n::FmtArg::Text(source.display().to_string())),
+                        ("dest", kata_core::i18n::FmtArg::Text(result_dir.display().to_string())),
+                    ],
+                );
+                if is_cloud_sync_path(&result_dir) {
+                    notice.push('\n');
+                    notice.push_str(&crate::i18n::tr_ui(lang, "records:db_cloud_sync_warn"));
+                }
+                self.records.db_location_notice = Some(notice);
+                self.persist_config();
+                self.refresh_db();
+                if self.dojo.use_db_source {
+                    self.refresh_dojo_db();
+                }
+                self.set_status_bi(
+                    format!("已解压并打开棋谱库：{}", result_dir.display()),
+                    format!("Extracted and opened database: {}", result_dir.display()),
+                );
+            }
+            DbLocationOpMode::ImportToDefault => {
+                self.config.records.db_dir.clear();
+                self.records.db_path_missing = None;
+                self.records.last_error = None;
+                let rep = report.unwrap_or_default();
+                self.records.db_location_notice = Some(kata_core::i18n::tr_format(
+                    lang,
+                    "records:db_import_success_delete_hint",
+                    &[
+                        ("games", kata_core::i18n::FmtArg::Int(rep.total_games as i64)),
+                        ("dojo", kata_core::i18n::FmtArg::Int(rep.total_dojo as i64)),
+                        (
+                            "preserved",
+                            kata_core::i18n::FmtArg::Int(rep.preserved_games as i64),
+                        ),
+                        ("src", kata_core::i18n::FmtArg::Text(source.display().to_string())),
+                    ],
+                ));
+                self.persist_config();
+                self.refresh_db();
+                self.dojo.db_total_all = rep.total_dojo as usize;
+                if self.dojo.use_db_source {
+                    self.refresh_dojo_db();
+                }
+                self.set_status_bi(
+                    format!(
+                        "已导入到默认目录（共 {} 局 / {} 题），原文件可以安全删除",
+                        rep.total_games, rep.total_dojo
+                    ),
+                    format!(
+                        "Imported to default DB ({} games / {} dojo); source can be safely deleted",
+                        rep.total_games, rep.total_dojo
+                    ),
                 );
             }
         }
@@ -2788,5 +3277,156 @@ mod db_tests {
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_db_location_switch_missing_guard_and_import_to_default() {
+        let root = temp_dir("ext_db_loc");
+        let default_root = root.join("default_root");
+        std::fs::create_dir_all(&default_root).unwrap();
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(default_root.clone());
+
+        // Seed default DB with one local game.
+        {
+            let db = ctrl.records_db().unwrap();
+            let uc = db
+                .create_or_get_collection("LocalBook", kata_db::CollectionKind::UserFolder)
+                .unwrap();
+            let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[LocalBlack]PW[LocalWhite];B[pd];W[dd])";
+            let tree = kata_core::parse_sgf(sgf).unwrap();
+            db.ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &tree,
+                    sgf.as_bytes(),
+                    sgf.into(),
+                    kata_db::GameSource::ImportFile,
+                    "local.sgf".into(),
+                ),
+                Some(uc),
+            )
+            .unwrap();
+            db.persist().unwrap();
+        }
+
+        // Seed external DB #1 with one external game and one dojo problem.
+        let ext1 = root.join("ext_db_1");
+        {
+            let db = kata_db::GoDatabase::open(&ext1).unwrap();
+            let ec = db
+                .create_or_get_collection("ExtPack", kata_db::CollectionKind::Book)
+                .unwrap();
+            let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[ExtOneB]PW[ExtOneW];B[cp];W[ep];B[eq])";
+            let tree = kata_core::parse_sgf(sgf).unwrap();
+            db.ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &tree,
+                    sgf.as_bytes(),
+                    sgf.into(),
+                    kata_db::GameSource::ImportFile,
+                    "ext1.sgf".into(),
+                ),
+                Some(ec),
+            )
+            .unwrap();
+            let pid = db.create_or_get_dojo_pack("ExtDojo", false).unwrap();
+            db.ingest_dojo_problem(
+                pid,
+                kata_core::DojoProblem {
+                    id: "ed1".into(),
+                    title: "Ext Problem".into(),
+                    topic: kata_core::DojoTopic::LifeDeath,
+                    rank_label: "2d".into(),
+                    board_size: kata_core::BoardSize::square(9),
+                    first_player: kata_core::Color::Black,
+                    komi: 0.0,
+                    roi: None,
+                    setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, 2, 2)],
+                    solution_tree_sgf: "(;GM[1]SZ[9];B[cd]C[【正解】])".into(),
+                    source_note: String::new(),
+                    source_game_gen: None,
+                    lesson_brief: None,
+                    srs: kata_core::SrsCard::default(),
+                },
+                false,
+            )
+            .unwrap();
+            db.compact().unwrap();
+        }
+
+        // Use external DB #1 in place — remembers path & recent list.
+        ctrl.dispatch(UserAction::SelectExternalDbSource(ext1.clone()));
+        assert!(ctrl.records.pending_db_source.is_some());
+        ctrl.dispatch(UserAction::OpenDbDirInPlace(ext1.clone()));
+        assert!(ctrl.records.pending_db_source.is_none());
+        assert_eq!(ctrl.config.records.db_dir, ext1.to_string_lossy());
+        assert_eq!(ctrl.config.records.recent_db_dirs.len(), 1);
+        assert!(ctrl.records.db_path_missing.is_none());
+        assert_eq!(ctrl.records.db_stats.total_games, 1);
+        assert_eq!(ctrl.records.db_items[0].meta.pb_raw, "ExtOneB");
+
+        // Deleting external DB #1 triggers missing-path guard without creating an empty dir.
+        ctrl.records.db = None;
+        std::fs::remove_dir_all(&ext1).unwrap();
+        assert!(!ext1.exists());
+        ctrl.refresh_db();
+        assert!(!ext1.exists(), "must never silently recreate missing custom db_dir");
+        assert_eq!(ctrl.records.db_path_missing.as_deref(), Some(ext1.as_path()));
+        assert!(ctrl.records.db_items.is_empty());
+
+        // Resetting restores default DB and its original local game.
+        ctrl.dispatch(UserAction::ResetDbToDefaultDir);
+        assert!(ctrl.config.records.db_dir.is_empty());
+        assert!(ctrl.records.db_path_missing.is_none());
+        assert_eq!(ctrl.records.db_stats.total_games, 1);
+        assert_eq!(ctrl.records.db_items[0].meta.pb_raw, "LocalBlack");
+
+        // Importing external DB #2 into default merges both games, clears db_dir, and shows delete hint.
+        let ext2 = root.join("ext_db_2");
+        {
+            let db = kata_db::GoDatabase::open(&ext2).unwrap();
+            let ec = db
+                .create_or_get_collection("ExtPack2", kata_db::CollectionKind::Book)
+                .unwrap();
+            let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[ExtTwoB]PW[ExtTwoW];B[qp];W[dp];B[oq])";
+            let tree = kata_core::parse_sgf(sgf).unwrap();
+            db.ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &tree,
+                    sgf.as_bytes(),
+                    sgf.into(),
+                    kata_db::GameSource::ImportFile,
+                    "ext2.sgf".into(),
+                ),
+                Some(ec),
+            )
+            .unwrap();
+            db.compact().unwrap();
+        }
+        ctrl.dispatch(UserAction::ImportExternalDbToDefault(ext2.clone()));
+        assert!(ctrl.config.records.db_dir.is_empty());
+        assert_eq!(ctrl.records.db_stats.total_games, 2);
+        assert!(ext2.is_dir(), "import must not delete source automatically");
+        let notice = ctrl
+            .records
+            .db_location_notice
+            .as_deref()
+            .expect("delete hint notice set");
+        assert!(
+            notice.contains("安全删除") || notice.contains("safely deleted"),
+            "unexpected notice: {notice}"
+        );
+
+        // Cloud-sync path detector sanity checks.
+        assert!(is_cloud_sync_path(std::path::Path::new(
+            "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/lanke_db"
+        )));
+        assert!(is_cloud_sync_path(std::path::Path::new("/home/u/Dropbox/go_db")));
+        assert!(is_cloud_sync_path(std::path::Path::new("C:\\Users\\me\\OneDrive\\db")));
+        assert!(is_cloud_sync_path(std::path::Path::new("/home/u/坚果云/lanke_db")));
+        assert!(!is_cloud_sync_path(std::path::Path::new("/Users/me/GoData/lanke_db")));
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -921,6 +921,15 @@ impl AppController {
             UserAction::ImportPathsToDb(paths) => self.import_paths_to_db(&paths),
             UserAction::MigrateLegacyRecordsToDb => self.migrate_legacy_records_to_db(),
             UserAction::MergeBundledSeedDb => self.merge_bundled_seed_db(),
+            UserAction::SelectExternalDbSource(path) => self.select_external_db_source(&path),
+            UserAction::CancelExternalDbSource => {
+                self.records.pending_db_source = None;
+            }
+            UserAction::OpenDbDirInPlace(path) => self.open_db_dir_in_place(&path),
+            UserAction::ImportExternalDbToDefault(path) => {
+                self.import_external_db_to_default(&path);
+            }
+            UserAction::ResetDbToDefaultDir => self.reset_db_to_default_dir(),
             UserAction::TrashDbGame(id) => self.trash_db_game(id),
             UserAction::RestoreDbGame(id) => self.restore_db_game(id),
             UserAction::PurgeDbGame(id) => self.purge_db_game(id),
