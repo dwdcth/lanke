@@ -3,19 +3,24 @@ set -euo pipefail
 
 BIN="target/aarch64-apple-darwin/release/lanke"
 OUT="dist/LanKe.app"
+ARCH="arm64"
 DB=""
 SEED_REV=""
 AUDIT=0
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEMPLATE_DIR="$REPO_ROOT/packaging/macos"
+
 usage() {
     cat <<'EOF'
 Usage: scripts/package_macos_app.sh [options]
-  --bin <path>       macOS ARM64 lanke executable (default: target/aarch64-apple-darwin/release/lanke)
+  --bin <path>       macOS lanke executable (default: target/aarch64-apple-darwin/release/lanke)
   --out <path>       Target .app bundle directory (default: dist/LanKe.app)
+  --arch <arch>      Mach-O arch for audit_binary.py: arm64 or x86_64 (default: arm64)
   --db  <path>       Optional compacted fjall DB dir to embed in Contents/Resources/db
                      (omit to remove any stale Contents/Resources/db for a lightweight app)
   --seed-rev <rev>   Optional revision string written to Contents/Resources/db/seed_rev
-  --audit            Run audit_binary.py macos --arch arm64 on the executable
+  --audit            Run audit_binary.py macos --arch <arch> on the executable
 EOF
     exit 2
 }
@@ -30,6 +35,11 @@ while [[ $# -gt 0 ]]; do
         --out)
             [[ $# -ge 2 ]] || usage
             OUT="$2"
+            shift 2
+            ;;
+        --arch)
+            [[ $# -ge 2 ]] || usage
+            ARCH="$2"
             shift 2
             ;;
         --db)
@@ -65,6 +75,13 @@ CONTENTS="$OUT/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 
+mkdir -p "$CONTENTS" "$MACOS_DIR" "$RES_DIR"
+
+# Seed missing bundle assets from tracked packaging/macos/ without overwriting existing ones.
+[[ -f "$CONTENTS/Info.plist" || ! -f "$TEMPLATE_DIR/Info.plist" ]] || cp "$TEMPLATE_DIR/Info.plist" "$CONTENTS/Info.plist"
+[[ -f "$CONTENTS/PkgInfo" || ! -f "$TEMPLATE_DIR/PkgInfo" ]] || cp "$TEMPLATE_DIR/PkgInfo" "$CONTENTS/PkgInfo"
+[[ -f "$RES_DIR/AppIcon.icns" || ! -f "$TEMPLATE_DIR/AppIcon.icns" ]] || cp "$TEMPLATE_DIR/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+
 # Preserve existing Info.plist, PkgInfo, and AppIcon.icns — never rm -rf "$OUT".
 for required in "$CONTENTS/Info.plist" "$CONTENTS/PkgInfo" "$RES_DIR/AppIcon.icns"; do
     if [[ ! -f "$required" ]]; then
@@ -73,7 +90,6 @@ for required in "$CONTENTS/Info.plist" "$CONTENTS/PkgInfo" "$RES_DIR/AppIcon.icn
     fi
 done
 
-mkdir -p "$MACOS_DIR" "$RES_DIR"
 TMP_BIN="$MACOS_DIR/.lanke.tmp.$$"
 rm -f "$TMP_BIN"
 cp "$BIN" "$TMP_BIN"
@@ -81,7 +97,25 @@ chmod 755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$MACOS_DIR/lanke"
 
 if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$CONTENTS/Info.plist"
+    python3 - "$CONTENTS/Info.plist" "$REPO_ROOT/Cargo.toml" <<'PY'
+import os, pathlib, plistlib, re, sys
+
+plist_path = pathlib.Path(sys.argv[1])
+cargo_path = pathlib.Path(sys.argv[2])
+data = plistlib.loads(plist_path.read_bytes())
+
+if cargo_path.is_file():
+    text = cargo_path.read_text(encoding="utf-8")
+    m = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', text)
+    if m:
+        ver = m.group(1)
+        if data.get("CFBundleShortVersionString") != ver or data.get("CFBundleVersion") != ver:
+            data["CFBundleShortVersionString"] = ver
+            data["CFBundleVersion"] = ver
+            tmp = plist_path.with_name(f".Info.plist.tmp.{os.getpid()}")
+            tmp.write_bytes(plistlib.dumps(data, sort_keys=False))
+            os.replace(tmp, plist_path)
+PY
 fi
 
 write_lproj_strings() {
@@ -103,12 +137,15 @@ write_lproj_strings "zh-Hans.lproj" "烂柯棋道"
 write_lproj_strings "zh-Hant.lproj" "爛柯棋道"
 
 if [[ "$AUDIT" -eq 1 ]]; then
-    AUDITOR="${HOME}/.agents/skills/rust-cross-compile/scripts/audit_binary.py"
+    AUDITOR="$REPO_ROOT/scripts/cross/audit_binary.py"
+    if [[ ! -f "$AUDITOR" ]]; then
+        AUDITOR="${HOME}/.agents/skills/rust-cross-compile/scripts/audit_binary.py"
+    fi
     if [[ ! -f "$AUDITOR" ]]; then
         echo "error: auditor not found: $AUDITOR" >&2
         exit 1
     fi
-    python3 "$AUDITOR" macos "$MACOS_DIR/lanke" --arch arm64
+    python3 "$AUDITOR" macos "$MACOS_DIR/lanke" --arch "$ARCH"
 fi
 
 DEST_DB="$RES_DIR/db"

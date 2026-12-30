@@ -16,7 +16,7 @@ use crate::types::{
 };
 
 const PROGRAM_NAME: &str = "LanKe";
-const VERSION: &str = "0.1.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(super) fn serialize(tree: &GameTree, opts: &SgfSaveOptions, lang: Lang) -> String {
     let mut out = String::from("(");

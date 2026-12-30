@@ -75,7 +75,7 @@ fn main() {
         panic!("missing Windows icon asset: {}", ico_path.display());
     }
     let ico_rc_path = ico_path.display().to_string().replace('\\', "\\\\");
-    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".to_string());
     let (v1, v2, v3, v4) = parse_version_parts(&pkg_ver);
     let rc_content = format!(
         r#"1 ICON "{ico_rc_path}"

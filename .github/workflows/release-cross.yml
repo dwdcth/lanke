@@ -1,0 +1,223 @@
+# Single-runner (ubuntu-22.04) tag-only GitHub Actions workflow:
+# cross-compiles LanKe from Linux for all 4 release targets:
+#   - Linux x86_64 (GLIBC 2.35)
+#   - Windows x86_64 GNU (with embedded icon & bilingual VERSIONINFO via zig rc)
+#   - macOS ARM64 (.app bundle, ad-hoc signed)
+#   - macOS x86_64 (.app bundle)
+#
+# Strictly triggers on `v*` tags or explicit manual `workflow_dispatch` (never on
+# ordinary branch pushes) so Actions minutes are only spent on actual releases.
+name: Cross-Compile Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Targets to build (comma-separated: linux,windows,macos,macos-x64)"
+        required: false
+        default: "linux,windows,macos,macos-x64"
+        type: string
+      linux_glibc:
+        description: "Pinned Linux GLIBC version (leave empty to use runner default)"
+        required: false
+        default: "2.35"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  BIN_NAME: lanke
+  MACOSX_SDK_VER: "14.5"
+  ZIG_VER: "0.17.0"
+  ZIGBUILD_VER: "0.25.1"
+  CROSS_CACHE_DIR: ${{ runner.temp }}/rust-cross-cache
+
+jobs:
+  cross-build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install minimal Linux build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libx11-dev libwayland-dev libxkbcommon-dev zip binutils
+
+      - name: Install Rust toolchain & cross targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VER }}
+
+      # Requires cargo-zigbuild >= 0.25.1 when using Zig >= 0.16 (fixes Issue #479).
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@${{ env.ZIGBUILD_VER }}
+
+      - name: Log toolchain versions
+        run: |
+          rustc -V
+          zig version
+          cargo-zigbuild --version
+
+      # Layer 1: MacOSX SDK (~80-120 MB compressed, ~1.5 GB unpacked)
+      - name: Cache MacOSX SDK
+        id: macos-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CROSS_CACHE_DIR }}/MacOSX${{ env.MACOSX_SDK_VER }}.sdk
+          key: macos-sdk-${{ env.MACOSX_SDK_VER }}
+
+      - name: Download & verify MacOSX SDK on cache miss
+        if: steps.macos-sdk-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "${CROSS_CACHE_DIR}"
+          tmp_dl="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dl"' EXIT
+          gh release download "${MACOSX_SDK_VER}" --repo joseluisq/macosx-sdks -D "$tmp_dl" --clobber
+          (cd "$tmp_dl" && grep "MacOSX${MACOSX_SDK_VER}.sdk.tar.xz" sha256sum.txt | sha256sum -c -)
+          tar -xf "$tmp_dl/MacOSX${MACOSX_SDK_VER}.sdk.tar.xz" -C "${CROSS_CACHE_DIR}"
+
+      # Layer 2: Rust Cargo registry & multi-target incremental build artifacts
+      - name: Cache Cargo & multi-target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: true
+
+      # Layer 3: Zig & cargo-zigbuild caches (glibc/win/darwin shim compilation artifacts)
+      - name: Cache Zig & cargo-zigbuild
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/cargo-zigbuild
+          key: zig-cache-${{ runner.os }}-${{ env.ZIG_VER }}-zb-${{ env.ZIGBUILD_VER }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            zig-cache-${{ runner.os }}-${{ env.ZIG_VER }}-zb-${{ env.ZIGBUILD_VER }}-
+
+      # GITHUB_ACTIONS=true automatically puts cross_build_rust.sh into unlimited CPU/I/O mode.
+      - name: Build & audit binaries
+        env:
+          RUST_CROSS_CACHE: ${{ env.CROSS_CACHE_DIR }}
+          TARGETS_INPUT: ${{ inputs.targets || 'linux,windows,macos,macos-x64' }}
+          LINUX_GLIBC: ${{ github.event_name != 'workflow_dispatch' && '2.35' || inputs.linux_glibc }}
+        run: |
+          set -euo pipefail
+          TARGETS="${TARGETS_INPUT}"
+          glibc_args=()
+          [ -n "${LINUX_GLIBC}" ] && glibc_args=(--linux-glibc "${LINUX_GLIBC}")
+          bash scripts/cross/cross_build_rust.sh \
+            --manifest-path ./Cargo.toml \
+            --bin "${BIN_NAME}" \
+            --targets "${TARGETS}" \
+            "${glibc_args[@]}" \
+            --size-opt \
+            --sdk "${CROSS_CACHE_DIR}/MacOSX${MACOSX_SDK_VER}.sdk" \
+            --audit
+          if [ -f "target/x86_64-pc-windows-gnu/release/${BIN_NAME}.exe" ]; then
+            objdump -h "target/x86_64-pc-windows-gnu/release/${BIN_NAME}.exe" | grep '\.rsrc'
+          fi
+
+      - name: Package release archives & SHA256SUMS.txt
+        env:
+          LINUX_GLIBC: ${{ github.event_name != 'workflow_dispatch' && '2.35' || inputs.linux_glibc }}
+        run: |
+          set -euo pipefail
+          rm -rf dist && mkdir -p dist
+          ref="${GITHUB_REF_NAME//\//-}"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          built=0
+
+          if [ -n "${LINUX_GLIBC}" ]; then
+            linux_bin="target/x86_64-unknown-linux-gnu/release/${BIN_NAME}"
+          else
+            linux_bin="target/release/${BIN_NAME}"
+          fi
+          if [ -f "$linux_bin" ]; then
+            name="lanke-${ref}-linux-x86_64"
+            mkdir -p "$stage/$name"
+            cp "$linux_bin" "$stage/$name/${BIN_NAME}"
+            chmod +x "$stage/$name/${BIN_NAME}"
+            cp LICENSE "$stage/$name/LICENSE"
+            tar -C "$stage" -czf "dist/${name}.tar.gz" "$name"
+            built=$((built + 1))
+          fi
+
+          win_bin="target/x86_64-pc-windows-gnu/release/${BIN_NAME}.exe"
+          if [ -f "$win_bin" ]; then
+            name="lanke-${ref}-windows-x86_64"
+            mkdir -p "$stage/$name"
+            cp "$win_bin" "$stage/$name/${BIN_NAME}.exe"
+            cp LICENSE "$stage/$name/LICENSE"
+            (cd "$stage" && zip -q -r "$OLDPWD/dist/${name}.zip" "$name")
+            built=$((built + 1))
+          fi
+
+          mac_arm="target/aarch64-apple-darwin/release/${BIN_NAME}"
+          if [ -f "$mac_arm" ]; then
+            bash scripts/package_macos_app.sh \
+              --bin "$mac_arm" \
+              --out "$stage/macos-arm64/LanKe.app" \
+              --arch arm64 \
+              --audit
+            tar -C "$stage/macos-arm64" -czf "dist/LanKe-${ref}-macos-arm64.app.tar.gz" "LanKe.app"
+            built=$((built + 1))
+          fi
+
+          mac_x64="target/x86_64-apple-darwin/release/${BIN_NAME}"
+          if [ -f "$mac_x64" ]; then
+            bash scripts/package_macos_app.sh \
+              --bin "$mac_x64" \
+              --out "$stage/macos-x64/LanKe.app" \
+              --arch x86_64 \
+              --audit
+            tar -C "$stage/macos-x64" -czf "dist/LanKe-${ref}-macos-x86_64.app.tar.gz" "LanKe.app"
+            built=$((built + 1))
+          fi
+
+          [ "$built" -gt 0 ] || { echo "Error: no built binaries found under target/" >&2; exit 1; }
+          (cd dist && sha256sum * > "$stage/SHA256SUMS.txt")
+          mv "$stage/SHA256SUMS.txt" dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanke-${{ github.ref_name }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          extra_flags=()
+          if [[ "$tag" =~ -(alpha|beta|rc) ]]; then
+            extra_flags+=(--prerelease)
+          fi
+          if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" -R "$GH_REPO" dist/* --clobber
+          else
+            gh release create "$tag" -R "$GH_REPO" --title "LanKe ${tag}" --generate-notes "${extra_flags[@]}" dist/*
+          fi
