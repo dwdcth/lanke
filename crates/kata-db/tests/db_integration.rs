@@ -5,6 +5,7 @@ use kata_core::{BoardSize, Color, DojoProblem, DojoTopic, Move, SrsCard, parse_s
 use kata_db::{
     CollectionKind, DbError, EXT_COACH, GameQuery, GameSource, GoDatabase, IngestOutcome,
     PreparedGame, export_collection_zip, export_game_sgf, import_path, migrate_legacy_records,
+    seed_db_from_bundle_if_empty,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -463,4 +464,150 @@ fn zip_importer_rejects_oversized_entry_bomb() {
     let err = import_path(&db, &zp, Some("Bomb")).unwrap_err();
     assert!(matches!(err, DbError::Invalid(_)), "expected Invalid cap error, got {err:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn sample_dojo(id: &str, col: u8, row: u8) -> DojoProblem {
+    DojoProblem {
+        id: id.into(),
+        title: id.into(),
+        topic: DojoTopic::LifeDeath,
+        rank_label: "5K".into(),
+        board_size: BoardSize::square(19),
+        first_player: Color::Black,
+        komi: 0.0,
+        roi: None,
+        setup_stones: vec![
+            Move::play(Color::Black, col, row),
+            Move::play(Color::White, col + 1, row + 2),
+        ],
+        solution_tree_sgf: "(;GM[1]FF[4]SZ[19];B[aa])".into(),
+        source_note: "test".into(),
+        source_game_gen: None,
+        lesson_brief: None,
+        srs: SrsCard::default(),
+    }
+}
+
+#[test]
+fn compact_preserves_data() {
+    let dir = temp_dir("compact");
+    {
+        let db = GoDatabase::open(&dir).unwrap();
+        let cid = db.create_or_get_collection("CompactTest", CollectionKind::Book).unwrap();
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[Alpha]PW[Beta];B[pd];W[dd];B[pp];W[dp])";
+        assert!(matches!(
+            db.ingest_game(prep(sgf, "compact.sgf"), Some(cid)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        let pid = db.create_or_get_dojo_pack("PackA", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("p1", 1, 1), false).unwrap().is_some());
+        db.compact().unwrap();
+        let st = db.stats().unwrap();
+        assert_eq!(st.total_games, 1);
+        assert_eq!(st.total_dojo_problems, 1);
+        assert_eq!(st.total_collections, 1);
+    }
+    let reopened = GoDatabase::open(&dir).unwrap();
+    let st = reopened.stats().unwrap();
+    assert_eq!(st.total_games, 1);
+    assert_eq!(st.total_dojo_problems, 1);
+    assert_eq!(st.total_collections, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seed_db_from_bundle_if_empty_cases() {
+    let root = temp_dir("seed");
+    let bundled = root.join("bundled_db");
+    {
+        let db = GoDatabase::open(&bundled).unwrap();
+        let cid = db.create_or_get_collection("Bundled", CollectionKind::Book).unwrap();
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[SeedB]PW[SeedW];B[pd];W[dd];B[pp])";
+        assert!(matches!(
+            db.ingest_game(prep(sgf, "seed.sgf"), Some(cid)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        let pid = db.create_or_get_dojo_pack("SeedPack", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("sp1", 2, 2), false).unwrap().is_some());
+        db.compact().unwrap();
+    }
+    // Ensure lock files exist in bundled fixture so we verify skipping them.
+    let _ = std::fs::write(bundled.join("lock"), b"");
+    let _ = std::fs::write(bundled.join(".lanke.lock"), b"");
+
+    // 1. Target does not exist -> seeds and skips lock files.
+    let t1 = root.join("t1_missing");
+    assert!(seed_db_from_bundle_if_empty(&t1, &bundled).unwrap());
+    assert!(!t1.join("lock").exists());
+    assert!(!t1.join(".lanke.lock").exists());
+    {
+        let db = GoDatabase::open(&t1).unwrap();
+        let st = db.stats().unwrap();
+        assert_eq!(st.total_games, 1);
+        assert_eq!(st.total_dojo_problems, 1);
+        assert_eq!(st.total_collections, 1);
+    }
+
+    // 2. Target is an already-initialized empty DB -> replaced with bundled DB.
+    let t2 = root.join("t2_empty");
+    {
+        let db = GoDatabase::open(&t2).unwrap();
+        assert_eq!(db.stats().unwrap().total_games, 0);
+        assert_eq!(db.stats().unwrap().total_dojo_problems, 0);
+    }
+    assert!(seed_db_from_bundle_if_empty(&t2, &bundled).unwrap());
+    {
+        let db = GoDatabase::open(&t2).unwrap();
+        let st = db.stats().unwrap();
+        assert_eq!(st.total_games, 1);
+        assert_eq!(st.total_dojo_problems, 1);
+    }
+
+    // 3. Target already has 1 game -> never overwritten.
+    let t3 = root.join("t3_has_game");
+    {
+        let db = GoDatabase::open(&t3).unwrap();
+        let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[UserB]PW[UserW];B[qd];W[dc])";
+        assert!(matches!(
+            db.ingest_game(prep(sgf, "user.sgf"), None).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+    }
+    assert!(!seed_db_from_bundle_if_empty(&t3, &bundled).unwrap());
+    {
+        let db = GoDatabase::open(&t3).unwrap();
+        let st = db.stats().unwrap();
+        assert_eq!(st.total_games, 1);
+        assert_eq!(st.total_dojo_problems, 0);
+        assert_eq!(db.get_game_meta(1).unwrap().unwrap().pb_raw, "UserB");
+    }
+
+    // 4. Target already has 1 dojo problem (with 0 games) -> never overwritten.
+    let t4 = root.join("t4_has_dojo");
+    {
+        let db = GoDatabase::open(&t4).unwrap();
+        let pid = db.create_or_get_dojo_pack("UserPack", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("up1", 3, 3), false).unwrap().is_some());
+    }
+    assert!(!seed_db_from_bundle_if_empty(&t4, &bundled).unwrap());
+    {
+        let db = GoDatabase::open(&t4).unwrap();
+        let st = db.stats().unwrap();
+        assert_eq!(st.total_games, 0);
+        assert_eq!(st.total_dojo_problems, 1);
+    }
+
+    // 5. Target is currently locked -> returns Err(DbError::Locked(_)).
+    let t5 = root.join("t5_locked");
+    let _held = GoDatabase::open(&t5).unwrap();
+    let lock_res = seed_db_from_bundle_if_empty(&t5, &bundled);
+    assert!(matches!(lock_res, Err(DbError::Locked(_))), "expected Locked, got {lock_res:?}");
+    drop(_held);
+
+    // 6. Bundled dir missing/invalid -> Ok(false).
+    let t6 = root.join("t6_missing_bundle");
+    assert!(!seed_db_from_bundle_if_empty(&t6, &root.join("does_not_exist")).unwrap());
+    assert!(!t6.exists());
+
+    let _ = std::fs::remove_dir_all(&root);
 }

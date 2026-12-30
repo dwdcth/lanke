@@ -216,6 +216,18 @@ impl AppController {
             return Ok(Arc::clone(db));
         }
         let dir = self.records_db_dir();
+        if self.records.dir_override.is_none()
+            && let Some(bundled) = kata_engine::local::find_bundled_seed_db()
+        {
+            match kata_db::seed_db_from_bundle_if_empty(&dir, &bundled) {
+                Ok(true) => self.set_status_bi(
+                    "已从内置数据包初始化棋谱库与道场题库",
+                    "Initialized game & dojo database from bundled data",
+                ),
+                Ok(false) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
         let db = kata_db::GoDatabase::open(&dir).map_err(|e| e.to_string())?;
         let arc = Arc::new(db);
         self.records.db = Some(Arc::clone(&arc));

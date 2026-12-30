@@ -271,6 +271,17 @@ impl GoDatabase {
             .try_lock()
             .map_err(|e| DbError::Locked(format!("{}: {e}", lock_path.display())))?;
 
+        // `fjall` 3.1.13's `LockedFileGuard::try_acquire` omits `.create(true)`
+        // during recovery, so ensure `lock` exists when opening a lock-free
+        // copied database directory (safe here because `.lanke.lock` is held).
+        if path.join("version").is_file() {
+            let _ = File::options()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(path.join("lock"))?;
+        }
+
         let db = Database::builder(&path)
             .cache_size(64 * 1024 * 1024)
             .open()?;
@@ -521,6 +532,35 @@ impl GoDatabase {
         Ok(())
     }
 
+    pub fn compact(&self) -> DbResult<()> {
+        let _g = self.lock_write();
+        // Reconcile `stat_total_dojo` against actual `SYS_DOJO_ITEM` keys to heal
+        // DBs imported before the `save_dojo_counters` overwrite fix.
+        let actual_dojo = self.ks_sys.prefix([SYS_DOJO_ITEM]).count() as u64;
+        if actual_dojo != self.stat_total_dojo.load(Ordering::SeqCst) {
+            self.ks_sys
+                .insert(sys_meta_key("stat_total_dojo"), actual_dojo.to_be_bytes())?;
+            self.stat_total_dojo.store(actual_dojo, Ordering::SeqCst);
+        }
+        let keyspaces = [
+            &self.ks_meta,
+            &self.ks_sgf,
+            &self.ks_ext,
+            &self.ks_dedup,
+            &self.ks_player_games,
+            &self.ks_players,
+            &self.ks_sys,
+        ];
+        for ks in keyspaces {
+            ks.rotate_memtable_and_wait()?;
+        }
+        for ks in keyspaces {
+            ks.major_compact()?;
+        }
+        self.persist()?;
+        Ok(())
+    }
+
     pub fn is_legacy_migrated(&self) -> bool {
         self.ks_sys
             .get(sys_meta_key("legacy_migrated"))
@@ -558,11 +598,6 @@ impl GoDatabase {
             &self.ks_sys,
             sys_meta_key("next_dojo_pack_id"),
             self.next_dojo_pack_id.load(Ordering::SeqCst).to_be_bytes(),
-        );
-        batch.insert(
-            &self.ks_sys,
-            sys_meta_key("stat_total_dojo"),
-            self.stat_total_dojo.load(Ordering::SeqCst).to_be_bytes(),
         );
     }
 
@@ -3194,4 +3229,113 @@ fn merge_missing_meta(meta: &mut GameMeta, pg: &PreparedGame) {
         meta.result = pg.result;
         meta.result_raw = pg.result_raw.clone();
     }
+}
+
+fn copy_db_tree_no_locks(src: &Path, dst: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "lock" || name == ".lanke.lock" {
+            continue;
+        }
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        if ft.is_dir() {
+            std::fs::create_dir_all(&dst_path)?;
+            copy_db_tree_no_locks(&src_path, &dst_path)?;
+        } else if ft.is_file() {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Atomically seed `target_dir` from a bundled read-only `fjall` database
+/// directory when `target_dir` is missing or completely empty (`0` games,
+/// `0` dojo problems, `0` collections). Never overwrites a populated or locked
+/// database, and skips `lock` / `.lanke.lock` files while copying.
+pub fn seed_db_from_bundle_if_empty(target_dir: &Path, bundled_dir: &Path) -> DbResult<bool> {
+    if !bundled_dir.join("version").is_file() || !bundled_dir.join("keyspaces").is_dir() {
+        return Ok(false);
+    }
+    if target_dir.exists()
+        && let (Ok(t_canon), Ok(b_canon)) = (
+            std::fs::canonicalize(target_dir),
+            std::fs::canonicalize(bundled_dir),
+        )
+        && t_canon == b_canon
+    {
+        return Ok(false);
+    }
+
+    let (needs_seed, target_existed) = if !target_dir.exists() {
+        (true, false)
+    } else if target_dir.join("version").is_file() {
+        let existing = GoDatabase::open(target_dir)?;
+        let st = existing.stats()?;
+        let empty =
+            st.total_games == 0 && st.total_dojo_problems == 0 && st.total_collections == 0;
+        drop(existing);
+        if !empty {
+            return Ok(false);
+        }
+        (true, true)
+    } else {
+        let mut only_locks = true;
+        for entry in std::fs::read_dir(target_dir)? {
+            let name = entry?.file_name();
+            if name != "lock" && name != ".lanke.lock" {
+                only_locks = false;
+                break;
+            }
+        }
+        if !only_locks {
+            return Ok(false);
+        }
+        (true, true)
+    };
+    if !needs_seed {
+        return Ok(false);
+    }
+
+    let parent = match target_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+
+    let staging = parent.join(format!(".db_seed_tmp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+
+    if let Err(e) = copy_db_tree_no_locks(bundled_dir, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+
+    if !target_existed {
+        if let Err(e) = std::fs::rename(&staging, target_dir) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e.into());
+        }
+    } else {
+        let backup = parent.join(format!(".db_empty_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&backup);
+        if let Err(e) = std::fs::rename(target_dir, &backup) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e.into());
+        }
+        if let Err(e) = std::fs::rename(&staging, target_dir) {
+            let _ = std::fs::rename(&backup, target_dir);
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e.into());
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+
+    Ok(true)
 }

@@ -15,6 +15,7 @@ fn usage() -> ! {
          \x20 lanke-db migrate-records <db_dir> <records_dir>\n\
          \x20 lanke-db migrate-players <db_dir>\n\
          \x20 lanke-db stats <db_dir>\n\
+         \x20 lanke-db compact <db_dir>\n\
          \x20 lanke-db players <db_dir> [query]\n\
          \x20 lanke-db profile <db_dir> <player_id>\n\
          \x20 lanke-db calibrate <db_dir>\n\
@@ -135,6 +136,32 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        "compact" => {
+            if let Ok(before) = db.stats() {
+                println!(
+                    "compact start: games={} dojo={} disk_mb={:.2}",
+                    before.total_games,
+                    before.total_dojo_problems,
+                    before.disk_bytes as f64 / (1024.0 * 1024.0)
+                );
+            }
+            if let Err(e) = db.compact() {
+                eprintln!("compact failed: {e}");
+                std::process::exit(1);
+            }
+            match db.stats() {
+                Ok(after) => println!(
+                    "compact done: games={} dojo={} disk_mb={:.2}",
+                    after.total_games,
+                    after.total_dojo_problems,
+                    after.disk_bytes as f64 / (1024.0 * 1024.0)
+                ),
+                Err(e) => {
+                    eprintln!("compact stats failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "players" => {
             let query = args.get(2).map(String::as_str).unwrap_or("");
             for p in db.list_players(query, 50) {

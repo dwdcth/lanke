@@ -557,6 +557,32 @@ fn current_exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+/// Returns `true` when `dir` looks like a valid `fjall` database directory.
+pub fn is_valid_db_dir(dir: &Path) -> bool {
+    dir.join("version").is_file() && dir.join("keyspaces").is_dir()
+}
+
+/// Locate a read-only bundled seed database inside the application bundle
+/// (`Foo.app/Contents/Resources/db` on macOS or `<exe_dir>/db` for portable
+/// builds). Intentionally never probes `current_dir()`.
+pub fn find_bundled_seed_db() -> Option<PathBuf> {
+    let exe_dir = current_exe_dir()?;
+    if exe_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+        && let Some(contents) = exe_dir.parent()
+        && contents.file_name().and_then(|n| n.to_str()) == Some("Contents")
+    {
+        let mac_candidate = contents.join("Resources").join("db");
+        if is_valid_db_dir(&mac_candidate) {
+            return Some(mac_candidate);
+        }
+    }
+    let sibling_candidate = exe_dir.join("db");
+    if is_valid_db_dir(&sibling_candidate) {
+        return Some(sibling_candidate);
+    }
+    None
+}
+
 /// Locate the katago executable (`engine.py:83-107` + env/GUI-bundle enhancements):
 /// 1. Explicit `config.katago` (supports `~/`, full paths, or bare command names on `PATH`);
 /// 2. Environment variables (`KATAGO_PATH`, `KATAGO_BIN`, `KATAGO`);
