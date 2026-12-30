@@ -347,21 +347,10 @@ fn paint_graph(
         }
     }
 
-    // Dynamic labels: winrate % on the left, score on the right, point loss
-    // in a second left column when enabled (upstream draws B+scale / Jigo /
-    // W+scale and 50±scale% ticks).
-    let font = Font::ui(9.0);
+    // Resolve perspective and axis text metadata before curves (used by curve
+    // transforms, axis labels, and hover readout pill).
     let wr_top = 50.0 + wr_scale;
     let wr_bottom = 50.0 - wr_scale;
-    p.text(font, (pad + 2.0, pad), format!("{wr_top:.0}%"), muted_fg);
-    p.text(font, (pad + 2.0, mid - 10.0), "50%", muted_fg);
-    p.text(
-        font,
-        (pad + 2.0, h - pad - 10.0),
-        format!("{wr_bottom:.0}%"),
-        muted_fg,
-    );
-    let lx = w - pad - right_gutter + 2.0;
     let invert = vm.winrate_perspective_current && vm.next_player == kata_core::Color::White;
     let b_short = kata_core::tr(lang, "short color B");
     let w_short = kata_core::tr(lang, "short color W");
@@ -371,30 +360,6 @@ fn paint_graph(
         (b_short.as_str(), w_short.as_str())
     };
     let jigo = kata_core::tr(lang, "Jigo");
-    p.text(
-        font,
-        (lx, pad),
-        format!("{top_side}+{:.0}", score_scale),
-        muted_fg,
-    );
-    p.text(font, (lx, mid - 10.0), jigo, muted_fg);
-    p.text(
-        font,
-        (lx, h - pad - 10.0),
-        format!("{bot_side}+{:.0}", score_scale),
-        muted_fg,
-    );
-    if state.show_pointloss {
-        // M9-38: "-scale / 0" markers, offset right of the winrate ticks so
-        // both columns stay readable (they overlap upstream).
-        p.text(
-            font,
-            (pad + 26.0, pad),
-            format!("-{:.0}", pl_scale),
-            POINTLOSS_MARKER,
-        );
-        p.text(font, (pad + 26.0, h - pad - 10.0), "0", POINTLOSS_MARKER);
-    }
 
     // Draw the enabled curves.
     let xs: Vec<f32> = (0..vm.points.len()).map(x_of).collect();
@@ -504,11 +469,31 @@ fn paint_graph(
         }
     }
 
-    // Hover crosshair + compact readout pill.
-    if let Some(hi) = state.hover_idx
-        && let Some(hpt) = vm.points.get(hi)
+    // Current move: vertical cursor + dots on the enabled curves.
+    if let Some((idx, point)) = vm
+        .points
+        .iter()
+        .enumerate()
+        .find(|(_, point)| point.is_current)
     {
-        let hx = xs[hi];
+        let x = x_of(idx);
+        p.line((x, pad), (x, h - pad), 1.0, Color::hex(0xE8590C).alpha(0.9));
+        if state.show_score && point.score_black.is_finite() {
+            p.circle((x, score_to_y(score_of(point))), 3.6, 2.0, SCORE_BLUE);
+        }
+        if state.show_winrate && point.winrate_black.is_finite() {
+            p.circle((x, wr_to_y(wr_of(point))), 3.6, 2.0, WINRATE_GREEN);
+        }
+        if state.show_pointloss && pointloss.get(idx).is_some_and(|pl| pl.is_finite()) {
+            p.circle((x, pl_to_y(pointloss[idx])), 3.6, 2.0, POINTLOSS_GOLD);
+        }
+    }
+
+    // Hover crosshair vertical line (drawn beneath axis labels).
+    let hover = state
+        .hover_idx
+        .and_then(|hi| vm.points.get(hi).map(|hpt| (hi, hpt, xs[hi])));
+    if let Some((_, _, hx)) = hover {
         let mut ch = VectorPath::new();
         ch.move_to(hx, pad);
         ch.line_to(hx, h - pad);
@@ -517,6 +502,55 @@ fn paint_graph(
             StrokeStyle::new(1.0).dash(&[3.0, 2.0], 0.0),
             muted_fg.alpha(0.65),
         );
+    }
+
+    // Dynamic axis labels drawn above curves, confidence band, rings, and cursors
+    // with compact translucent backdrops so text always stays legible.
+    let font = Font::ui(9.0);
+    let draw_axis_label =
+        |p: &mut cpui::Painter<'_>, x: f32, y: f32, text: &str, color: Color| {
+            let tw = p.measure(font, text);
+            p.rounded(
+                Rect::new(x - 2.0, y - 1.0, tw + 4.0, 12.0),
+                3.0,
+                surface_col.alpha(0.84),
+            );
+            p.text(font, (x, y), text, color);
+        };
+    let wr_top_str = format!("{wr_top:.0}%");
+    let wr_bottom_str = format!("{wr_bottom:.0}%");
+    draw_axis_label(p, pad + 2.0, pad, &wr_top_str, muted_fg);
+    draw_axis_label(p, pad + 2.0, mid - 10.0, "50%", muted_fg);
+    draw_axis_label(p, pad + 2.0, h - pad - 10.0, &wr_bottom_str, muted_fg);
+    if state.show_pointloss {
+        // M9-38: "-scale / 0" markers, dynamically offset past the widest
+        // winrate tick so e.g. "100%" never collides with "-5".
+        let wr_col_w = p
+            .measure(font, &wr_top_str)
+            .max(p.measure(font, &wr_bottom_str));
+        let pl_x = (pad + 2.0 + wr_col_w + 6.0).max(pad + 26.0);
+        draw_axis_label(p, pl_x, pad, &format!("-{:.0}", pl_scale), POINTLOSS_MARKER);
+        draw_axis_label(p, pl_x, h - pad - 10.0, "0", POINTLOSS_MARKER);
+    }
+    let lx = w - pad - right_gutter + 2.0;
+    draw_axis_label(
+        p,
+        lx,
+        pad,
+        &format!("{top_side}+{:.0}", score_scale),
+        muted_fg,
+    );
+    draw_axis_label(p, lx, mid - 10.0, &jigo, muted_fg);
+    draw_axis_label(
+        p,
+        lx,
+        h - pad - 10.0,
+        &format!("{bot_side}+{:.0}", score_scale),
+        muted_fg,
+    );
+
+    // Hover floating readout pill rendered on top of everything.
+    if let Some((hi, hpt, hx)) = hover {
         let s_val = score_of(hpt);
         let w_val = wr_of(hpt);
         let mut readout = format!("#{}", hpt.move_number);
@@ -548,25 +582,5 @@ fn paint_graph(
             surface_col.alpha(0.95),
         );
         p.text(rfont, (pill_x + 5.0, pad + 3.0), &readout, fg_col);
-    }
-
-    // Current move: vertical cursor + dots on the enabled curves.
-    if let Some((idx, point)) = vm
-        .points
-        .iter()
-        .enumerate()
-        .find(|(_, point)| point.is_current)
-    {
-        let x = x_of(idx);
-        p.line((x, pad), (x, h - pad), 1.0, Color::hex(0xE8590C).alpha(0.9));
-        if state.show_score && point.score_black.is_finite() {
-            p.circle((x, score_to_y(score_of(point))), 3.6, 2.0, SCORE_BLUE);
-        }
-        if state.show_winrate && point.winrate_black.is_finite() {
-            p.circle((x, wr_to_y(wr_of(point))), 3.6, 2.0, WINRATE_GREEN);
-        }
-        if state.show_pointloss && pointloss.get(idx).is_some_and(|pl| pl.is_finite()) {
-            p.circle((x, pl_to_y(pointloss[idx])), 3.6, 2.0, POINTLOSS_GOLD);
-        }
     }
 }

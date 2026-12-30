@@ -2127,6 +2127,85 @@ fn visual_44_graph_blunder_rings() {
 }
 
 #[test]
+fn visual_44b_graph_labels_above_curves() {
+    let mut ctrl = build_midgame_controller();
+    let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[Shin]PW[Ke];B[pd];W[dd];B[pp];W[dp];B[fc];W[cf];B[nc];W[qf];B[qh];W[of];B[nd];W[rd];B[qc];W[qd];B[rc];W[qe];B[re];W[rf];B[pe];W[od];B[oe];W[pc];B[pb];W[ob])";
+    ctrl.dispatch(crate::actions::UserAction::LoadSgfContent(sgf.into()));
+    let nodes = kata_db::collect_mainline_nodes(&ctrl.game.tree);
+    for (i, &nid) in nodes.iter().enumerate() {
+        let (wr, lead) = if i == 0 {
+            (0.50, 0.0)
+        } else if i % 2 == 1 {
+            (0.49, -0.4)
+        } else {
+            (0.51, 0.4)
+        };
+        let n = ctrl.game.tree.node_mut(nid);
+        n.analysis.root = Some(kata_core::RootInfo {
+            current_player: if i % 2 == 0 { "B" } else { "W" }.into(),
+            winrate: wr,
+            score_lead: lead,
+            score_stdev: 14.0,
+            visits: 300,
+            ..kata_core::RootInfo::default()
+        });
+        n.analysis.completed = true;
+    }
+    // Persist points=true so declare() does not clear show_pointloss each frame.
+    crate::views::controls::studio::save_panel_state(
+        &mut ctrl,
+        crate::views::controls::studio::PANEL_GRAPH,
+        true,
+        &[("score", true), ("winrate", true), ("points", true)],
+    );
+    ctrl.dispatch(crate::actions::UserAction::JumpToNode(nodes[nodes.len() / 2]));
+    let mut app = studio_app(ctrl, false);
+    app.ui.graph.show_score = true;
+    app.ui.graph.show_winrate = true;
+    app.ui.graph.show_pointloss = true;
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    let snap = target.snapshot();
+    // Verify score (blue) and pointloss (gold) both render in the graph panel
+    // while neutral dark/slate axis text pixels remain crisp on top.
+    let mut blue_px = 0usize;
+    let mut gold_px = 0usize;
+    let mut text_px = 0usize;
+    for y in 260..520 {
+        for x in 940..1340 {
+            let p = snap.pixels[y * 1360 + x];
+            let (r, g, b) = (
+                ((p >> 16) & 0xff) as u8,
+                ((p >> 8) & 0xff) as u8,
+                (p & 0xff) as u8,
+            );
+            if b > 200 && g > 90 && r < 90 {
+                blue_px += 1;
+            }
+            if r > 180 && g > 130 && b < 60 {
+                gold_px += 1;
+            }
+            if r < 120 && g < 130 && b < 140 {
+                text_px += 1;
+            }
+        }
+    }
+    assert!(blue_px > 0, "expected blue score curve pixels in graph");
+    assert!(gold_px > 0, "expected gold pointloss curve pixels in graph");
+    assert!(text_px > 0, "expected axis label text pixels in graph");
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("44b_graph_labels_above_curves.png"),
+        1360,
+        860,
+        &snap.pixels,
+    );
+}
+
+#[test]
 fn visual_45_db_badges() {
     let dir = std::env::temp_dir().join(format!("lanke-vis45-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
