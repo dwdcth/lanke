@@ -288,7 +288,7 @@ mod tests {
         use std::collections::BTreeSet;
         let en_table = store::bundled_table(Lang::En);
         let en_keys: BTreeSet<&str> = en_table.keys().map(String::as_str).collect();
-        assert_eq!(en_keys.len(), 1529);
+        assert_eq!(en_keys.len(), 1549);
         for lang in Lang::ALL {
             let table = store::bundled_table(lang);
             let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
@@ -522,5 +522,53 @@ mod tests {
         assert_eq!(tr(Lang::En, "Opening"), "Opening");
         assert_eq!(tr(Lang::En, "Info:PV"), "PV: {pv}");
         assert_eq!(tr(Lang::Jp, "Endgame"), "終盤");
+    }
+
+    #[test]
+    fn bundled_locales_contain_no_kivy_bbcode_and_have_engine_setup_keys() {
+        let forbidden = ["[color=", "[/color]", "[ref=", "[/ref]", "[b]", "[/b]"];
+        let required = [
+            "engine_recovery:crash_heading",
+            "engine_recovery:crash_hint",
+            "engine_recovery:error_detail",
+            "engine_recovery:exit_code",
+            "engine_recovery:remote_heading",
+            "engine_recovery:remote_hint",
+            "engine_recovery:remote_title",
+            "engine_setup:body_config_missing",
+            "engine_setup:body_missing",
+            "engine_setup:body_model_missing",
+            "engine_setup:manual_setup",
+            "engine_setup:not_now",
+            "engine_setup:offline_tip",
+            "engine_setup:one_click_download",
+            "engine_setup:status_config_missing",
+            "engine_setup:status_missing",
+            "engine_setup:status_model_missing",
+            "engine_setup:title_config_missing",
+            "engine_setup:title_missing",
+            "engine_setup:title_model_missing",
+        ];
+        for lang in Lang::ALL {
+            let table = store::bundled_table(lang);
+            for (k, v) in table.iter() {
+                for tag in forbidden {
+                    assert!(
+                        !v.contains(tag),
+                        "{lang:?} key {k:?} contains raw BBCode tag {tag:?}: {v:?}"
+                    );
+                }
+            }
+            for key in required {
+                let val = table
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{lang:?} missing required key {key}"));
+                assert!(!val.trim().is_empty(), "{lang:?} key {key} is empty");
+            }
+            assert!(
+                table["engine_recovery:exit_code"].contains("{code}"),
+                "{lang:?} engine_recovery:exit_code missing {{code}}"
+            );
+        }
     }
 }

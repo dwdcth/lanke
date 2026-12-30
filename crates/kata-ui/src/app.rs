@@ -397,12 +397,52 @@ impl KataApp {
         }
     }
 
+    pub(crate) fn load_app_icon_bitmap() -> Option<cpui::Bitmap> {
+        let bytes = include_bytes!("../assets/appicon.png");
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let src = &buf[..info.buffer_size()];
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => src.to_vec(),
+            png::ColorType::Rgb => {
+                let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+                for px in src.as_chunks::<3>().0 {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+                out
+            }
+            png::ColorType::GrayscaleAlpha => {
+                let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+                for px in src.as_chunks::<2>().0 {
+                    out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+                }
+                out
+            }
+            png::ColorType::Grayscale => {
+                let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+                for &g in src {
+                    out.extend_from_slice(&[g, g, g, 255]);
+                }
+                out
+            }
+            png::ColorType::Indexed => return None,
+        };
+        cpui::Bitmap::from_rgba(info.width, info.height, rgba)
+    }
+
     /// M4-10/M10-26: window title carries the app version; `ui_state.size`
     /// is restored when `restoresize` is set (defensive: exactly two sane
     /// entries), else the default 1360x860.
     pub fn main_window_options(&self) -> Options {
         let lang = self.controller.config.general.parsed_lang();
-        let mut options = Options::new(Self::app_window_title(lang));
+        let mut options =
+            Options::new(Self::app_window_title(lang)).app_id(crate::desktop_shortcut::APP_ID);
+        if let Some(icon) = Self::load_app_icon_bitmap() {
+            options = options.icon(icon);
+        }
         let size = &self.controller.config.ui_state.size;
         if self.controller.config.ui_state.restoresize
             && size.len() == 2
@@ -2740,6 +2780,7 @@ impl App for KataApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        apply_windows_rsrc_icon(ui);
         ui.set_theme(build_theme(
             self.controller.config.ui_state.dark_mode,
             self.controller.config.ui_state.accent_seed,
@@ -2974,6 +3015,87 @@ impl App for KataApp {
     }
 }
 
+#[cfg(windows)]
+fn apply_windows_rsrc_icon(ui: &Ui<'_>) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+    const APP_ICON_RES_ID: *const u16 = 1usize as *const u16;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn LoadImageW(
+            hinst: *mut c_void,
+            name: *const u16,
+            img_type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> *mut c_void;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    static APPLIED_ICON_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    let Ok(handle) = ui.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get();
+    if APPLIED_ICON_HWND.load(Ordering::Relaxed) == hwnd {
+        return;
+    }
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        if !hinst.is_null() {
+            let hbig = LoadImageW(
+                hinst,
+                APP_ICON_RES_ID,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                LR_SHARED,
+            );
+            if !hbig.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, hbig as isize);
+            }
+            let hsmall = LoadImageW(
+                hinst,
+                APP_ICON_RES_ID,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            );
+            if !hsmall.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hsmall as isize);
+            }
+        }
+    }
+    APPLIED_ICON_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+#[cfg(not(windows))]
+fn apply_windows_rsrc_icon(_ui: &Ui<'_>) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3083,5 +3205,21 @@ mod tests {
         let cur = ctrl.game.current;
         ctrl.dispatch(crate::actions::UserAction::ToggleCollapseBranch(cur));
         assert!(ctrl.tree_view_rev > t1, "collapse must invalidate tree cache");
+    }
+
+    #[test]
+    fn app_icon_bitmap_and_window_options_are_configured() {
+        let icon = KataApp::load_app_icon_bitmap().expect("bundled appicon.png must decode");
+        assert_eq!(icon.size(), (256, 256));
+        assert!(
+            icon.rgba().as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "app icon must contain visible pixels"
+        );
+        let mut cfg = Config::default();
+        cfg.engine.katago = "/nonexistent/katago".into();
+        let app = KataApp::new(cfg, None);
+        let opts = app.main_window_options();
+        assert!(opts.icon.is_some());
+        assert_eq!(opts.app_id.as_deref(), Some(crate::desktop_shortcut::APP_ID));
     }
 }

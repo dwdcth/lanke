@@ -49,9 +49,21 @@ pub use records::{
 };
 pub(crate) use records::{finalize_l2_backfill_game, load_l2_backfill_game};
 
+/// Classification of an engine failure or missing-setup report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EngineRecoveryKind {
+    NotInstalled,
+    ModelMissing,
+    ConfigMissing,
+    RemoteDisconnected,
+    #[default]
+    Crashed,
+}
+
 /// Error report for the engine-recovery dialog.
 #[derive(Debug, Clone)]
 pub struct EngineRecovery {
+    pub kind: EngineRecoveryKind,
     pub message: String,
     pub code: Option<String>,
     pub engine_type: String,
@@ -139,6 +151,9 @@ pub struct AppController {
     pub queries_remaining: usize,
     /// Set when the engine died; the app opens the recovery dialog and clears it.
     pub engine_recovery: Option<EngineRecovery>,
+    /// Suppress repeated missing-engine/model popups during passive moves in a session;
+    /// cleared on explicit AI/engine actions or successful engine startup.
+    pub engine_missing_prompt_suppressed: bool,
     pub pending_ai_query: Option<PendingAiQuery>,
     /// Node waiting for complete standard analysis before an AI move runs.
     pub pending_ai_node: Option<NodeId>,
@@ -251,6 +266,7 @@ impl AppController {
             engine_status: EngineStatus::Stopped,
             queries_remaining: 0,
             engine_recovery: None,
+            engine_missing_prompt_suppressed: false,
             pending_ai_query: None,
             pending_ai_node: None,
             pending_sounds: Vec::new(),
@@ -404,10 +420,65 @@ impl AppController {
         } else {
             return false;
         };
+        let backend = self.config.engine.resolve_backend();
+        let lang = self.config.general.parsed_lang();
+        if backend == kata_core::EngineBackend::Local {
+            if let Err(e) = kata_engine::local::find_katago(&self.config.engine.katago) {
+                self.engine_log.push(
+                    EngineLogCategory::Error,
+                    format!("Engine not installed / not found: {e}"),
+                    None,
+                );
+                self.engine_status = EngineStatus::Stopped;
+                self.status_message = crate::i18n::tr_ui(lang, "engine_setup:status_missing");
+                if !self.engine_missing_prompt_suppressed {
+                    self.engine_missing_prompt_suppressed = true;
+                    let explicit = self.config.engine.katago.trim().to_string();
+                    self.engine_recovery = Some(EngineRecovery {
+                        kind: EngineRecoveryKind::NotInstalled,
+                        message: explicit,
+                        code: None,
+                        engine_type: "local".into(),
+                        allow_recovery: true,
+                    });
+                }
+                return false;
+            }
+            let model_raw = if self.config.engine.model.trim().is_empty() {
+                kata_engine::local::env_file_override(&["KATAGO_MODEL"])
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                self.config.engine.model.clone()
+            };
+            let model_resolved = kata_engine::local::resolve_resource(&model_raw);
+            if model_resolved.trim().is_empty() || !std::path::Path::new(&model_resolved).is_file()
+            {
+                self.engine_log.push(
+                    EngineLogCategory::Error,
+                    "Engine model not found".to_string(),
+                    None,
+                );
+                self.engine_status = EngineStatus::Stopped;
+                self.status_message = crate::i18n::tr_ui(lang, "engine_setup:status_model_missing");
+                if !self.engine_missing_prompt_suppressed {
+                    self.engine_missing_prompt_suppressed = true;
+                    self.engine_recovery = Some(EngineRecovery {
+                        kind: EngineRecoveryKind::ModelMissing,
+                        message: model_raw.trim().to_string(),
+                        code: None,
+                        engine_type: "local".into(),
+                        allow_recovery: true,
+                    });
+                }
+                return false;
+            }
+        }
         match create_engine(&self.config.engine, sink) {
             Ok(engine) => {
                 self.engine_instance_epoch = next_epoch;
                 self.engine = Some(engine);
+                self.engine_missing_prompt_suppressed = false;
                 self.engine_status = EngineStatus::Starting;
                 self.engine_log.push(
                     EngineLogCategory::Info,
@@ -425,18 +496,55 @@ impl AppController {
                     format!("Engine failed to start: {e}"),
                     None,
                 );
-                self.engine_recovery = Some(EngineRecovery {
-                    message: e.to_string(),
-                    code: None,
-                    engine_type: self.config.engine.backend.clone(),
-                    allow_recovery: true,
-                });
-                let lang = self.config.general.parsed_lang();
-                self.status_message = crate::i18n::tr_bi(
-                    lang,
-                    &format!("引擎启动失败: {e}"),
-                    &format!("Engine failed to start: {e}"),
-                );
+                let is_remote = backend == kata_core::EngineBackend::Remote;
+                let kind = match &e {
+                    kata_engine::EngineError::ExecutableNotFound(_) => {
+                        EngineRecoveryKind::NotInstalled
+                    }
+                    kata_engine::EngineError::InvalidConfig(_) if is_remote => {
+                        EngineRecoveryKind::RemoteDisconnected
+                    }
+                    kata_engine::EngineError::InvalidConfig(_) => EngineRecoveryKind::ConfigMissing,
+                    _ if is_remote => EngineRecoveryKind::RemoteDisconnected,
+                    _ => EngineRecoveryKind::Crashed,
+                };
+                if matches!(
+                    kind,
+                    EngineRecoveryKind::NotInstalled
+                        | EngineRecoveryKind::ModelMissing
+                        | EngineRecoveryKind::ConfigMissing
+                ) {
+                    let status_key = match kind {
+                        EngineRecoveryKind::NotInstalled => "engine_setup:status_missing",
+                        EngineRecoveryKind::ModelMissing => "engine_setup:status_model_missing",
+                        _ => "engine_setup:status_config_missing",
+                    };
+                    self.engine_status = EngineStatus::Stopped;
+                    self.status_message = crate::i18n::tr_ui(lang, status_key);
+                    if !self.engine_missing_prompt_suppressed {
+                        self.engine_missing_prompt_suppressed = true;
+                        self.engine_recovery = Some(EngineRecovery {
+                            kind,
+                            message: e.to_string(),
+                            code: None,
+                            engine_type: self.config.engine.backend.clone(),
+                            allow_recovery: true,
+                        });
+                    }
+                } else {
+                    self.engine_recovery = Some(EngineRecovery {
+                        kind,
+                        message: e.to_string(),
+                        code: None,
+                        engine_type: self.config.engine.backend.clone(),
+                        allow_recovery: true,
+                    });
+                    self.status_message = crate::i18n::tr_bi(
+                        lang,
+                        &format!("引擎启动失败: {e}"),
+                        &format!("Engine failed to start: {e}"),
+                    );
+                }
                 false
             }
         }
@@ -447,6 +555,7 @@ impl AppController {
         self.engine_instance_epoch = self.engine_instance_epoch.wrapping_add(1);
         self.engine = Some(engine);
         self.engine_recovery = None;
+        self.engine_missing_prompt_suppressed = false;
         self.engine_status = EngineStatus::Ready;
     }
 

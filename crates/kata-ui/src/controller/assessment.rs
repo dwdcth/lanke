@@ -1059,6 +1059,7 @@ impl AppController {
             return;
         }
 
+        self.engine_missing_prompt_suppressed = false;
         if !self.ensure_engine() {
             if !instant_samples.is_empty()
                 && let Some(rec) = aggregate_batch_checkup(&instant_samples, ts)

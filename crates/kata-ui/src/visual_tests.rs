@@ -3253,3 +3253,71 @@ fn visual_51_records_bookshelf() {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
+
+#[test]
+fn visual_52_engine_recovery_dialogs() {
+    use crate::controller::{EngineRecovery, EngineRecoveryKind};
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let scenarios = [
+        (
+            "52a_engine_not_installed_zh.png",
+            "zh-CN",
+            false,
+            EngineRecovery {
+                kind: EngineRecoveryKind::NotInstalled,
+                message: String::new(),
+                code: None,
+                engine_type: "local".into(),
+                allow_recovery: true,
+            },
+        ),
+        (
+            "52b_engine_not_installed_en_dark.png",
+            "en",
+            true,
+            EngineRecovery {
+                kind: EngineRecoveryKind::NotInstalled,
+                message: String::new(),
+                code: None,
+                engine_type: "local".into(),
+                allow_recovery: true,
+            },
+        ),
+        (
+            "52c_engine_crashed_zh.png",
+            "zh-CN",
+            false,
+            EngineRecovery {
+                kind: EngineRecoveryKind::Crashed,
+                message: "Uncaught exception: CUDA out of memory while allocating workspace".into(),
+                code: Some("1".into()),
+                engine_type: "local".into(),
+                allow_recovery: true,
+            },
+        ),
+    ];
+
+    for (filename, lang_code, dark, recovery) in scenarios {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = lang_code.to_string();
+        ctrl.config.ui_state.dark_mode = dark;
+        ctrl.engine_recovery = Some(recovery);
+        let mut app = studio_app(ctrl, dark);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(dark, 0x0D9488));
+        ctx.frame(&mut target, &mut app);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        for _ in 0..2 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(
+            pixels.iter().any(|&p| p != first),
+            "{filename} must not be blank"
+        );
+        write_png(&out_dir.join(filename), 1280, 800, &pixels);
+    }
+}

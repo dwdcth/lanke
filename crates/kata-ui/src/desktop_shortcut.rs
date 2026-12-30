@@ -10,8 +10,9 @@ use kata_core::Lang;
 #[cfg(target_os = "linux")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/appicon.png");
 
-#[cfg(any(target_os = "linux", test))]
-const DESKTOP_APP_ID: &str = "io.github.dwdcth.lanke";
+/// Canonical application ID shared across `Options::app_id`, Linux `.desktop`
+/// filename, and `StartupWMClass` so Wayland compositors resolve the app icon.
+pub const APP_ID: &str = "io.github.dwdcth.lanke";
 
 #[cfg(any(target_os = "linux", test))]
 const LINUX_DESKTOP_FILENAME: &str = "LanKe.desktop";
@@ -232,9 +233,43 @@ Exec={exec} %f\n\
 Icon={icon}\n\
 Terminal=false\n\
 Categories=Game;BoardGame;\n\
-StartupWMClass=lanke\n\
+StartupWMClass={APP_ID}\n\
 MimeType=application/x-go-sgf;\n"
     )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn ensure_linux_app_entry_in(
+    exe_path: &Path,
+    data_home: &Path,
+    icon_bytes: &[u8],
+) -> Result<(PathBuf, String, bool), String> {
+    let icon_dir = data_home
+        .join("icons")
+        .join("hicolor")
+        .join("256x256")
+        .join("apps");
+    std::fs::create_dir_all(&icon_dir)
+        .map_err(|e| format!("create icon dir {}: {e}", icon_dir.display()))?;
+    let icon_path = icon_dir.join("lanke.png");
+    let mut changed = false;
+    if std::fs::read(&icon_path).ok().as_deref() != Some(icon_bytes) {
+        kata_core::write_file_atomic(&icon_path, icon_bytes)
+            .map_err(|e| format!("write icon {}: {e}", icon_path.display()))?;
+        changed = true;
+    }
+
+    let apps_dir = data_home.join("applications");
+    std::fs::create_dir_all(&apps_dir)
+        .map_err(|e| format!("create applications dir {}: {e}", apps_dir.display()))?;
+    let app_desktop = apps_dir.join(format!("{APP_ID}.desktop"));
+    let content = render_desktop_entry(exe_path, &icon_path);
+    if std::fs::read(&app_desktop).ok().as_deref() != Some(content.as_bytes()) {
+        kata_core::write_file_atomic(&app_desktop, content.as_bytes())
+            .map_err(|e| format!("write desktop entry {}: {e}", app_desktop.display()))?;
+        changed = true;
+    }
+    Ok((app_desktop, content, changed))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -244,20 +279,7 @@ fn install_linux_shortcuts_in(
     desktop_dir: &Path,
     icon_bytes: &[u8],
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let icon_dir = data_home.join("icons").join("hicolor").join("256x256").join("apps");
-    std::fs::create_dir_all(&icon_dir)
-        .map_err(|e| format!("create icon dir {}: {e}", icon_dir.display()))?;
-    let icon_path = icon_dir.join("lanke.png");
-    kata_core::write_file_atomic(&icon_path, icon_bytes)
-        .map_err(|e| format!("write icon {}: {e}", icon_path.display()))?;
-
-    let apps_dir = data_home.join("applications");
-    std::fs::create_dir_all(&apps_dir)
-        .map_err(|e| format!("create applications dir {}: {e}", apps_dir.display()))?;
-    let app_desktop = apps_dir.join(format!("{DESKTOP_APP_ID}.desktop"));
-    let content = render_desktop_entry(exe_path, &icon_path);
-    kata_core::write_file_atomic(&app_desktop, content.as_bytes())
-        .map_err(|e| format!("write desktop entry {}: {e}", app_desktop.display()))?;
+    let (app_desktop, content, _) = ensure_linux_app_entry_in(exe_path, data_home, icon_bytes)?;
 
     let desktop_file = if desktop_dir.is_dir() {
         let target = desktop_dir.join(LINUX_DESKTOP_FILENAME);
@@ -276,6 +298,39 @@ fn install_linux_shortcuts_in(
     };
 
     Ok((app_desktop, desktop_file))
+}
+
+/// Best-effort idempotent registration of the Linux XDG app icon and
+/// `<APP_ID>.desktop` entry under `$XDG_DATA_HOME` so Wayland compositors
+/// always resolve the taskbar/dock icon even if the user declines a desktop
+/// shortcut. Never touches `~/Desktop`.
+pub fn ensure_linux_app_icon_entry() {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(home) = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local").join("share"));
+        if let Ok((_, _, true)) = ensure_linux_app_entry_in(&exe, &data_home, APP_ICON_PNG) {
+            let apps_dir = data_home.join("applications");
+            let _ = std::thread::Builder::new()
+                .name("xdg-desktop-db".into())
+                .spawn(move || {
+                    let _ = std::process::Command::new("update-desktop-database")
+                        .arg(apps_dir)
+                        .output();
+                });
+        }
+    }
 }
 
 /// Create or refresh desktop and app-menu shortcuts for the current executable.
@@ -469,7 +524,49 @@ XDG_DESKTOP_DIR="$HOME/桌面"
         assert!(rendered.contains("Name[zh_TW]=爛柯棋道\n"));
         assert!(rendered.contains("Exec=\"/opt/My \\\"LanKe\\\" 100%%/bin/lanke\" %f\n"));
         assert!(rendered.contains(&format!("Icon={}\n", icon.display())));
-        assert!(rendered.contains("StartupWMClass=lanke\n"));
+        assert!(rendered.contains(&format!("StartupWMClass={APP_ID}\n")));
+    }
+
+    #[test]
+    fn test_ensure_linux_app_entry_is_idempotent_and_tracks_exe_move() {
+        let base = std::env::temp_dir().join(format!(
+            "lanke-app-entry-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_home = base.join("share");
+        let desktop_dir = base.join("Desktop");
+        std::fs::create_dir_all(&desktop_dir).expect("create desktop dir");
+
+        let exe1 = base.join("bin1").join("lanke");
+        let exe2 = base.join("bin2").join("lanke");
+        let fake_png = b"\x89PNG\r\n\x1a\nFAKE";
+
+        let (desktop1, content1, changed1) =
+            ensure_linux_app_entry_in(&exe1, &data_home, fake_png).expect("first ensure");
+        assert!(changed1);
+        assert!(desktop1.is_file());
+        assert_eq!(
+            desktop1.file_name().and_then(|n| n.to_str()),
+            Some("io.github.dwdcth.lanke.desktop")
+        );
+        assert!(data_home.join("icons/hicolor/256x256/apps/lanke.png").is_file());
+        assert!(content1.contains(&format!("StartupWMClass={APP_ID}\n")));
+        assert!(
+            !desktop_shortcut_exists_in(&desktop_dir),
+            "startup registration must never touch Desktop/"
+        );
+
+        let (_, _, changed2) =
+            ensure_linux_app_entry_in(&exe1, &data_home, fake_png).expect("second ensure");
+        assert!(!changed2, "identical icon and desktop entry must skip writes");
+
+        let (_, content3, changed3) =
+            ensure_linux_app_entry_in(&exe2, &data_home, fake_png).expect("moved exe ensure");
+        assert!(changed3, "moved executable path must refresh .desktop entry");
+        assert!(content3.contains(exe2.to_string_lossy().as_ref()));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

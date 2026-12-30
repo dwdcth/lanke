@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "kata-ai"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "kata-core",
  "kata-engine",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "kata-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "chardetng",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "kata-db"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "blake3",
  "encoding_rs",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "kata-engine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "kata-mcp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dirs",
  "encoding_rs",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "kata-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cpui",
  "encoding_rs",

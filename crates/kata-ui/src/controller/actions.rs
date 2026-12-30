@@ -210,6 +210,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::SelfplayToEnd => {
+                self.engine_missing_prompt_suppressed = false;
                 self.selfplay_to_end();
             }
             UserAction::StopAnalysis => {
@@ -276,6 +277,7 @@ impl AppController {
             }
             UserAction::DeleteBranch(id) => self.delete_branch_undoable(id),
             UserAction::RequestAiMove => {
+                self.engine_missing_prompt_suppressed = false;
                 self.request_ai_move(self.game.current);
             }
             UserAction::ToggleMode => self.toggle_mode(),
@@ -294,6 +296,7 @@ impl AppController {
                         AppMode::Analyze => self.config.ui_state.analyze_overlays.hints = true,
                     }
                     self.persist_config();
+                    self.engine_missing_prompt_suppressed = false;
                     self.ensure_engine();
                     self.request_ponder();
                 } else {
@@ -304,12 +307,18 @@ impl AppController {
                 }
                 self.bump_board();
             }
-            UserAction::AnalyzeExtra(kind) => self.analyze_extra(kind),
+            UserAction::AnalyzeExtra(kind) => {
+                self.engine_missing_prompt_suppressed = false;
+                self.analyze_extra(kind);
+            }
             UserAction::ReAnalyzeGame {
                 visits,
                 mistakes_only,
                 move_range,
-            } => self.reanalyze_game(visits, mistakes_only, move_range),
+            } => {
+                self.engine_missing_prompt_suppressed = false;
+                self.reanalyze_game(visits, mistakes_only, move_range);
+            }
             UserAction::SelectRoi(roi) => {
                 self.game.region_of_interest = roi;
                 self.selecting_roi = false;
@@ -416,6 +425,7 @@ impl AppController {
                 // with a different backend), then redo any missing analyses
                 // (upstream `restart_engine`, __main__.py:224-236).
                 self.set_status_bi("正在重启引擎…", "Restarting engine…");
+                self.engine_missing_prompt_suppressed = false;
                 self.teardown_engine();
                 if self.ensure_engine() {
                     self.set_status_bi("引擎已重启", "Engine restarted");
@@ -521,6 +531,7 @@ impl AppController {
                     "急救刷新：正在重建引擎并恢复分析…",
                     "Refreshing engine and resuming analysis…",
                 );
+                self.engine_missing_prompt_suppressed = false;
                 self.teardown_engine();
                 if self.ensure_engine() {
                     self.set_status_bi("引擎已刷新恢复", "Engine refreshed");
@@ -533,6 +544,7 @@ impl AppController {
                     self.set_status(self.ogs_lock_message());
                     return;
                 }
+                self.engine_missing_prompt_suppressed = false;
                 self.ensure_engine();
                 let node = self.game.current;
                 let mut opts = self.base_options(false);
@@ -841,6 +853,7 @@ impl AppController {
                 if (self.engine.is_some() || !self.config.engine.lazy_start)
                     && !self.is_ogs_analysis_blocked()
                 {
+                    self.engine_missing_prompt_suppressed = false;
                     self.teardown_engine();
                     if self.ensure_engine() {
                         self.analyze_current(true);
@@ -1738,6 +1751,7 @@ impl AppController {
             self.set_status_bi("引擎设置已更新", "Engine settings updated");
             return;
         }
+        self.engine_missing_prompt_suppressed = false;
         self.teardown_engine();
         if self.ensure_engine() {
             self.set_status_bi(

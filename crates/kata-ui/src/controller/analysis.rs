@@ -43,8 +43,11 @@ impl AppController {
             self.set_status(self.ogs_lock_message());
             return false;
         }
+        let has_sink = self.sink.is_some() || self.epoch_sink.is_some();
         if !self.ensure_engine() {
-            self.set_status_bi("引擎未启动，无法分析", "Engine stopped; cannot analyze");
+            if !has_sink || self.status_message.is_empty() {
+                self.set_status_bi("引擎未启动，无法分析", "Engine stopped; cannot analyze");
+            }
             return false;
         }
         let engine = self.engine.clone().expect("engine ensured");
@@ -737,7 +740,13 @@ impl AppController {
                 self.clear_pending_ai();
                 self.engine_status = EngineStatus::Error(message.clone());
                 if allow_recovery && self.config.engine.allow_recovery {
+                    let kind = if engine_type.trim().eq_ignore_ascii_case("remote") {
+                        crate::controller::EngineRecoveryKind::RemoteDisconnected
+                    } else {
+                        crate::controller::EngineRecoveryKind::Crashed
+                    };
                     self.engine_recovery = Some(EngineRecovery {
+                        kind,
                         message,
                         code,
                         engine_type,

@@ -286,6 +286,7 @@ pub struct ModalState {
     pub timer: TimerDraft,
     pub reanalyze: ReanalyzeDraft,
     pub tsumego: TsumegoDraft,
+    pub recovery_kind: crate::controller::EngineRecoveryKind,
     pub recovery_message: String,
     /// Raw engine error code, kept separately so the recovery text can
     /// substitute it into the translated template (M5-44).
@@ -351,6 +352,7 @@ impl ModalState {
                 ko: false,
                 margin: 4,
             },
+            recovery_kind: crate::controller::EngineRecoveryKind::Crashed,
             recovery_message: String::new(),
             recovery_code: None,
             recovery_engine_type: String::new(),
@@ -621,6 +623,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     if let Some(recovery) = ctrl.take_engine_error()
         && !state.modals.recovery_open
     {
+        state.modals.recovery_kind = recovery.kind;
         state.modals.recovery_message = recovery.message;
         state.modals.recovery_code = recovery.code;
         state.modals.recovery_engine_type = recovery.engine_type;
@@ -1581,68 +1584,172 @@ fn tsumego_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
 const ENGINE_HELP_URL: &str = "https://github.com/dwdcth/lanke#katago-engine-setup";
 
 fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
-    use crate::i18n::{tr_key, tr_ui};
+    use crate::controller::EngineRecoveryKind;
+    use crate::i18n::tr_ui;
     let lang = ctrl.config.general.parsed_lang();
-    // M5-44: backend-specific troubleshooting text (upstream
-    // `EngineRecoveryPopup._build_message`, popups.py:518-542). "custom"
-    // command backends get the local-engine wording.
-    let remote = state
-        .modals
-        .recovery_engine_type
-        .trim()
-        .eq_ignore_ascii_case("remote");
-    let opening_key = if remote {
-        "remote engine disconnected popup opening message"
-    } else {
-        "engine died popup opening message"
-    };
-    let suggestion_key = if remote {
-        "remote engine check url suggestion"
-    } else {
-        "change engine suggestion"
-    };
+    let kind = state.modals.recovery_kind;
+    let backend_raw = state.modals.recovery_engine_type.trim();
+    let remote = backend_raw.eq_ignore_ascii_case("remote")
+        || matches!(kind, EngineRecoveryKind::RemoteDisconnected);
+    let is_custom = backend_raw.eq_ignore_ascii_case("custom");
     let message = state.modals.recovery_message.clone();
     let code = state.modals.recovery_code.clone();
-    let shown = ui
-        .dialog(DLG_RECOVERY)
-        .title(tr_ui(lang, "engine_recovery"))
-        .children(|ui| {
-            ui.column().gap(12).w_fill().children(|ui| {
-                let opening = tr_key(lang, opening_key)
-                    .replace("{code}", code.as_deref().unwrap_or("-"))
-                    .replace("{error_message}", &message);
-                let suggestion =
-                    tr_key(lang, suggestion_key).replace("{link}", &tr_key(lang, "menu:settings"));
-                let help = tr_key(lang, "go to engine help page")
-                    .replace("{link}", &tr_key(lang, "link_here"));
-                let mut text = format!("{opening}\n\n{suggestion}\n\n{help}");
-                if !message.is_empty() {
-                    text.push_str("\n\n");
-                    text.push_str(&message);
+    let title = match kind {
+        EngineRecoveryKind::NotInstalled => tr_ui(lang, "engine_setup:title_missing"),
+        EngineRecoveryKind::ModelMissing => tr_ui(lang, "engine_setup:title_model_missing"),
+        EngineRecoveryKind::ConfigMissing => tr_ui(lang, "engine_setup:title_config_missing"),
+        EngineRecoveryKind::RemoteDisconnected => tr_ui(lang, "engine_recovery:remote_title"),
+        EngineRecoveryKind::Crashed => tr_ui(lang, "engine_recovery"),
+    };
+    let shown = ui.dialog(DLG_RECOVERY).title(title).children(|ui| {
+        let t = ui.theme();
+        ui.column().gap(12).w_fill().children(|ui| {
+            match kind {
+                EngineRecoveryKind::NotInstalled
+                | EngineRecoveryKind::ModelMissing
+                | EngineRecoveryKind::ConfigMissing => {
+                    let body_key = match kind {
+                        EngineRecoveryKind::NotInstalled => "engine_setup:body_missing",
+                        EngineRecoveryKind::ModelMissing => "engine_setup:body_model_missing",
+                        _ => "engine_setup:body_config_missing",
+                    };
+                    ui.text(tr_ui(lang, body_key)).selectable().text_sm();
+                    ui.container(
+                        cpui::Style::column()
+                            .w_fill()
+                            .p(10)
+                            .gap(6)
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .rounded(t.radius_sm),
+                    )
+                    .children(|ui| {
+                        ui.text(tr_ui(lang, "engine_setup:offline_tip"))
+                            .selectable()
+                            .text_sm()
+                            .muted();
+                    });
+                    if !message.is_empty() {
+                        ui.text(message.clone())
+                            .selectable()
+                            .text_size(11.5)
+                            .mono()
+                            .muted();
+                    }
+                    ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                        if matches!(
+                            kind,
+                            EngineRecoveryKind::NotInstalled | EngineRecoveryKind::ModelMissing
+                        ) && !remote
+                            && !is_custom
+                        {
+                            if ui
+                                .button(tr_ui(lang, "engine_setup:one_click_download"))
+                                .primary()
+                                .clicked()
+                            {
+                                ui.close_dialog(DLG_RECOVERY);
+                                state.modals.settings.engine.backend = 0;
+                                state.modals.settings.download.start_requested = true;
+                                state.modals.request(ModalId::Engine);
+                            }
+                            if ui.button(tr_ui(lang, "engine_setup:manual_setup")).clicked() {
+                                ui.close_dialog(DLG_RECOVERY);
+                                state.modals.request(ModalId::Engine);
+                            }
+                            if ui.button(tr_ui(lang, "engine_setup:not_now")).clicked() {
+                                ui.close_dialog(DLG_RECOVERY);
+                            }
+                        } else {
+                            if ui
+                                .button(tr_ui(lang, "open_engine_settings"))
+                                .primary()
+                                .clicked()
+                            {
+                                ui.close_dialog(DLG_RECOVERY);
+                                state.modals.request(ModalId::Engine);
+                            }
+                            if ui.button(tr_ui(lang, "engine_setup:not_now")).clicked() {
+                                ui.close_dialog(DLG_RECOVERY);
+                            }
+                        }
+                    });
                 }
-                if let Some(code) = code.as_deref().filter(|c| !c.is_empty()) {
-                    text.push_str(&format!("\n[{code}]"));
+                EngineRecoveryKind::Crashed | EngineRecoveryKind::RemoteDisconnected => {
+                    let heading_key = if remote {
+                        "engine_recovery:remote_heading"
+                    } else {
+                        "engine_recovery:crash_heading"
+                    };
+                    let hint_key = if remote {
+                        "engine_recovery:remote_hint"
+                    } else {
+                        "engine_recovery:crash_hint"
+                    };
+                    ui.text(tr_ui(lang, heading_key)).selectable().text_sm();
+                    let code_non_empty = code.as_deref().filter(|c| !c.trim().is_empty());
+                    if !message.is_empty() || code_non_empty.is_some() {
+                        ui.container(
+                            cpui::Style::column()
+                                .w_fill()
+                                .p(10)
+                                .gap(4)
+                                .bg(t.muted)
+                                .border(1, t.danger.alpha(0.35))
+                                .rounded(t.radius_sm),
+                        )
+                        .children(|ui| {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(tr_ui(lang, "engine_recovery:error_detail"))
+                                    .text_size(11.5)
+                                    .font_semibold()
+                                    .muted();
+                                ui.spacer();
+                                if let Some(c) = code_non_empty {
+                                    ui.text(
+                                        tr_ui(lang, "engine_recovery:exit_code")
+                                            .replace("{code}", c),
+                                    )
+                                    .selectable()
+                                    .text_size(11.5)
+                                    .mono()
+                                    .text_color(t.danger);
+                                }
+                            });
+                            if !message.is_empty() {
+                                ui.text(message.clone())
+                                    .selectable()
+                                    .text_size(12.0)
+                                    .mono()
+                                    .text_color(t.danger);
+                            }
+                        });
+                    }
+                    ui.text(tr_ui(lang, hint_key))
+                        .selectable()
+                        .text_sm()
+                        .muted();
+                    ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                        if ui.button(tr_ui(lang, "restart_engine")).primary().clicked() {
+                            ctrl.dispatch(UserAction::RestartEngine);
+                            ui.close_dialog(DLG_RECOVERY);
+                        }
+                        if ui.button(tr_ui(lang, "open_engine_settings")).clicked() {
+                            ui.close_dialog(DLG_RECOVERY);
+                            state.modals.request(ModalId::Engine);
+                        }
+                        // M9-31: help page external link.
+                        if ui.button(tr_ui(lang, "help_docs")).clicked() {
+                            crate::views::controls::open_external_url(ENGINE_HELP_URL);
+                        }
+                        if ui.button(tr_ui(lang, "ignore")).clicked() {
+                            ui.close_dialog(DLG_RECOVERY);
+                        }
+                    });
                 }
-                ui.text(text).selectable().text_sm();
-                ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                    if ui.button(tr_ui(lang, "restart_engine")).primary().clicked() {
-                        ctrl.dispatch(UserAction::RestartEngine);
-                        ui.close_dialog(DLG_RECOVERY);
-                    }
-                    if ui.button(tr_ui(lang, "open_engine_settings")).clicked() {
-                        ui.close_dialog(DLG_RECOVERY);
-                        state.modals.request(ModalId::Engine);
-                    }
-                    // M9-31: help page external link.
-                    if ui.button(tr_ui(lang, "help_docs")).clicked() {
-                        crate::views::controls::open_external_url(ENGINE_HELP_URL);
-                    }
-                    if ui.button(tr_ui(lang, "ignore")).clicked() {
-                        ui.close_dialog(DLG_RECOVERY);
-                    }
-                });
-            });
+            }
         });
+    });
     // M5-44 dedupe flag: `children` returns None once the dialog has fully
     // closed (including the fade-out), which is when a new engine error may
     // take the dialog over again.

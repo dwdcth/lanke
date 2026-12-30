@@ -1033,3 +1033,77 @@ fn load_gib_file_via_extension() {
     let n1 = ctrl.game.tree.node(NodeId(1)).primary_move().unwrap();
     assert_eq!(n1, Move::play(Color::Black, 3, 15));
 }
+
+#[test]
+fn missing_engine_sets_not_installed_and_suppresses_passive_repeat() {
+    use crate::controller::EngineRecoveryKind;
+    let (_pump, sink) = EventPump::new();
+    let mut cfg = kata_core::Config::default();
+    cfg.engine.katago = "/nonexistent/katago-missing-test".into();
+    let mut ctrl = AppController::new(cfg);
+    ctrl.attach_engine_sink(sink);
+    // Passive move 1 triggers one-shot NotInstalled recovery.
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+    let first = ctrl
+        .take_engine_error()
+        .expect("first missing-engine error should prompt");
+    assert_eq!(first.kind, EngineRecoveryKind::NotInstalled);
+    assert_eq!(ctrl.engine_status, kata_engine::EngineStatus::Stopped);
+    assert!(
+        !ctrl.status_message.is_empty(),
+        "friendly status hint must be populated"
+    );
+    // Passive move 2 stays suppressed (no repeated modal spam).
+    ctrl.dispatch(UserAction::PlayIntersection(Coord::new(15, 15)));
+    assert!(
+        ctrl.take_engine_error().is_none(),
+        "second passive move must not re-open missing-engine dialog"
+    );
+    // Explicit user action resets suppression and re-prompts cleanly.
+    ctrl.dispatch(UserAction::RequestAiMove);
+    let after_explicit = ctrl
+        .take_engine_error()
+        .expect("explicit AI action should prompt again");
+    assert_eq!(after_explicit.kind, EngineRecoveryKind::NotInstalled);
+
+    ctrl.dispatch(UserAction::RestartEngine);
+    let after_restart = ctrl
+        .take_engine_error()
+        .expect("explicit restart should prompt again");
+    assert_eq!(after_restart.kind, EngineRecoveryKind::NotInstalled);
+}
+
+#[test]
+fn existing_katago_with_missing_model_sets_model_missing() {
+    use crate::controller::EngineRecoveryKind;
+    let dir = temp_dir("model-missing");
+    let fake_exe = if cfg!(windows) {
+        dir.join("katago.exe")
+    } else {
+        dir.join("katago")
+    };
+    std::fs::write(&fake_exe, b"fake-katago").expect("write fake exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&fake_exe).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_exe, perms).expect("chmod");
+    }
+
+    let (_pump, sink) = EventPump::new();
+    let mut cfg = kata_core::Config::default();
+    cfg.engine.katago = fake_exe.to_string_lossy().into_owned();
+    cfg.engine.model = "/nonexistent/missing-model.bin.gz".into();
+    let mut ctrl = AppController::new(cfg);
+    ctrl.attach_engine_sink(sink);
+
+    assert!(!ctrl.ensure_engine());
+    let rec = ctrl
+        .take_engine_error()
+        .expect("missing model should trigger ModelMissing recovery");
+    assert_eq!(rec.kind, EngineRecoveryKind::ModelMissing);
+    assert_eq!(rec.message, "/nonexistent/missing-model.bin.gz");
+    assert_eq!(ctrl.engine_status, kata_engine::EngineStatus::Stopped);
+    let _ = std::fs::remove_dir_all(&dir);
+}

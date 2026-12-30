@@ -646,7 +646,7 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
         "katago"
     };
     search_path_for(fallback)
-        .ok_or_else(|| EngineError::ExecutableNotFound("katago executable not found".into()))
+        .ok_or_else(|| EngineError::ExecutableNotFound("not found in PATH or bundled folders".into()))
 }
 
 /// Resolve the first valid executable from a list of env-var values (pure, testable).

@@ -118,5 +118,6 @@ fn main() -> Result<(), cpui::Error> {
         .set_config_path(save_path.unwrap_or_else(kata_core::Config::default_config_path));
     app.controller.maybe_start_first_run_onboarding();
     app.prepare_startup_desktop_shortcut();
+    kata_ui::desktop_shortcut::ensure_linux_app_icon_entry();
     cpui::run(app.main_window_options(), app)
 }
