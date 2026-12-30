@@ -1616,5 +1616,15 @@
   "mn:all": "全手数",
   "collection:prev": "上一局",
   "collection:next": "下一局",
-  "moves:root": "开局"
+  "moves:root": "开局",
+  "engine:backend_label": "引擎后端",
+  "gpu_tip:status_hint": "检测到 {gpu}，可在引擎设置切换 CUDA/TensorRT 加速版",
+  "gpu_tip:title": "检测到 NVIDIA 独立显卡：{gpu}",
+  "gpu_tip:desc": "当前运行 {backend} 引擎。切换为 CUDA 或 TensorRT 版并搭配 b11c768 权重，可显著提升分析速度与棋力。",
+  "gpu_tip:select_cuda": "选用 CUDA + b11c768",
+  "gpu_tip:select_trt": "选用 TensorRT",
+  "gpu_tip:selected_msg": "已选择 {backend} 与高棋力模型 b11c768，点击下方按钮开始下载。",
+  "gpu_tip:dismiss": "不再提示",
+  "engine_recovery:opencl_fallback_hint": "检测到 OpenCL 或依赖 DLL 加载失败。若显卡驱动暂不支持 OpenCL，可一键切换为 Eigen AVX2 CPU 版（无需显卡驱动即可运行）。",
+  "engine_recovery:switch_eigen_btn": "切换为 Eigen AVX2 CPU 版"
 }

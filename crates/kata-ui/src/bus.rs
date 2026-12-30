@@ -115,6 +115,10 @@ pub enum AppMsg {
         visits: u32,
         result: Result<(f64, f64, Vec<crate::controller::CrossCheckMove>), String>,
     },
+    HardwareProbeFinished {
+        gpus: Vec<kata_engine::GpuDevice>,
+        backend_banner: String,
+    },
 }
 
 /// Engine-event → UI-thread bridge with wake coalescing.

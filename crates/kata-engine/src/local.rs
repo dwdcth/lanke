@@ -61,34 +61,15 @@ impl LocalProcessTransport {
             (vec![cmd], true, None)
         } else {
             let exe = find_katago(&config.katago)?;
-            let model_raw = if config.model.trim().is_empty() {
-                env_file_override(&["KATAGO_MODEL"])
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                config.model.clone()
-            };
-            let cfg_raw = if config.config.trim().is_empty() {
-                env_file_override(&["KATAGO_CONFIG"])
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                config.config.clone()
-            };
+            let model_resolved = resolve_default_model(&config.model);
+            let cfg_resolved = resolve_default_config(&config.config);
             let mut argv = vec![
                 exe.to_string_lossy().into_owned(),
                 "analysis".to_string(),
                 "-model".to_string(),
-                resolve_resource(&model_raw),
+                model_resolved,
             ];
-            let human_raw = if config.humanlike_model.trim().is_empty() {
-                env_file_override(&["KATAGO_HUMAN_MODEL"])
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                config.humanlike_model.clone()
-            };
-            let human = resolve_resource(&human_raw);
+            let human = resolve_default_human_model(&config.humanlike_model);
             let human_configured = if human.trim().is_empty() {
                 false
             } else if Path::new(&human).is_file() {
@@ -99,7 +80,7 @@ impl LocalProcessTransport {
                 false // upstream logs "Human model not found"; surfaced via startup stderr later
             };
             argv.push("-config".to_string());
-            argv.push(resolve_resource(&cfg_raw));
+            argv.push(cfg_resolved);
             argv.push("-override-config".to_string());
             argv.push(format!(
                 "homeDataDir={}",
@@ -557,6 +538,149 @@ fn current_exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+/// Directories probed for bundled KataGo engine binaries, models, and configs
+/// (macOS `.app/Contents/Resources/KataGo` and portable `<exe_dir>/KataGo`).
+/// Intentionally excludes `current_dir()`.
+pub fn bundled_engine_dirs() -> Vec<PathBuf> {
+    let Some(exe_dir) = current_exe_dir() else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    if exe_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+        && let Some(contents) = exe_dir.parent()
+        && contents.file_name().and_then(|n| n.to_str()) == Some("Contents")
+    {
+        let res = contents.join("Resources");
+        dirs.push(res.join("KataGo"));
+        dirs.push(res);
+    }
+    dirs.push(exe_dir.join("KataGo"));
+    dirs.push(exe_dir);
+    dirs
+}
+
+/// First sorted playing neural-net model inside `dirs` (excluding `.tmp.` and `"human"` models).
+pub fn find_bundled_model_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    find_model_in_dirs(dirs, false)
+}
+
+/// First sorted Human SL neural-net model inside `dirs` (excluding `.tmp.`).
+pub fn find_bundled_human_model_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    find_model_in_dirs(dirs, true)
+}
+
+fn find_model_in_dirs(dirs: &[PathBuf], want_human: bool) -> Option<PathBuf> {
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                if !p.is_file() {
+                    return false;
+                }
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    return false;
+                };
+                if name.contains(".tmp.") || !is_model_file(p) {
+                    return false;
+                }
+                let is_human = name.to_ascii_lowercase().contains("human");
+                is_human == want_human
+            })
+            .collect();
+        matches.sort();
+        if let Some(first) = matches.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+/// First bundled KataGo analysis config (`analysis_config.cfg`, then `analysis.cfg`) in `dirs`.
+pub fn find_bundled_config_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        for name in ["analysis_config.cfg", "analysis.cfg"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Locate a bundled playing model inside `bundled_engine_dirs()`.
+pub fn find_bundled_model() -> Option<PathBuf> {
+    find_bundled_model_in(&bundled_engine_dirs())
+}
+
+/// Locate a bundled Human SL model inside `bundled_engine_dirs()`.
+pub fn find_bundled_human_model() -> Option<PathBuf> {
+    find_bundled_human_model_in(&bundled_engine_dirs())
+}
+
+/// Locate a bundled analysis config inside `bundled_engine_dirs()`.
+pub fn find_bundled_config() -> Option<PathBuf> {
+    find_bundled_config_in(&bundled_engine_dirs())
+}
+
+/// Resolve playing model path: explicit -> `KATAGO_MODEL` -> bundled -> `~/.katrain`.
+/// Strictly read-only.
+pub fn resolve_default_model(explicit: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return resolve_resource(explicit);
+    }
+    if let Some(p) = env_file_override(&["KATAGO_MODEL"]) {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_model() {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_model_in(&[katrain_data_dir()]) {
+        return p.to_string_lossy().into_owned();
+    }
+    String::new()
+}
+
+/// Resolve Human SL model path: explicit -> `KATAGO_HUMAN_MODEL` -> bundled -> `~/.katrain`.
+/// Strictly read-only.
+pub fn resolve_default_human_model(explicit: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return resolve_resource(explicit);
+    }
+    if let Some(p) = env_file_override(&["KATAGO_HUMAN_MODEL"]) {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_human_model() {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_human_model_in(&[katrain_data_dir()]) {
+        return p.to_string_lossy().into_owned();
+    }
+    String::new()
+}
+
+/// Resolve analysis config path: explicit -> `KATAGO_CONFIG` -> bundled -> `~/.katrain`.
+/// Strictly read-only.
+pub fn resolve_default_config(explicit: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return resolve_resource(explicit);
+    }
+    if let Some(p) = env_file_override(&["KATAGO_CONFIG"]) {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_config() {
+        return p.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_bundled_config_in(&[katrain_data_dir()]) {
+        return p.to_string_lossy().into_owned();
+    }
+    String::new()
+}
+
 /// Returns `true` when `dir` looks like a valid `fjall` database directory.
 pub fn is_valid_db_dir(dir: &Path) -> bool {
     dir.join("version").is_file() && dir.join("keyspaces").is_dir()
@@ -856,15 +980,17 @@ pub fn discover_local_binaries() -> Vec<DiscoveredAsset> {
             }
         }
     }
+    roots.extend(bundled_engine_dirs());
     roots.extend(known_search_dirs());
     discover_in_roots(&roots, is_katago_binary)
 }
 
 /// Locate model network files on this machine (M5-41): the `KATAGO_MODEL` /
-/// `KATAGO_HUMAN_MODEL` variables, the KaTrain data folder with its
-/// distributed-training model subdirectories (`~/.katrain/katago_contribute/kata1/models`,
-/// `~/.katrain/kata1/models`, `~/.katrain/models` — upstream `popups.py:621`),
-/// then the shared search directories.
+/// `KATAGO_HUMAN_MODEL` variables, bundled `KataGo/` directories, the KaTrain
+/// data folder with its distributed-training model subdirectories
+/// (`~/.katrain/katago_contribute/kata1/models`, `~/.katrain/kata1/models`,
+/// `~/.katrain/models` — upstream `popups.py:621`), then the shared search
+/// directories.
 pub fn discover_local_models() -> Vec<DiscoveredAsset> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for var in ["KATAGO_MODEL", "KATAGO_HUMAN_MODEL"] {
@@ -875,6 +1001,7 @@ pub fn discover_local_models() -> Vec<DiscoveredAsset> {
             }
         }
     }
+    roots.extend(bundled_engine_dirs());
     if let Some(home) = dirs::home_dir() {
         let data = home.join(".katrain");
         roots.push(data.join("katago_contribute").join("kata1").join("models"));
@@ -1222,4 +1349,32 @@ mod tests {
     // wrappers over `discover_in_roots` + env/known dirs and are intentionally
     // NOT smoke-tested here: scrubbing `KATAGO_*` env vars is `unsafe` in
     // edition 2024 and reading the real home directory is off-limits for tests.
+
+    #[test]
+    fn bundled_model_human_and_config_discovery() {
+        let root = temp_dir("bundled-discovery");
+        let empty = root.join("empty");
+        let kg = root.join("Contents").join("Resources").join("KataGo");
+        std::fs::create_dir_all(&empty).expect("mkdir empty");
+        std::fs::create_dir_all(&kg).expect("mkdir kg");
+
+        let main_model = kg.join("b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
+        let human_model = kg.join("b18c384nbt-humanv0.bin.gz");
+        let tmp_model = kg.join("aaa.bin.gz.tmp.1");
+        let cfg_short = kg.join("analysis.cfg");
+        let cfg_long = kg.join("analysis_config.cfg");
+
+        std::fs::write(&main_model, b"main").unwrap();
+        std::fs::write(&human_model, b"human").unwrap();
+        std::fs::write(&tmp_model, b"tmp").unwrap();
+        std::fs::write(&cfg_short, b"short").unwrap();
+        std::fs::write(&cfg_long, b"long").unwrap();
+
+        let dirs = vec![empty, kg];
+        assert_eq!(find_bundled_model_in(&dirs), Some(main_model));
+        assert_eq!(find_bundled_human_model_in(&dirs), Some(human_model));
+        // Prefers analysis_config.cfg over analysis.cfg inside the same dir.
+        assert_eq!(find_bundled_config_in(&dirs), Some(cfg_long));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

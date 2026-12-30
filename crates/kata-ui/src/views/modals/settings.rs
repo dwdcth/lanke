@@ -133,8 +133,10 @@ impl TeacherDraft {
 #[derive(Debug)]
 pub struct DownloadUiState {
     pub running: bool,
+    pub selected_katago_asset_id: String,
     pub selected_model_id: String,
     pub include_human_model: bool,
+    pub force_overwrite_binary: bool,
     pub start_requested: bool,
     pub cancel_requested: bool,
     pub cancel_flag: Option<Arc<AtomicBool>>,
@@ -155,8 +157,12 @@ impl Default for DownloadUiState {
     fn default() -> Self {
         Self {
             running: false,
+            selected_katago_asset_id: kata_engine::download::recommended_katago_asset()
+                .map(|a| a.id.to_string())
+                .unwrap_or_default(),
             selected_model_id: DEFAULT_MODEL_ID.to_string(),
             include_human_model: false,
+            force_overwrite_binary: false,
             start_requested: false,
             cancel_requested: false,
             cancel_flag: None,
@@ -222,7 +228,8 @@ fn detect_katrain_file(
     if let Some(p) = kata_engine::local::env_file_override(env_vars) {
         return Some(p.display().to_string());
     }
-    let mut roots: Vec<std::path::PathBuf> = vec![kata_engine::local::katrain_data_dir()];
+    let mut roots: Vec<std::path::PathBuf> = kata_engine::local::bundled_engine_dirs();
+    roots.push(kata_engine::local::katrain_data_dir());
     if cfg!(target_os = "macos") {
         roots.push(std::path::PathBuf::from("/opt/homebrew/share/katago"));
         roots.push(std::path::PathBuf::from("/usr/local/share/katago"));
@@ -451,10 +458,11 @@ fn katago_path_status(path: &str, lang: Lang) -> (String, bool) {
     }
 }
 
-fn file_path_status(path: &str, env_vars: &[&str], lang: Lang) -> (String, bool) {
+fn file_path_status(path: &str, auto_resolve: impl Fn() -> String, lang: Lang) -> (String, bool) {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        if kata_engine::local::env_file_override(env_vars).is_some() {
+        let auto = auto_resolve();
+        if !auto.trim().is_empty() && std::path::Path::new(&auto).is_file() {
             return (tr_ui(lang, "auto"), true);
         }
         return (tr_ui(lang, "missing"), false);
@@ -508,6 +516,43 @@ fn path_row(
 
 fn format_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn format_model_label(m: &kata_engine::download::ModelAsset, lang: Lang) -> String {
+    if lang.is_cjk() {
+        return m.label.to_string();
+    }
+    match m.id {
+        "b10c384" => format!("b10c384 Fast (~{} MB, default)", m.size_mb),
+        "b10c512" => format!("b10c512 Balanced (~{} MB, recommended)", m.size_mb),
+        "b11c768" => format!("b11c768 Strong (~{} MB)", m.size_mb),
+        "b18c384nbt" => format!("kata1-b18c384nbt Classic (~{} MB, direct)", m.size_mb),
+        _ => m.id.to_string(),
+    }
+}
+
+fn format_katago_asset_label(a: &kata_engine::download::KatagoAsset, lang: Lang) -> String {
+    if lang.is_cjk() {
+        return a.label.to_string();
+    }
+    match a.id {
+        "macos-arm64-metal" => "macOS Apple Silicon (Metal + CoreML)".into(),
+        "macos-x86_64-metal" => "macOS Intel (Metal + CoreML)".into(),
+        "linux-x64-opencl" => "Linux x86_64 (OpenCL GPU, default)".into(),
+        "linux-x64-cuda" => "Linux x86_64 (CUDA 12.8 NVIDIA)".into(),
+        "linux-x64-trt" => "Linux x86_64 (TensorRT 10.9 NVIDIA)".into(),
+        "linux-x64-opencl-bs50" => "Linux x86_64 (OpenCL GPU, board >= 30)".into(),
+        "linux-x64-eigenavx2" => "Linux x86_64 (Eigen AVX2 CPU)".into(),
+        "linux-x64-eigen" => "Linux x86_64 (Eigen CPU)".into(),
+        "windows-x64-opencl" => "Windows x86_64 (OpenCL GPU, default)".into(),
+        "windows-x64-cuda" => "Windows x86_64 (CUDA 12.8 NVIDIA)".into(),
+        "windows-x64-trt" => "Windows x86_64 (TensorRT 10.9 NVIDIA)".into(),
+        "windows-x64-directml" => "Windows x86_64 (DirectML GPU)".into(),
+        "windows-x64-opencl-bs50" => "Windows x86_64 (OpenCL GPU, board >= 30)".into(),
+        "windows-x64-eigenavx2" => "Windows x86_64 (Eigen AVX2 CPU)".into(),
+        "windows-x64-eigen" => "Windows x86_64 (Eigen CPU)".into(),
+        _ => a.id.to_string(),
+    }
 }
 
 fn format_download_status(p: &DownloadProgress, lang: Lang) -> String {
@@ -738,7 +783,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     // M9-24: General settings (upstream popups.kv:320-361).
                     3 => {
                         let ds_supported = crate::desktop_shortcut::is_supported_platform();
-                        ui.scroll().w_fill().max_h(430.0).gap(8).children(|ui| {
+                        ui.scroll().w_fill().max_h(310.0).gap(8).children(|ui| {
                             ui.row().gap(8).w_fill().items_center().children(|ui| {
                                 ui.text(tr_ui(lang, "anim_pv_time"))
                                     .selectable()
@@ -935,10 +980,10 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         });
                     }
                     _ => {
-                        // The local tab packs 4 path rows, 2 candidate dropdowns
-                        // and the download card: scroll the tab body so nothing
-                        // clips on short windows.
-                        ui.scroll().w_fill().max_h(430.0).gap(8).children(|ui| {
+                        // The local tab packs 4 path rows, 2 candidate dropdowns,
+                        // optional GPU accel tip, and the download card: cap the
+                        // scroll body so the Save & Restart footer stays visible on 800px screens.
+                        ui.scroll().w_fill().max_h(310.0).gap(8).children(|ui| {
                             let kg_status = katago_path_status(&draft.katago, lang);
                             submit_save |= path_row(
                                 ui,
@@ -949,8 +994,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &kg_status,
                                 lang,
                             );
-                            let model_status =
-                                file_path_status(&draft.model, &["KATAGO_MODEL"], lang);
+                            let model_status = file_path_status(
+                                &draft.model,
+                                || kata_engine::local::resolve_default_model(""),
+                                lang,
+                            );
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "model"),
@@ -960,8 +1008,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &model_status,
                                 lang,
                             );
-                            let human_status =
-                                file_path_status(&draft.human_model, &["KATAGO_HUMAN_MODEL"], lang);
+                            let human_status = file_path_status(
+                                &draft.human_model,
+                                || kata_engine::local::resolve_default_human_model(""),
+                                lang,
+                            );
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "human_model"),
@@ -971,8 +1022,11 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &human_status,
                                 lang,
                             );
-                            let cfg_status =
-                                file_path_status(&draft.config_path, &["KATAGO_CONFIG"], lang);
+                            let cfg_status = file_path_status(
+                                &draft.config_path,
+                                || kata_engine::local::resolve_default_config(""),
+                                lang,
+                            );
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "config_file"),
@@ -1033,9 +1087,15 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 .is_file();
                             let model_options: Vec<(String, String)> = MODEL_CATALOG
                                 .iter()
-                                .map(|m| (m.id.to_string(), m.label.to_string()))
+                                .map(|m| (m.id.to_string(), format_model_label(m, lang)))
                                 .collect();
-                            let need_install = !kg_status.1 || !model_status.1;
+                            let backend_assets = kata_engine::download::available_katago_assets();
+                            let backend_options: Vec<(String, String)> = backend_assets
+                                .iter()
+                                .map(|a| (a.id.to_string(), format_katago_asset_label(a, lang)))
+                                .collect();
+                            let need_install =
+                                !kg_status.1 || !model_status.1 || dl.force_overwrite_binary;
                             let cta_label = if need_install {
                                 tr(lang, "一键下载并应用", "Download & apply")
                             } else if !selected_model_exists {
@@ -1043,6 +1103,89 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             } else {
                                 tr(lang, "检查/补全下载", "Verify / download")
                             };
+                            // Stage 4: gentle non-intrusive tip when an NVIDIA discrete GPU is
+                            // running OpenCL or Eigen CPU instead of CUDA/TensorRT.
+                            if !ctrl.config.ui_state.dismiss_gpu_accel_tip
+                                && let Some(rec) = kata_engine::recommend_gpu_upgrade(
+                                    &state.detected_gpus,
+                                    &state.katago_backend_banner,
+                                )
+                            {
+                                let trt_id = rec.suggested_asset_id.replace("-cuda", "-trt");
+                                let has_trt = backend_assets.iter().any(|a| a.id == trt_id);
+                                ui.container(
+                                    cpui::Style::column()
+                                        .w_fill()
+                                        .p(10)
+                                        .gap(6)
+                                        .bg(t.accent.alpha(0.10))
+                                        .border(1, t.accent.alpha(0.45))
+                                        .rounded(t.radius),
+                                )
+                                .children(|ui| {
+                                    ui.text(
+                                        tr_ui(lang, "gpu_tip:title")
+                                            .replace("{gpu}", &rec.gpu_name),
+                                    )
+                                    .selectable()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(t.accent);
+                                    ui.text(
+                                        tr_ui(lang, "gpu_tip:desc")
+                                            .replace("{backend}", &rec.current_backend),
+                                    )
+                                    .selectable()
+                                    .text_size(11.5)
+                                    .muted();
+                                    ui.flow().gap(6).w_fill().children(|ui| {
+                                        if ui
+                                            .button(tr_ui(lang, "gpu_tip:select_cuda"))
+                                            .small()
+                                            .primary()
+                                            .disabled(dl.running)
+                                            .clicked()
+                                        {
+                                            dl.selected_katago_asset_id =
+                                                rec.suggested_asset_id.to_string();
+                                            dl.selected_model_id =
+                                                rec.suggested_model_id.to_string();
+                                            dl.force_overwrite_binary = true;
+                                            dl.last_error = None;
+                                            dl.last_summary = Some(
+                                                tr_ui(lang, "gpu_tip:selected_msg")
+                                                    .replace("{backend}", "CUDA 12.8"),
+                                            );
+                                        }
+                                        if has_trt
+                                            && ui
+                                                .button(tr_ui(lang, "gpu_tip:select_trt"))
+                                                .small()
+                                                .disabled(dl.running)
+                                                .clicked()
+                                        {
+                                            dl.selected_katago_asset_id = trt_id;
+                                            dl.selected_model_id =
+                                                rec.suggested_model_id.to_string();
+                                            dl.force_overwrite_binary = true;
+                                            dl.last_error = None;
+                                            dl.last_summary = Some(
+                                                tr_ui(lang, "gpu_tip:selected_msg")
+                                                    .replace("{backend}", "TensorRT 10.9"),
+                                            );
+                                        }
+                                        if ui
+                                            .button(tr_ui(lang, "gpu_tip:dismiss"))
+                                            .small()
+                                            .ghost()
+                                            .clicked()
+                                        {
+                                            ctrl.config.ui_state.dismiss_gpu_accel_tip = true;
+                                            ctrl.persist_config();
+                                        }
+                                    });
+                                });
+                            }
                             // Subtle spacing between path fields and the download card.
                             ui.container(cpui::Style::row().w_fill().h(2.0))
                                 .children(|_| {});
@@ -1092,6 +1235,22 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                     .muted()
                                     .truncate()
                                     .tooltip(&names);
+                                }
+                                if !backend_options.is_empty() {
+                                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                                        ui.text(tr_ui(lang, "engine:backend_label"))
+                                            .selectable()
+                                            .text_sm()
+                                            .w(lw - 12.0);
+                                        let mut picked = dl.selected_katago_asset_id.clone();
+                                        ui.select(&mut picked, &backend_options)
+                                            .w_fill()
+                                            .disabled(dl.running);
+                                        if picked != dl.selected_katago_asset_id {
+                                            dl.selected_katago_asset_id = picked;
+                                            dl.force_overwrite_binary = true;
+                                        }
+                                    });
                                 }
                                 // Label width `lw - 12` + 12px card padding = `lw`, aligning
                                 // the dropdown cleanly with the form inputs above and below.

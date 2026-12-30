@@ -1725,12 +1725,58 @@ fn recovery_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                             }
                         });
                     }
+                    let opencl_eigen = if !remote
+                        && !is_custom
+                        && matches!(kind, EngineRecoveryKind::Crashed)
+                        && kata_engine::is_opencl_failure(&message, code.as_deref())
+                    {
+                        kata_engine::download::eigen_fallback_asset_id(
+                            std::env::consts::OS,
+                            std::env::consts::ARCH,
+                        )
+                    } else {
+                        None
+                    };
+                    if opencl_eigen.is_some() {
+                        ui.container(
+                            cpui::Style::column()
+                                .w_fill()
+                                .p(10)
+                                .gap(4)
+                                .bg(t.accent.alpha(0.08))
+                                .border(1, t.accent.alpha(0.35))
+                                .rounded(t.radius_sm),
+                        )
+                        .children(|ui| {
+                            ui.text(tr_ui(lang, "engine_recovery:opencl_fallback_hint"))
+                                .selectable()
+                                .text_sm();
+                        });
+                    }
                     ui.text(tr_ui(lang, hint_key))
                         .selectable()
                         .text_sm()
                         .muted();
-                    ui.row().gap(8).w_fill().justify_end().children(|ui| {
-                        if ui.button(tr_ui(lang, "restart_engine")).primary().clicked() {
+                    ui.flow().gap(8).w_fill().children(|ui| {
+                        if let Some(eigen_id) = opencl_eigen {
+                            if ui
+                                .button(tr_ui(lang, "engine_recovery:switch_eigen_btn"))
+                                .primary()
+                                .clicked()
+                            {
+                                ui.close_dialog(DLG_RECOVERY);
+                                state.modals.settings.engine.backend = 0;
+                                state.modals.settings.download.selected_katago_asset_id =
+                                    eigen_id.to_string();
+                                state.modals.settings.download.force_overwrite_binary = true;
+                                state.modals.settings.download.start_requested = true;
+                                state.modals.request(ModalId::Engine);
+                            }
+                            if ui.button(tr_ui(lang, "restart_engine")).clicked() {
+                                ctrl.dispatch(UserAction::RestartEngine);
+                                ui.close_dialog(DLG_RECOVERY);
+                            }
+                        } else if ui.button(tr_ui(lang, "restart_engine")).primary().clicked() {
                             ctrl.dispatch(UserAction::RestartEngine);
                             ui.close_dialog(DLG_RECOVERY);
                         }

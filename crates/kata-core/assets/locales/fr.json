@@ -1616,5 +1616,15 @@
   "mn:all": "Tous N°",
   "collection:prev": "Partie précédente",
   "collection:next": "Partie suivante",
-  "moves:root": "Début"
+  "moves:root": "Début",
+  "engine:backend_label": "Moteur",
+  "gpu_tip:status_hint": "{gpu} détecté — passez à CUDA/TensorRT dans les paramètres du moteur",
+  "gpu_tip:title": "GPU dédié NVIDIA détecté : {gpu}",
+  "gpu_tip:desc": "Actuellement sur {backend}. Passer à CUDA ou TensorRT avec b11c768 accélère nettement l'analyse.",
+  "gpu_tip:select_cuda": "Choisir CUDA + b11c768",
+  "gpu_tip:select_trt": "Choisir TensorRT",
+  "gpu_tip:selected_msg": "{backend} avec b11c768 sélectionné. Cliquez ci-dessous pour télécharger.",
+  "gpu_tip:dismiss": "Ne plus afficher",
+  "engine_recovery:opencl_fallback_hint": "Échec du chargement d'OpenCL ou d'une DLL requise. Passez en un clic à la version CPU Eigen AVX2 (sans pilote GPU).",
+  "engine_recovery:switch_eigen_btn": "Passer à Eigen AVX2 CPU"
 }

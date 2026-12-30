@@ -3554,3 +3554,92 @@ fn visual_55_stage3_pro_replay() {
         write_png(&out_dir.join("55c_moves_tab_en_dark.png"), 1280, 800, &pixels);
     }
 }
+
+#[test]
+fn visual_56_stage4_engine_gpu_tip() {
+    use crate::views::modals::{DLG_ENGINE, DLG_RECOVERY, ModalId};
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 56a: Engine Settings light ZH with NVIDIA RTX 4070 + OpenCL banner.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        app.ui.detected_gpus = vec![kata_engine::GpuDevice {
+            vendor: kata_engine::GpuVendor::Nvidia,
+            name: "NVIDIA GeForce RTX 4070".into(),
+            backend_hint: "CUDA (TensorRT/OpenCL)".into(),
+        }];
+        app.ui.katago_backend_banner = "KataGo v1.19.0 Using OpenCL backend".into();
+        app.ui.modals.request(ModalId::Engine);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        assert!(app.ui.modals.settings.engine.backend == 0);
+        let _ = DLG_ENGINE;
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join("56a_engine_gpu_tip_zh.png"), 1280, 800, &pixels);
+    }
+
+    // 56b: Engine Settings dark EN with NVIDIA RTX 4070 + OpenCL banner.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "en".into();
+        ctrl.config.ui_state.dark_mode = true;
+        let mut app = studio_app(ctrl, true);
+        app.ui.detected_gpus = vec![kata_engine::GpuDevice {
+            vendor: kata_engine::GpuVendor::Nvidia,
+            name: "NVIDIA GeForce RTX 4070".into(),
+            backend_hint: "CUDA (TensorRT/OpenCL)".into(),
+        }];
+        app.ui.katago_backend_banner = "KataGo v1.19.0 Using OpenCL backend".into();
+        app.ui.modals.request(ModalId::Engine);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(true, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("56b_engine_gpu_tip_en_dark.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+
+    // 56c: OpenCL crash recovery dialog with 1-click Eigen AVX2 CPU fallback button.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        app.ui.modals.recovery_kind = crate::controller::EngineRecoveryKind::Crashed;
+        app.ui.modals.recovery_message =
+            "KataGo engine failed to start: missing DLL (0xC0000135)".into();
+        app.ui.modals.recovery_code = Some("-1073741515".into());
+        app.ui.modals.recovery_engine_type = "local".into();
+        app.ui.modals.request(ModalId::Recovery);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let _ = DLG_RECOVERY;
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("56c_opencl_recovery_fallback_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+}

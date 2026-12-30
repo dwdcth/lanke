@@ -1616,5 +1616,15 @@
   "mn:all": "Alle Nr.",
   "collection:prev": "Vorherige Partie",
   "collection:next": "Nächste Partie",
-  "moves:root": "Start"
+  "moves:root": "Start",
+  "engine:backend_label": "Engine-Backend",
+  "gpu_tip:status_hint": "{gpu} erkannt — wechseln Sie in den Engine-Einstellungen zu CUDA/TensorRT",
+  "gpu_tip:title": "NVIDIA-GPU erkannt: {gpu}",
+  "gpu_tip:desc": "Derzeit läuft {backend}. Mit CUDA oder TensorRT und b11c768 steigen Tempo und Spielstärke deutlich.",
+  "gpu_tip:select_cuda": "CUDA + b11c768 wählen",
+  "gpu_tip:select_trt": "TensorRT wählen",
+  "gpu_tip:selected_msg": "{backend} mit b11c768 ausgewählt. Unten klicken, um herunterzuladen.",
+  "gpu_tip:dismiss": "Nicht mehr anzeigen",
+  "engine_recovery:opencl_fallback_hint": "OpenCL oder eine benötigte DLL konnte nicht geladen werden. Wechseln Sie mit einem Klick auf Eigen AVX2 CPU (ohne GPU-Treiber).",
+  "engine_recovery:switch_eigen_btn": "Zu Eigen AVX2 CPU wechseln"
 }

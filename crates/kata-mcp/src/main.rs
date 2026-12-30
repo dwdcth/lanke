@@ -118,9 +118,12 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
         || !config.engine.altcommand.trim().is_empty()
         || !config.engine.model.trim().is_empty();
 
+    let has_bundled_engine = kata_engine::local::find_bundled_model().is_some()
+        && kata_engine::local::find_katago("").is_ok();
+
     let engine_mode = if use_mock {
         EngineMode::Mock
-    } else if no_engine || !has_explicit_engine {
+    } else if no_engine || (!has_explicit_engine && !has_bundled_engine) {
         EngineMode::None
     } else {
         EngineMode::Configured(Box::new(config.engine.clone()))

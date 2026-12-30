@@ -79,6 +79,12 @@ pub struct AppUiState {
     pub move_list_mode: usize,
     pub kifu_moves_per_fig: usize,
     pub(crate) move_list_cache: Option<MoveListCache>,
+    /// Stage 4 background hardware / KataGo backend probe results (never spawned in Offscreen).
+    pub detected_gpus: Vec<kata_engine::GpuDevice>,
+    pub katago_backend_banner: String,
+    pub hardware_probe_started: bool,
+    pub hardware_probe_done: bool,
+    pub gpu_tip_status_shown: bool,
 }
 
 #[derive(Default)]
@@ -151,6 +157,11 @@ impl AppUiState {
             move_list_mode: 0,
             kifu_moves_per_fig: 50,
             move_list_cache: None,
+            detected_gpus: Vec::new(),
+            katago_backend_banner: String::new(),
+            hardware_probe_started: false,
+            hardware_probe_done: false,
+            gpu_tip_status_shown: false,
         }
     }
 
@@ -1031,6 +1042,12 @@ impl KataApp {
         };
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let include_human_model = dl.include_human_model;
+        let katago_asset_id = (!dl.selected_katago_asset_id.trim().is_empty())
+            .then(|| dl.selected_katago_asset_id.clone());
+        let diff_from_rec = katago_asset_id.as_deref().is_some_and(|id| {
+            kata_engine::download::recommended_katago_asset().is_some_and(|r| r.id != id)
+        });
+        let overwrite_binary = dl.force_overwrite_binary || diff_from_rec;
         let target_dir = kata_engine::local::katrain_data_dir();
         dl.running = true;
         dl.cancel_flag = Some(Arc::clone(&cancel));
@@ -1046,12 +1063,17 @@ impl KataApp {
             phase: kata_engine::download::DownloadPhase::DetectingRegion,
             is_cn_ip: None,
         });
+        if overwrite_binary {
+            self.controller.teardown_engine();
+        }
 
         let opts = kata_engine::download::DownloadOptions {
             target_dir,
+            katago_asset_id,
             model_id: dl.selected_model_id.clone(),
             include_human_model,
             overwrite: false,
+            overwrite_binary,
         };
         let spawned = std::thread::Builder::new()
             .name("katago-downloader".into())
@@ -1070,6 +1092,37 @@ impl KataApp {
             dl.last_error =
                 Some(crate::i18n::tr_ui(lang, "dl:thread-failed").replace("{err}", &e.to_string()));
         }
+    }
+
+    fn poll_hardware_probe(&mut self) {
+        // Strictly gate on live UiBus so headless Offscreen tests never spawn subprocesses.
+        let Some(bus) = self.bus.clone() else {
+            return;
+        };
+        if self.ui.hardware_probe_started {
+            return;
+        }
+        self.ui.hardware_probe_started = true;
+        let explicit_katago = self.controller.config.engine.katago.clone();
+        let _ = std::thread::Builder::new()
+            .name("lanke-hw-probe".into())
+            .spawn(move || {
+                let (gpus, backend_banner) = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| {
+                        let gpus = kata_engine::detect_system_gpus();
+                        let backend_banner = kata_engine::local::find_katago(&explicit_katago)
+                            .ok()
+                            .and_then(|exe| kata_engine::probe_katago_backend(&exe).ok())
+                            .unwrap_or_default();
+                        (gpus, backend_banner)
+                    }),
+                )
+                .unwrap_or_default();
+                bus.send(AppMsg::HardwareProbeFinished {
+                    gpus,
+                    backend_banner,
+                });
+            });
     }
 
     /// M5-38: "fetch official list" — background `fetch_katagotraining_models`
@@ -2581,8 +2634,11 @@ impl App for KataApp {
                             let summary = crate::i18n::tr_ui(lang, "dl:done")
                                 .replace("{region}", &region)
                                 .replace("{mirror}", &bundle.mirror_used);
+                            dl.force_overwrite_binary = false;
                             dl.last_error = None;
                             dl.last_summary = Some(summary.clone());
+                            self.ui.hardware_probe_started = false;
+                            self.ui.hardware_probe_done = false;
                             self.controller.status_message = summary;
                         }
                         Err(err) => {
@@ -2626,6 +2682,31 @@ impl App for KataApp {
                 AppMsg::CompatCheckFinished(lines) => {
                     self.controller.coach.compat_running = false;
                     self.controller.coach.compat_lines = lines;
+                }
+                AppMsg::HardwareProbeFinished {
+                    gpus,
+                    backend_banner,
+                } => {
+                    self.ui.hardware_probe_done = true;
+                    if !self.controller.config.ui_state.dismiss_gpu_accel_tip
+                        && !self.ui.gpu_tip_status_shown
+                        && let Some(rec) =
+                            kata_engine::recommend_gpu_upgrade(&gpus, &backend_banner)
+                    {
+                        let lang = self.controller.config.general.parsed_lang();
+                        let hint = crate::i18n::tr_ui(lang, "gpu_tip:status_hint")
+                            .replace("{gpu}", &rec.gpu_name);
+                        self.ui.gpu_tip_status_shown = true;
+                        let st = &self.controller.status_message;
+                        if st.is_empty()
+                            || *st == crate::i18n::tr_ui(lang, "engine_setup:status_missing")
+                            || !st.to_ascii_lowercase().contains("error")
+                        {
+                            self.controller.status_message = hint;
+                        }
+                    }
+                    self.ui.detected_gpus = gpus;
+                    self.ui.katago_backend_banner = backend_banner;
                 }
                 AppMsg::UpdateCheckFinished(res) => {
                     let lang = self.controller.config.general.parsed_lang();
@@ -3056,6 +3137,7 @@ impl App for KataApp {
             ui.request_repaint();
         }
         self.poll_download_requests();
+        self.poll_hardware_probe();
         self.poll_fetch_list_requests();
         self.poll_coach_jobs();
         self.poll_coach_probe();

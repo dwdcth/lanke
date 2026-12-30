@@ -1616,5 +1616,15 @@
   "mn:all": "全手数",
   "collection:prev": "前の対局",
   "collection:next": "次の対局",
-  "moves:root": "初期"
+  "moves:root": "初期",
+  "engine:backend_label": "エンジン方式",
+  "gpu_tip:status_hint": "{gpu} を検出。エンジン設定で CUDA/TensorRT 高速版に切り替えられます",
+  "gpu_tip:title": "NVIDIA 専用 GPU を検出：{gpu}",
+  "gpu_tip:desc": "現在は {backend} で動作中です。CUDA/TensorRT と b11c768 重みで速度と棋力が大幅に向上します。",
+  "gpu_tip:select_cuda": "CUDA + b11c768 を選択",
+  "gpu_tip:select_trt": "TensorRT を選択",
+  "gpu_tip:selected_msg": "{backend} と b11c768 を選択しました。下のボタンでダウンロードできます。",
+  "gpu_tip:dismiss": "今後表示しない",
+  "engine_recovery:opencl_fallback_hint": "OpenCL または必要な DLL の読み込みに失敗しました。GPU ドライバ不要の Eigen AVX2 CPU 版へワンクリックで切り替えられます。",
+  "engine_recovery:switch_eigen_btn": "Eigen AVX2 CPU 版に切替"
 }

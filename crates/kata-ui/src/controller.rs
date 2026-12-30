@@ -506,14 +506,8 @@ impl AppController {
                 }
                 return false;
             }
-            let model_raw = if self.config.engine.model.trim().is_empty() {
-                kata_engine::local::env_file_override(&["KATAGO_MODEL"])
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                self.config.engine.model.clone()
-            };
-            let model_resolved = kata_engine::local::resolve_resource(&model_raw);
+            let model_resolved =
+                kata_engine::local::resolve_default_model(&self.config.engine.model);
             if model_resolved.trim().is_empty() || !std::path::Path::new(&model_resolved).is_file()
             {
                 self.engine_log.push(
@@ -527,13 +521,26 @@ impl AppController {
                     self.engine_missing_prompt_suppressed = true;
                     self.engine_recovery = Some(EngineRecovery {
                         kind: EngineRecoveryKind::ModelMissing,
-                        message: model_raw.trim().to_string(),
+                        message: self.config.engine.model.trim().to_string(),
                         code: None,
                         engine_type: "local".into(),
                         allow_recovery: true,
                     });
                 }
                 return false;
+            }
+            let cfg_resolved =
+                kata_engine::local::resolve_default_config(&self.config.engine.config);
+            if cfg_resolved.trim().is_empty() && !cfg!(test) && self.epoch_sink.is_some() {
+                let target_cfg = kata_engine::local::katrain_data_dir()
+                    .join(kata_engine::download::DEFAULT_CONFIG_FILENAME);
+                if let Err(e) = kata_engine::download::write_default_analysis_config(&target_cfg) {
+                    self.engine_log.push(
+                        EngineLogCategory::Error,
+                        format!("Failed to write default analysis_config.cfg: {e}"),
+                        None,
+                    );
+                }
             }
         }
         match create_engine(&self.config.engine, sink) {

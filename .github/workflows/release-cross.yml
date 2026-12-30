@@ -1,9 +1,8 @@
 # Single-runner (ubuntu-22.04) tag-only GitHub Actions workflow:
-# cross-compiles LanKe from Linux for all 4 release targets:
-#   - Linux x86_64 (GLIBC 2.35)
-#   - Windows x86_64 GNU (with embedded icon & bilingual VERSIONINFO via zig rc)
-#   - macOS ARM64 (.app bundle, ad-hoc signed)
-#   - macOS x86_64 (.app bundle)
+# cross-compiles LanKe from Linux for all 4 release targets, emitting BOTH:
+#   - 4 standalone lightweight UI archives
+#   - 4 all-in-one `-bundle` archives (UI + KataGo OpenCL/Metal + b10c512 + analysis_config.cfg)
+#   - SHA256SUMS.txt (9 assets total)
 #
 # Strictly triggers on `v*` tags or explicit manual `workflow_dispatch` (never on
 # ordinary branch pushes) so Actions minutes are only spent on actual releases.
@@ -24,6 +23,11 @@ on:
         required: false
         default: "2.35"
         type: string
+      include_bundle:
+        description: "Also package all-in-one KataGo + b10c512 bundle archives"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -37,6 +41,11 @@ env:
   MACOSX_SDK_VER: "14.5"
   ZIG_VER: "0.17.0"
   ZIGBUILD_VER: "0.25.1"
+  KATAGO_VER: "v1.19.0"
+  KATRAIN_KATAGO_VER: "v1.21.0"
+  KATAGO_MODEL_TAG: "v1.17.1"
+  KATAGO_MODEL_FILE: "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz"
+  KATAGO_CFG_REV: "1"
 
 jobs:
   cross-build:
@@ -49,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libfontconfig1-dev libx11-dev libwayland-dev libxkbcommon-dev zip binutils
+            pkg-config libfontconfig1-dev libx11-dev libwayland-dev libxkbcommon-dev zip unzip binutils
 
       - name: Install Rust toolchain & cross targets
         uses: dtolnay/rust-toolchain@stable
@@ -111,6 +120,95 @@ jobs:
           restore-keys: |
             zig-cache-${{ runner.os }}-${{ env.ZIG_VER }}-zb-${{ env.ZIGBUILD_VER }}-
 
+      # Layer 4: Pre-downloaded KataGo engines (OpenCL / Metal+CoreML) + b10c512 model (~160 MB)
+      - name: Cache KataGo bundle assets
+        id: katago-bundle-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.include_bundle
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/katago-bundle-cache
+          key: katago-bundle-${{ env.KATAGO_VER }}-${{ env.KATRAIN_KATAGO_VER }}-${{ env.KATAGO_MODEL_FILE }}-cfg${{ env.KATAGO_CFG_REV }}
+
+      - name: Download & prepare KataGo bundle assets (on cache miss)
+        if: (github.event_name != 'workflow_dispatch' || inputs.include_bundle) && steps.katago-bundle-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="${RUNNER_TEMP}/katago-bundle-cache"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR/linux-x64" "$BUNDLE_DIR/windows-x64" \
+                   "$BUNDLE_DIR/macos-arm64" "$BUNDLE_DIR/macos-x64" \
+                   "$BUNDLE_DIR/model" "$BUNDLE_DIR/common"
+          tmp_dl="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dl"' EXIT
+
+          # Linux x64 OpenCL
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$tmp_dl/katago-linux.zip" \
+            "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-opencl-linux-x64.zip"
+          mkdir -p "$tmp_dl/linux-unpack"
+          unzip -q "$tmp_dl/katago-linux.zip" -d "$tmp_dl/linux-unpack"
+          linux_exe="$(find "$tmp_dl/linux-unpack" -type f -name 'katago' | head -n 1)"
+          [ -n "$linux_exe" ] || { echo "Error: katago not found in linux zip" >&2; exit 1; }
+          cp "$linux_exe" "$BUNDLE_DIR/linux-x64/katago"
+          chmod 755 "$BUNDLE_DIR/linux-x64/katago"
+
+          # Windows x64 OpenCL (+ all sibling DLLs if any)
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$tmp_dl/katago-win.zip" \
+            "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-opencl-windows-x64.zip"
+          mkdir -p "$tmp_dl/win-unpack"
+          unzip -q "$tmp_dl/katago-win.zip" -d "$tmp_dl/win-unpack"
+          win_exe="$(find "$tmp_dl/win-unpack" -type f -iname 'katago.exe' | head -n 1)"
+          [ -n "$win_exe" ] || { echo "Error: katago.exe not found in windows zip" >&2; exit 1; }
+          win_root="$(dirname "$win_exe")"
+          cp "$win_exe" "$BUNDLE_DIR/windows-x64/katago.exe"
+          find "$win_root" -maxdepth 1 -type f -iname '*.dll' -exec cp {} "$BUNDLE_DIR/windows-x64/" \;
+
+          # macOS arm64 & x86_64 Metal + CoreML (sanderland/katrain standalone binaries)
+          kt_ver="${KATRAIN_KATAGO_VER#v}"
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$BUNDLE_DIR/macos-arm64/katago" \
+            "https://github.com/sanderland/katrain/releases/download/${KATRAIN_KATAGO_VER}/KaTrain-KataGo-${kt_ver}-macos-arm64"
+          chmod 755 "$BUNDLE_DIR/macos-arm64/katago"
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$BUNDLE_DIR/macos-x64/katago" \
+            "https://github.com/sanderland/katrain/releases/download/${KATRAIN_KATAGO_VER}/KaTrain-KataGo-${kt_ver}-macos-x86_64"
+          chmod 755 "$BUNDLE_DIR/macos-x64/katago"
+
+          # Medium-strength b10c512 model (~90 MB)
+          model_dst="$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}"
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$model_dst" \
+            "https://github.com/lightvector/KataGo/releases/download/${KATAGO_MODEL_TAG}/${KATAGO_MODEL_FILE}"
+          model_bytes="$(stat -c%s "$model_dst")"
+          [ "$model_bytes" -gt 50000000 ] || { echo "Error: model too small ($model_bytes bytes)" >&2; exit 1; }
+
+          # Default analysis_config.cfg matching crates/kata-engine/src/download.rs DEFAULT_ANALYSIS_CONFIG
+          cat > "$BUNDLE_DIR/common/analysis_config.cfg" <<'EOF'
+          # Default KataGo analysis configuration for LanKe (烂柯棋道)
+          # Derived from KaTrain upstream analysis_config.cfg
+
+          # Report winrates as BLACK (required by LanKe / KaTrain compatibility).
+          reportAnalysisWinratesAs = BLACK
+
+          # Do not assume passing ends the game under Tromp-Taylor scoring.
+          conservativePass = true
+
+          # Default search limits when omitted by an individual query.
+          maxVisits = 500
+
+          # Threading and batching defaults (balanced for interactive analysis).
+          numAnalysisThreads = 12
+          numSearchThreads = 8
+          nnMaxBatchSize = 96
+
+          # Neural net cache and symmetry randomization.
+          nnCacheSizePowerOfTwo = 20
+          nnMutexPoolSizePowerOfTwo = 16
+          nnRandomize = true
+          EOF
+          ls -lhR "$BUNDLE_DIR"
+
       # GITHUB_ACTIONS=true automatically puts cross_build_rust.sh into unlimited CPU/I/O mode.
       - name: Build & audit binaries
         env:
@@ -138,6 +236,7 @@ jobs:
       - name: Package release archives & SHA256SUMS.txt
         env:
           LINUX_GLIBC: ${{ github.event_name != 'workflow_dispatch' && '2.35' || inputs.linux_glibc }}
+          INCLUDE_BUNDLE: ${{ github.event_name != 'workflow_dispatch' && 'true' || (inputs.include_bundle && 'true' || 'false') }}
         run: |
           set -euo pipefail
           rm -rf dist && mkdir -p dist
@@ -145,6 +244,7 @@ jobs:
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
           built=0
+          BUNDLE_DIR="${RUNNER_TEMP}/katago-bundle-cache"
 
           if [ -n "${LINUX_GLIBC}" ]; then
             linux_bin="target/x86_64-unknown-linux-gnu/release/${BIN_NAME}"
@@ -159,6 +259,20 @@ jobs:
             cp LICENSE "$stage/$name/LICENSE"
             tar -C "$stage" -czf "dist/${name}.tar.gz" "$name"
             built=$((built + 1))
+
+            if [ "${INCLUDE_BUNDLE}" = "true" ]; then
+              bname="${name}-bundle"
+              mkdir -p "$stage/$bname/KataGo"
+              cp "$linux_bin" "$stage/$bname/${BIN_NAME}"
+              chmod +x "$stage/$bname/${BIN_NAME}"
+              cp LICENSE "$stage/$bname/LICENSE"
+              cp "$BUNDLE_DIR/linux-x64/katago" "$stage/$bname/KataGo/katago"
+              chmod 755 "$stage/$bname/KataGo/katago"
+              cp "$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}" "$stage/$bname/KataGo/${KATAGO_MODEL_FILE}"
+              cp "$BUNDLE_DIR/common/analysis_config.cfg" "$stage/$bname/KataGo/analysis_config.cfg"
+              tar -C "$stage" -czf "dist/${bname}.tar.gz" "$bname"
+              built=$((built + 1))
+            fi
           fi
 
           win_bin="target/x86_64-pc-windows-gnu/release/${BIN_NAME}.exe"
@@ -169,6 +283,18 @@ jobs:
             cp LICENSE "$stage/$name/LICENSE"
             (cd "$stage" && zip -q -r "$OLDPWD/dist/${name}.zip" "$name")
             built=$((built + 1))
+
+            if [ "${INCLUDE_BUNDLE}" = "true" ]; then
+              bname="${name}-bundle"
+              mkdir -p "$stage/$bname/KataGo"
+              cp "$win_bin" "$stage/$bname/${BIN_NAME}.exe"
+              cp LICENSE "$stage/$bname/LICENSE"
+              cp -p "$BUNDLE_DIR/windows-x64/"* "$stage/$bname/KataGo/"
+              cp "$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}" "$stage/$bname/KataGo/${KATAGO_MODEL_FILE}"
+              cp "$BUNDLE_DIR/common/analysis_config.cfg" "$stage/$bname/KataGo/analysis_config.cfg"
+              (cd "$stage" && zip -q -r "$OLDPWD/dist/${bname}.zip" "$bname")
+              built=$((built + 1))
+            fi
           fi
 
           mac_arm="target/aarch64-apple-darwin/release/${BIN_NAME}"
@@ -180,6 +306,21 @@ jobs:
               --audit
             tar -C "$stage/macos-arm64" -czf "dist/LanKe-${ref}-macos-arm64.app.tar.gz" "LanKe.app"
             built=$((built + 1))
+
+            if [ "${INCLUDE_BUNDLE}" = "true" ]; then
+              mkdir -p "$stage/engine-macos-arm64"
+              cp -p "$BUNDLE_DIR/macos-arm64/katago" "$stage/engine-macos-arm64/katago"
+              cp "$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}" "$stage/engine-macos-arm64/${KATAGO_MODEL_FILE}"
+              cp "$BUNDLE_DIR/common/analysis_config.cfg" "$stage/engine-macos-arm64/analysis_config.cfg"
+              bash scripts/package_macos_app.sh \
+                --bin "$mac_arm" \
+                --out "$stage/macos-arm64-bundle/LanKe.app" \
+                --arch arm64 \
+                --engine-dir "$stage/engine-macos-arm64" \
+                --audit
+              tar -C "$stage/macos-arm64-bundle" -czf "dist/LanKe-${ref}-macos-arm64-bundle.app.tar.gz" "LanKe.app"
+              built=$((built + 1))
+            fi
           fi
 
           mac_x64="target/x86_64-apple-darwin/release/${BIN_NAME}"
@@ -191,6 +332,21 @@ jobs:
               --audit
             tar -C "$stage/macos-x64" -czf "dist/LanKe-${ref}-macos-x86_64.app.tar.gz" "LanKe.app"
             built=$((built + 1))
+
+            if [ "${INCLUDE_BUNDLE}" = "true" ]; then
+              mkdir -p "$stage/engine-macos-x64"
+              cp -p "$BUNDLE_DIR/macos-x64/katago" "$stage/engine-macos-x64/katago"
+              cp "$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}" "$stage/engine-macos-x64/${KATAGO_MODEL_FILE}"
+              cp "$BUNDLE_DIR/common/analysis_config.cfg" "$stage/engine-macos-x64/analysis_config.cfg"
+              bash scripts/package_macos_app.sh \
+                --bin "$mac_x64" \
+                --out "$stage/macos-x64-bundle/LanKe.app" \
+                --arch x86_64 \
+                --engine-dir "$stage/engine-macos-x64" \
+                --audit
+              tar -C "$stage/macos-x64-bundle" -czf "dist/LanKe-${ref}-macos-x64-bundle.app.tar.gz" "LanKe.app"
+              built=$((built + 1))
+            fi
           fi
 
           [ "$built" -gt 0 ] || { echo "Error: no built binaries found under target/" >&2; exit 1; }

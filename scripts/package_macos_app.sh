@@ -6,6 +6,7 @@ OUT="dist/LanKe.app"
 ARCH="arm64"
 DB=""
 SEED_REV=""
+ENGINE_DIR=""
 AUDIT=0
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +21,8 @@ Usage: scripts/package_macos_app.sh [options]
   --db  <path>       Optional compacted fjall DB dir to embed in Contents/Resources/db
                      (omit to remove any stale Contents/Resources/db for a lightweight app)
   --seed-rev <rev>   Optional revision string written to Contents/Resources/db/seed_rev
+  --engine-dir <dir> Optional KataGo bundle dir (katago + model + analysis_config.cfg)
+                     to embed in Contents/Resources/KataGo (omit to remove any stale dir)
   --audit            Run audit_binary.py macos --arch <arch> on the executable
 EOF
     exit 2
@@ -50,6 +53,11 @@ while [[ $# -gt 0 ]]; do
         --seed-rev)
             [[ $# -ge 2 ]] || usage
             SEED_REV="$2"
+            shift 2
+            ;;
+        --engine-dir)
+            [[ $# -ge 2 ]] || usage
+            ENGINE_DIR="$2"
             shift 2
             ;;
         --audit)
@@ -195,9 +203,35 @@ else
     echo "Lightweight bundle (no Contents/Resources/db)"
 fi
 
+DEST_KATAGO="$RES_DIR/KataGo"
+if [[ -n "$ENGINE_DIR" ]]; then
+    if [[ ! -f "$ENGINE_DIR/katago" ]]; then
+        echo "error: invalid engine dir (expected katago executable): $ENGINE_DIR" >&2
+        exit 1
+    fi
+    RES_ABS="$(cd "$RES_DIR" && pwd)"
+    TMP_KATAGO="$RES_ABS/katago_staging.$$"
+    rm -rf "$TMP_KATAGO"
+    mkdir -p "$TMP_KATAGO"
+    trap 'rm -rf "$TMP_KATAGO"' EXIT INT TERM
+    cp -p "$ENGINE_DIR"/* "$TMP_KATAGO/"
+    chmod 755 "$TMP_KATAGO/katago"
+    rm -rf "$DEST_KATAGO"
+    mv "$TMP_KATAGO" "$DEST_KATAGO"
+    trap - EXIT INT TERM
+    echo "Bundled KataGo engine: $ENGINE_DIR -> $DEST_KATAGO"
+else
+    rm -rf "$DEST_KATAGO"
+    echo "Standalone bundle (no Contents/Resources/KataGo)"
+fi
+
 du -sh "$OUT" "$MACOS_DIR/lanke"
 if [[ -d "$DEST_DB" ]]; then
     du -sh "$DEST_DB"
+fi
+if [[ -d "$DEST_KATAGO" ]]; then
+    du -sh "$DEST_KATAGO"
+    touch "$DEST_KATAGO"
 fi
 touch "$OUT" "$CONTENTS" "$MACOS_DIR" "$RES_DIR" \
     "$RES_DIR/en.lproj" "$RES_DIR/zh-Hans.lproj" "$RES_DIR/zh-Hant.lproj"

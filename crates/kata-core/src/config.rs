@@ -959,6 +959,9 @@ pub struct UiStateConfig {
     /// Optional winrate-loss filter (0..1) for candidate moves beyond #1 (`0.0` = disabled).
     #[serde(default)]
     pub candidate_max_winrate_loss: f64,
+    /// User dismissed the NVIDIA GPU acceleration upgrade tip in Engine Settings.
+    #[serde(default)]
+    pub dismiss_gpu_accel_tip: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -1009,6 +1012,7 @@ impl Default for UiStateConfig {
             candidate_max_count: 0,
             candidate_max_point_loss: 0.0,
             candidate_max_winrate_loss: 0.0,
+            dismiss_gpu_accel_tip: false,
             extra: BTreeMap::new(),
         }
     }
@@ -1782,5 +1786,17 @@ mod tests {
         let reloaded: Config = serde_json::from_str(&json).unwrap();
         assert!(reloaded.ui_state.auto_create_desktop_shortcut);
         assert!(reloaded.ui_state.desktop_shortcut_prompted);
+    }
+
+    #[test]
+    fn dismiss_gpu_accel_tip_defaults_false_and_round_trips() {
+        let legacy: Config = serde_json::from_str(r#"{"ui_state":{"dark_mode":false}}"#).unwrap();
+        assert!(!legacy.ui_state.dismiss_gpu_accel_tip);
+
+        let mut cfg = Config::default();
+        cfg.ui_state.dismiss_gpu_accel_tip = true;
+        let json = serde_json::to_string(&cfg).unwrap();
+        let reloaded: Config = serde_json::from_str(&json).unwrap();
+        assert!(reloaded.ui_state.dismiss_gpu_accel_tip);
     }
 }

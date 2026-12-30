@@ -480,8 +480,22 @@ pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
         ("linux", "x86_64") => vec![
             KatagoAsset {
                 id: "linux-x64-opencl",
-                label: "Linux x86_64 (OpenCL GPU)",
+                label: "Linux x86_64 (OpenCL GPU, 默认兼容)",
                 url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-linux-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
+            KatagoAsset {
+                id: "linux-x64-cuda",
+                label: "Linux x86_64 (CUDA 12.8 NVIDIA 独显)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-cuda12.8-cudnn9.8.0-linux-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago",
+            },
+            KatagoAsset {
+                id: "linux-x64-trt",
+                label: "Linux x86_64 (TensorRT 10.9 NVIDIA 高速)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-trt10.9.0-cuda12.8-linux-x64.zip",
                 archive: ArchiveKind::Zip,
                 exe_name: "katago",
             },
@@ -512,8 +526,29 @@ pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
         ("windows", "x86_64") => vec![
             KatagoAsset {
                 id: "windows-x64-opencl",
-                label: "Windows x86_64 (OpenCL GPU)",
+                label: "Windows x86_64 (OpenCL GPU, 默认兼容)",
                 url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-opencl-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            KatagoAsset {
+                id: "windows-x64-cuda",
+                label: "Windows x86_64 (CUDA 12.8 NVIDIA 独显)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-cuda12.8-cudnn9.8.0-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            KatagoAsset {
+                id: "windows-x64-trt",
+                label: "Windows x86_64 (TensorRT 10.9 NVIDIA 高速)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-trt10.9.0-cuda12.8-windows-x64.zip",
+                archive: ArchiveKind::Zip,
+                exe_name: "katago.exe",
+            },
+            KatagoAsset {
+                id: "windows-x64-directml",
+                label: "Windows x86_64 (DirectML 通用 GPU)",
+                url: "https://github.com/lightvector/KataGo/releases/download/v1.19.0/katago-v1.19.0-onnx1.24.4-directml-windows-x64.zip",
                 archive: ArchiveKind::Zip,
                 exe_name: "katago.exe",
             },
@@ -544,11 +579,42 @@ pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
     }
 }
 
+/// Available KataGo assets for the current OS and CPU architecture.
+pub fn available_katago_assets() -> Vec<KatagoAsset> {
+    available_katago_assets_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Look up a platform KataGo asset by ID; empty ID returns the recommended default.
+pub fn katago_asset_by_id(os: &str, arch: &str, id: &str) -> Option<KatagoAsset> {
+    let assets = available_katago_assets_for(os, arch);
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return assets.into_iter().next();
+    }
+    assets.into_iter().find(|a| a.id == trimmed)
+}
+
+/// Eigen AVX2 CPU fallback asset ID for OpenCL failures on Windows/Linux x86_64.
+pub fn eigen_fallback_asset_id(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("windows-x64-eigenavx2"),
+        ("linux", "x86_64") => Some("linux-x64-eigenavx2"),
+        _ => None,
+    }
+}
+
+/// CUDA upgrade asset ID for NVIDIA discrete GPU users on Windows/Linux x86_64.
+pub fn cuda_upgrade_asset_id(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("windows-x64-cuda"),
+        ("linux", "x86_64") => Some("linux-x64-cuda"),
+        _ => None,
+    }
+}
+
 /// Recommended KataGo asset for the current OS and CPU architecture.
 pub fn recommended_katago_asset() -> Option<KatagoAsset> {
-    available_katago_assets_for(std::env::consts::OS, std::env::consts::ARCH)
-        .into_iter()
-        .next()
+    available_katago_assets().into_iter().next()
 }
 
 /// One model offered by the katagotraining.org distributed-run API
@@ -728,10 +794,14 @@ pub struct DownloadProgress {
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
     pub target_dir: PathBuf,
+    /// Optional KataGo backend asset ID (None / empty uses [`recommended_katago_asset`]).
+    pub katago_asset_id: Option<String>,
     /// Model ID from [`MODEL_CATALOG`] (empty selects [`DEFAULT_MODEL_ID`]).
     pub model_id: String,
     pub include_human_model: bool,
     pub overwrite: bool,
+    /// Force replacing the existing `katago(.exe)` binary when switching backends.
+    pub overwrite_binary: bool,
 }
 
 /// Paths installed (or reused) by [`install_katago_bundle`].
@@ -1197,13 +1267,20 @@ pub fn install_katago_bundle<F>(
 where
     F: FnMut(DownloadProgress),
 {
-    let asset = recommended_katago_asset().ok_or_else(|| {
-        EngineError::Transport(format!(
-            "当前平台 ({}/{}) 暂不支持自动下载，请手动指定 KataGo 路径",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ))
-    })?;
+    let asset = match opts.katago_asset_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => {
+            katago_asset_by_id(std::env::consts::OS, std::env::consts::ARCH, id).ok_or_else(|| {
+                EngineError::InvalidConfig(format!("未知的 KataGo 引擎后端选项: {id}"))
+            })?
+        }
+        _ => recommended_katago_asset().ok_or_else(|| {
+            EngineError::Transport(format!(
+                "当前平台 ({}/{}) 暂不支持自动下载，请手动指定 KataGo 路径",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+        })?,
+    };
     let model_asset = model_asset_by_id(&opts.model_id)
         .ok_or_else(|| EngineError::InvalidConfig(format!("未知的模型选项: {}", opts.model_id)))?;
 
@@ -1247,7 +1324,7 @@ where
 
     // 1. KataGo binary
     let katago_path = opts.target_dir.join(asset.exe_name);
-    if opts.overwrite || !is_executable(&katago_path) {
+    if opts.overwrite || opts.overwrite_binary || !is_executable(&katago_path) {
         match asset.archive {
             ArchiveKind::RawExecutable => {
                 mirror_used = download_to_path(
@@ -1579,12 +1656,37 @@ mod tests {
         assert!(mac_x64[0].url.contains("macos-x86_64"));
 
         let linux = available_katago_assets_for("linux", "x86_64");
-        assert!(linux.len() >= 2);
+        assert!(linux.len() >= 6);
+        assert_eq!(linux[0].id, "linux-x64-opencl");
         assert_eq!(linux[0].archive, ArchiveKind::Zip);
+        assert!(katago_asset_by_id("linux", "x86_64", "linux-x64-cuda").is_some());
+        assert!(katago_asset_by_id("linux", "x86_64", "linux-x64-trt").is_some());
+        assert_eq!(
+            eigen_fallback_asset_id("linux", "x86_64"),
+            Some("linux-x64-eigenavx2")
+        );
+        assert_eq!(
+            cuda_upgrade_asset_id("linux", "x86_64"),
+            Some("linux-x64-cuda")
+        );
 
         let win = available_katago_assets_for("windows", "x86_64");
-        assert!(win.len() >= 2);
+        assert!(win.len() >= 7);
+        assert_eq!(win[0].id, "windows-x64-opencl");
         assert_eq!(win[0].exe_name, "katago.exe");
+        assert!(katago_asset_by_id("windows", "x86_64", "windows-x64-cuda").is_some());
+        assert!(katago_asset_by_id("windows", "x86_64", "windows-x64-trt").is_some());
+        assert!(katago_asset_by_id("windows", "x86_64", "windows-x64-directml").is_some());
+        assert_eq!(
+            eigen_fallback_asset_id("windows", "x86_64"),
+            Some("windows-x64-eigenavx2")
+        );
+        assert_eq!(
+            cuda_upgrade_asset_id("windows", "x86_64"),
+            Some("windows-x64-cuda")
+        );
+        assert_eq!(eigen_fallback_asset_id("macos", "aarch64"), None);
+        assert_eq!(cuda_upgrade_asset_id("macos", "aarch64"), None);
     }
 
     #[test]

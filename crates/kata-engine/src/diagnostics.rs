@@ -231,6 +231,85 @@ fn gpu_device(vendor: GpuVendor, name: String) -> GpuDevice {
     }
 }
 
+/// Recommendation to switch from OpenCL/CPU to CUDA/TensorRT on NVIDIA GPUs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuUpgradeRecommendation {
+    pub gpu_name: String,
+    pub current_backend: String,
+    pub suggested_asset_id: &'static str,
+    pub suggested_model_id: &'static str,
+}
+
+/// Pure recommendation logic parameterized by OS/arch for unit testing.
+pub fn recommend_gpu_upgrade_for(
+    os: &str,
+    arch: &str,
+    gpus: &[GpuDevice],
+    backend_banner: &str,
+) -> Option<GpuUpgradeRecommendation> {
+    let suggested_asset_id = crate::download::cuda_upgrade_asset_id(os, arch)?;
+    let nvidia = gpus.iter().find(|g| g.vendor == GpuVendor::Nvidia)?;
+    let lower = backend_banner.to_ascii_lowercase();
+    if lower.contains("cuda") || lower.contains("tensorrt") || lower.contains("trt") {
+        return None;
+    }
+    let current_backend = if lower.contains("opencl") {
+        "OpenCL"
+    } else if lower.contains("eigen") || lower.contains("cpu") {
+        "Eigen CPU"
+    } else if lower.contains("directml") {
+        "DirectML"
+    } else {
+        "OpenCL / CPU"
+    }
+    .to_string();
+    Some(GpuUpgradeRecommendation {
+        gpu_name: nvidia.name.clone(),
+        current_backend,
+        suggested_asset_id,
+        suggested_model_id: "b11c768",
+    })
+}
+
+/// Check whether the current machine should be advised to upgrade to CUDA/TensorRT.
+pub fn recommend_gpu_upgrade(
+    gpus: &[GpuDevice],
+    backend_banner: &str,
+) -> Option<GpuUpgradeRecommendation> {
+    recommend_gpu_upgrade_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        gpus,
+        backend_banner,
+    )
+}
+
+/// Detect OpenCL / missing-DLL startup failures where Eigen AVX2 CPU fallback helps.
+pub fn is_opencl_failure(message: &str, code: Option<&str>) -> bool {
+    let msg = message.to_ascii_lowercase();
+    let cd = code.unwrap_or("").to_ascii_lowercase();
+    let hay = format!("{msg} {cd}");
+    if hay.contains("cuda")
+        || hay.contains("cudnn")
+        || hay.contains("tensorrt")
+        || hay.contains("nvinfer")
+    {
+        return false;
+    }
+    [
+        "0xc0000135",
+        "-1073741515",
+        "opencl",
+        "cl_platform_not_found",
+        "clgetplatformids",
+        "clcreatecontext",
+        "no opencl",
+        "missing dll",
+    ]
+    .iter()
+    .any(|needle| hay.contains(needle))
+}
+
 /// Read-only GPU vendor classification from a marketing name
 /// ("NVIDIA GeForce RTX 4070", "Apple M2", "AMD Radeon 780M", …).
 /// Only the macOS (`system_profiler` "Chipset Model") and Windows
@@ -553,5 +632,63 @@ mod tests {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         script
+    }
+
+    #[test]
+    fn gpu_upgrade_recommendation_matrix() {
+        let nvidia = vec![gpu_device(GpuVendor::Nvidia, "NVIDIA GeForce RTX 4070".into())];
+        let apple = vec![gpu_device(GpuVendor::Apple, "Apple M2 Pro".into())];
+        let intel = vec![gpu_device(GpuVendor::Intel, "Intel Iris Xe".into())];
+
+        let rec = recommend_gpu_upgrade_for(
+            "windows",
+            "x86_64",
+            &nvidia,
+            "KataGo v1.19.0 Using OpenCL backend",
+        )
+        .expect("NVIDIA + OpenCL recommends CUDA");
+        assert_eq!(rec.current_backend, "OpenCL");
+        assert_eq!(rec.suggested_asset_id, "windows-x64-cuda");
+        assert_eq!(rec.suggested_model_id, "b11c768");
+
+        let rec_linux = recommend_gpu_upgrade_for(
+            "linux",
+            "x86_64",
+            &nvidia,
+            "KataGo v1.19.0 Using Eigen AVX2 CPU backend",
+        )
+        .expect("Linux NVIDIA + Eigen recommends CUDA");
+        assert_eq!(rec_linux.current_backend, "Eigen CPU");
+        assert_eq!(rec_linux.suggested_asset_id, "linux-x64-cuda");
+
+        assert!(recommend_gpu_upgrade_for(
+            "windows",
+            "x86_64",
+            &nvidia,
+            "KataGo v1.19.0 Using CUDA backend",
+        )
+        .is_none());
+        assert!(recommend_gpu_upgrade_for(
+            "linux",
+            "x86_64",
+            &nvidia,
+            "Using TensorRT backend",
+        )
+        .is_none());
+        assert!(recommend_gpu_upgrade_for("macos", "aarch64", &apple, "Using Metal backend").is_none());
+        assert!(recommend_gpu_upgrade_for("windows", "x86_64", &intel, "Using OpenCL backend").is_none());
+    }
+
+    #[test]
+    fn is_opencl_failure_matches_known_patterns() {
+        assert!(is_opencl_failure("missing DLL (0xC0000135)", Some("-1073741515")));
+        assert!(is_opencl_failure("OpenCL.dll not found", None));
+        assert!(is_opencl_failure("CL_PLATFORM_NOT_FOUND_KHR", None));
+        assert!(is_opencl_failure("clGetPlatformIDs failed", None));
+        assert!(is_opencl_failure("no OpenCL GPU devices", None));
+        assert!(is_opencl_failure("startup failed", Some("0xC0000135")));
+        assert!(!is_opencl_failure("connection refused", Some("1")));
+        assert!(!is_opencl_failure("model file corrupted", None));
+        assert!(!is_opencl_failure("CUDA cublas64_12.dll missing DLL (0xC0000135)", Some("-1073741515")));
     }
 }

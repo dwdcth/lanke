@@ -30,8 +30,9 @@ pub use contribute::{
     sanitize_contribute_command, write_contribute_credentials,
 };
 pub use diagnostics::{
-    GpuDevice, GpuVendor, WeightVersionError, classify_weight_version_error, detect_system_gpus,
-    probe_katago_backend, probe_llama_devices,
+    GpuDevice, GpuUpgradeRecommendation, GpuVendor, WeightVersionError,
+    classify_weight_version_error, detect_system_gpus, is_opencl_failure, probe_katago_backend,
+    probe_llama_devices, recommend_gpu_upgrade, recommend_gpu_upgrade_for,
 };
 pub use download::{
     COACH_MODEL_CATALOG, CoachModelEntry, MAX_RESOURCE_PACK_BYTES, RESOURCE_PACK_CATALOG,
@@ -47,7 +48,10 @@ pub use fox::{
     sleep_interruptible, validate_fox_chessid, validate_fox_uid,
 };
 pub use local::{
-    DiscoveredAsset, LocalProcessTransport, discover_local_binaries, discover_local_models,
+    DiscoveredAsset, LocalProcessTransport, bundled_engine_dirs, discover_local_binaries,
+    discover_local_models, find_bundled_config, find_bundled_config_in, find_bundled_human_model,
+    find_bundled_human_model_in, find_bundled_model, find_bundled_model_in,
+    resolve_default_config, resolve_default_human_model, resolve_default_model,
 };
 pub use mock::MockEngine;
 #[cfg(feature = "ogs")]

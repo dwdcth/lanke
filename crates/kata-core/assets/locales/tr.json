@@ -1616,5 +1616,15 @@
   "mn:all": "Tüm No",
   "collection:prev": "Önceki oyun",
   "collection:next": "Sonraki oyun",
-  "moves:root": "Başlangıç"
+  "moves:root": "Başlangıç",
+  "engine:backend_label": "Motor türü",
+  "gpu_tip:status_hint": "{gpu} algılandı — daha hızlı analiz için Motor Ayarları'ndan CUDA/TensorRT seçin",
+  "gpu_tip:title": "NVIDIA harici GPU algılandı: {gpu}",
+  "gpu_tip:desc": "Şu anda {backend} çalışıyor. b11c768 ile CUDA veya TensorRT hız ve gücü belirgin şekilde artırır.",
+  "gpu_tip:select_cuda": "CUDA + b11c768 seç",
+  "gpu_tip:select_trt": "TensorRT seç",
+  "gpu_tip:selected_msg": "b11c768 ile {backend} seçildi. İndirmek için aşağıdaki düğmeye tıklayın.",
+  "gpu_tip:dismiss": "Bir daha gösterme",
+  "engine_recovery:opencl_fallback_hint": "OpenCL veya gerekli DLL yüklenemedi. Tek tıkla GPU sürücüsü gerektirmeyen Eigen AVX2 CPU sürümüne geçebilirsiniz.",
+  "engine_recovery:switch_eigen_btn": "Eigen AVX2 CPU sürümüne geç"
 }

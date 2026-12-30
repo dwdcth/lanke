@@ -1616,5 +1616,15 @@
   "mn:all": "전체 수순",
   "collection:prev": "이전 대국",
   "collection:next": "다음 대국",
-  "moves:root": "시작"
+  "moves:root": "시작",
+  "engine:backend_label": "엔진 백엔드",
+  "gpu_tip:status_hint": "{gpu} 감지됨 — 엔진 설정에서 CUDA/TensorRT 가속 버전으로 전환하세요",
+  "gpu_tip:title": "NVIDIA 외장 GPU 감지: {gpu}",
+  "gpu_tip:desc": "현재 {backend} 실행 중입니다. CUDA 또는 TensorRT와 b11c768 모델로 속도와 기력을 크게 높일 수 있습니다.",
+  "gpu_tip:select_cuda": "CUDA + b11c768 선택",
+  "gpu_tip:select_trt": "TensorRT 선택",
+  "gpu_tip:selected_msg": "{backend} 및 b11c768 선택 완료. 아래 버튼으로 다운로드하세요.",
+  "gpu_tip:dismiss": "다시 보지 않기",
+  "engine_recovery:opencl_fallback_hint": "OpenCL 또는 필수 DLL 로드에 실패했습니다. GPU 드라이버가 필요 없는 Eigen AVX2 CPU 버전으로 한 번에 전환할 수 있습니다.",
+  "engine_recovery:switch_eigen_btn": "Eigen AVX2 CPU로 전환"
 }

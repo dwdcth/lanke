@@ -1616,5 +1616,15 @@
   "mn:all": "Все №",
   "collection:prev": "Пред. партия",
   "collection:next": "След. партия",
-  "moves:root": "Начало"
+  "moves:root": "Начало",
+  "engine:backend_label": "Движок",
+  "gpu_tip:status_hint": "Обнаружена {gpu} — переключитесь на CUDA/TensorRT в настройках движка",
+  "gpu_tip:title": "Обнаружена дискретная видеокарта NVIDIA: {gpu}",
+  "gpu_tip:desc": "Сейчас используется {backend}. Переход на CUDA или TensorRT с моделью b11c768 заметно ускорит анализ.",
+  "gpu_tip:select_cuda": "Выбрать CUDA + b11c768",
+  "gpu_tip:select_trt": "Выбрать TensorRT",
+  "gpu_tip:selected_msg": "Выбраны {backend} и b11c768. Нажмите кнопку ниже для загрузки.",
+  "gpu_tip:dismiss": "Больше не показывать",
+  "engine_recovery:opencl_fallback_hint": "Не удалось загрузить OpenCL или нужную DLL. Переключитесь в один клик на сборку Eigen AVX2 CPU (без драйвера GPU).",
+  "engine_recovery:switch_eigen_btn": "Перейти на Eigen AVX2 CPU"
 }

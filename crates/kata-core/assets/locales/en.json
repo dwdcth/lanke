@@ -1616,5 +1616,15 @@
   "mn:all": "All No.",
   "collection:prev": "Previous game",
   "collection:next": "Next game",
-  "moves:root": "Start"
+  "moves:root": "Start",
+  "engine:backend_label": "Engine backend",
+  "gpu_tip:status_hint": "{gpu} detected — switch to CUDA/TensorRT in Engine Settings for faster analysis",
+  "gpu_tip:title": "NVIDIA discrete GPU detected: {gpu}",
+  "gpu_tip:desc": "Currently running {backend}. Switching to CUDA or TensorRT with b11c768 significantly improves speed and strength.",
+  "gpu_tip:select_cuda": "Use CUDA + b11c768",
+  "gpu_tip:select_trt": "Use TensorRT",
+  "gpu_tip:selected_msg": "Selected {backend} with b11c768. Click the button below to download.",
+  "gpu_tip:dismiss": "Don't show again",
+  "engine_recovery:opencl_fallback_hint": "OpenCL or required DLL failed to load. You can switch to the Eigen AVX2 CPU build in one click (no GPU driver required).",
+  "engine_recovery:switch_eigen_btn": "Switch to Eigen AVX2 CPU"
 }
