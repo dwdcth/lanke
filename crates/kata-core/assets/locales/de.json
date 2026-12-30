@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "Schätz.",
   "style:l2_comeback": "Aufhol./Versp.",
   "style:l2_solidity": "Festigkeit",
-  "records:db_bundled_banner": "Integrierte Partie- & Dojo-Datenbank erkannt ({n} lokal) — unter Beibehaltung eigener Partien zusammenführen",
+  "records:db_bundled_banner": "Neuere integrierte Partie- & Dojo-Datenbank verfügbar ({n} lokal) — unter Beibehaltung Ihrer Partien und Fortschritte aktualisieren",
   "records:db_bundled_merge_btn": "Integrierte DB zusammenführen",
   "records:db_player_view_games": "Alle Partien ansehen ({n})",
-  "records:db_player_recent_games": "Letzte Partien"
+  "records:db_player_recent_games": "Letzte Partien",
+  "records:db_import_summary": "Import abgeschlossen: {inserted} neu · {dup} Duplikate · {ed} neue Ausgaben · {up} ergänzt · {skip} übersprungen"
 }

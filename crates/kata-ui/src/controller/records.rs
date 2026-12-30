@@ -275,9 +275,13 @@ impl AppController {
             self.records.db_stats = stats;
         }
         self.records.bundled_seed_available = self.records.dir_override.is_none()
-            && kata_engine::local::find_bundled_seed_db().is_some()
-            && self.records.db_stats.total_games < 10_000
-            && !db.is_bundled_seed_merged();
+            && kata_engine::local::find_bundled_seed_db().is_some_and(|bundled| {
+                let needs_initial = self.records.db_stats.total_games < 10_000
+                    && !db.is_bundled_seed_merged();
+                let needs_rev_upgrade = kata_db::read_bundled_seed_rev(&bundled)
+                    .is_some_and(|rev| db.bundled_seed_rev().as_deref() != Some(rev.as_str()));
+                needs_initial || needs_rev_upgrade
+            });
         self.records.db_players = db.list_players(&self.records.db_player_query, 150);
         self.refresh_player_analytics();
     }

@@ -186,9 +186,16 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 if let Some(rep) = ctrl.records.last_import_report.clone() {
                     let dedup = rep.dedup_raw + rep.dedup_meta_merged;
                     let skipped = rep.skipped_junk + rep.skipped_broken;
-                    let summary = format!(
-                        "+{} · dup {} · ed +{} · up +{} · skip {}",
-                        rep.inserted, dedup, rep.new_editions, rep.upgraded_partial, skipped
+                    let summary = tr_format(
+                        lang,
+                        "records:db_import_summary",
+                        &[
+                            ("inserted", FmtArg::Int(rep.inserted as i64)),
+                            ("dup", FmtArg::Int(dedup as i64)),
+                            ("ed", FmtArg::Int(rep.new_editions as i64)),
+                            ("up", FmtArg::Int(rep.upgraded_partial as i64)),
+                            ("skip", FmtArg::Int(skipped as i64)),
+                        ],
                     );
                     ui.container(
                         Style::column()
@@ -202,7 +209,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     )
                     .children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(summary).selectable().text_sm().mono().truncate();
+                            ui.text(summary).selectable().text_sm().truncate();
                             ui.spacer();
                             if ui
                                 .button(tr_ui(lang, "records:db_dismiss"))

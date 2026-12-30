@@ -4,16 +4,18 @@ set -euo pipefail
 BIN="target/aarch64-apple-darwin/release/lanke"
 OUT="dist/LanKe.app"
 DB=""
+SEED_REV=""
 AUDIT=0
 
 usage() {
     cat <<'EOF'
 Usage: scripts/package_macos_app.sh [options]
-  --bin <path>   macOS ARM64 lanke executable (default: target/aarch64-apple-darwin/release/lanke)
-  --out <path>   Target .app bundle directory (default: dist/LanKe.app)
-  --db  <path>   Optional compacted fjall DB dir to embed in Contents/Resources/db
-                 (omit to remove any stale Contents/Resources/db for a lightweight app)
-  --audit        Run audit_binary.py macos --arch arm64 on the executable
+  --bin <path>       macOS ARM64 lanke executable (default: target/aarch64-apple-darwin/release/lanke)
+  --out <path>       Target .app bundle directory (default: dist/LanKe.app)
+  --db  <path>       Optional compacted fjall DB dir to embed in Contents/Resources/db
+                     (omit to remove any stale Contents/Resources/db for a lightweight app)
+  --seed-rev <rev>   Optional revision string written to Contents/Resources/db/seed_rev
+  --audit            Run audit_binary.py macos --arch arm64 on the executable
 EOF
     exit 2
 }
@@ -33,6 +35,11 @@ while [[ $# -gt 0 ]]; do
         --db)
             [[ $# -ge 2 ]] || usage
             DB="$2"
+            shift 2
+            ;;
+        --seed-rev)
+            [[ $# -ge 2 ]] || usage
+            SEED_REV="$2"
             shift 2
             ;;
         --audit)
@@ -114,6 +121,11 @@ if [[ -n "$DB" ]]; then
     rm -rf "$DEST_DB"
     mv "$TMP_DB" "$DEST_DB"
     trap - EXIT
+
+    if [[ -n "$SEED_REV" ]]; then
+        printf '%s\n' "$SEED_REV" > "$DEST_DB/seed_rev"
+        echo "Wrote seed_rev: $SEED_REV"
+    fi
 
     echo "Bundled DB: $DB -> $DEST_DB"
 else

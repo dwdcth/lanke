@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "Оц.",
   "style:l2_comeback": "Камбек/Зрив",
   "style:l2_solidity": "Щільність",
-  "records:db_bundled_banner": "Виявлено вбудовану базу партій і задач ({n} локально) — об'єднати зі збереженням ваших партій",
+  "records:db_bundled_banner": "Доступна оновлена вбудована база ({n} партій локально) — оновити й об'єднати зі збереженням ваших партій і прогресу",
   "records:db_bundled_merge_btn": "Об'єднати базу",
   "records:db_player_view_games": "Усі партії ({n})",
-  "records:db_player_recent_games": "Останні партії"
+  "records:db_player_recent_games": "Останні партії",
+  "records:db_import_summary": "Імпорт завершено: додано {inserted} · дублів {dup} · нових версій {ed} · доповнено {up} · пропущено {skip}"
 }

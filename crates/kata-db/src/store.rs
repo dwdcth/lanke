@@ -577,6 +577,12 @@ impl GoDatabase {
             .is_some_and(|v| v.as_ref() == [1u8])
     }
 
+    pub fn bundled_seed_rev(&self) -> Option<String> {
+        let raw = self.ks_sys.get(sys_meta_key("bundled_db_seed_rev")).ok()??;
+        let s = std::str::from_utf8(&raw).ok()?.trim();
+        (!s.is_empty()).then(|| s.to_string())
+    }
+
     pub fn mark_legacy_migrated(&self) -> DbResult<()> {
         let _g = self.lock_write();
         self.ks_sys
@@ -3239,11 +3245,18 @@ fn merge_missing_meta(meta: &mut GameMeta, pg: &PreparedGame) {
     }
 }
 
+/// Read the optional revision stamp from `<bundled_dir>/seed_rev`.
+pub fn read_bundled_seed_rev(bundled_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(bundled_dir.join("seed_rev")).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 fn copy_db_tree_no_locks(src: &Path, dst: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "lock" || name == ".lanke.lock" {
+        if name == "lock" || name == ".lanke.lock" || name == "seed_rev" {
             continue;
         }
         let ft = entry.file_type()?;
@@ -3345,6 +3358,13 @@ pub fn seed_db_from_bundle_if_empty(target_dir: &Path, bundled_dir: &Path) -> Db
         let _ = std::fs::remove_dir_all(&backup);
     }
 
+    if let Some(rev) = read_bundled_seed_rev(bundled_dir) {
+        let db = GoDatabase::open(target_dir)?;
+        db.ks_sys
+            .insert(sys_meta_key("bundled_db_seed_rev"), rev.as_bytes())?;
+        db.persist()?;
+    }
+
     Ok(true)
 }
 
@@ -3413,6 +3433,10 @@ pub fn merge_user_db_onto_bundled(
         let db = GoDatabase::open(target_dir)?;
         db.ks_sys
             .insert(sys_meta_key("bundled_db_merged_v1"), [1u8])?;
+        if let Some(rev) = read_bundled_seed_rev(bundled_dir) {
+            db.ks_sys
+                .insert(sys_meta_key("bundled_db_seed_rev"), rev.as_bytes())?;
+        }
         let st = db.stats()?;
         db.persist()?;
         return Ok(MergeBundledReport {
@@ -3442,8 +3466,17 @@ pub fn merge_user_db_onto_bundled(
         let old_db = GoDatabase::open(target_dir)?;
         let new_db = GoDatabase::open(&staging)?;
 
+        let bundled_coll_names: HashSet<String> = new_db
+            .list_collections()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        let mut old_bundled_cids: HashSet<u32> = HashSet::new();
         let mut coll_map: HashMap<u32, u32> = HashMap::new();
         for c in old_db.list_collections() {
+            if bundled_coll_names.contains(&c.name) {
+                old_bundled_cids.insert(c.id);
+            }
             let new_cid = new_db.create_or_get_collection(&c.name, c.kind)?;
             coll_map.insert(c.id, new_cid);
         }
@@ -3457,6 +3490,18 @@ pub fn merge_user_db_onto_bundled(
             .collect();
 
         for meta in old_metas {
+            // Skip unmodified games originating solely from a previous bundled revision:
+            // O(1) fast upgrade and prevents stale corrupted r1 names from re-entering r2.
+            let is_unmodified_bundled = !meta.collections.is_empty()
+                && meta
+                    .collections
+                    .iter()
+                    .all(|cid| old_bundled_cids.contains(cid))
+                && (meta.flags & (FLAG_HAS_COACH | FLAG_AI_ANALYZED | FLAG_HAS_I18N | FLAG_TRASHED))
+                    == 0;
+            if is_unmodified_bundled {
+                continue;
+            }
             let editions = old_db.list_editions(meta.game_id)?;
             let mut target_gid: Option<u64> = None;
             let mut linked_cids: HashSet<u32> = HashSet::new();
@@ -3542,8 +3587,17 @@ pub fn merge_user_db_onto_bundled(
             }
         }
 
+        let bundled_pack_names: HashSet<String> = new_db
+            .list_dojo_packs()?
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        let mut old_bundled_pack_ids: HashSet<u32> = HashSet::new();
         let mut pack_map: HashMap<u32, u32> = HashMap::new();
         for p in old_db.list_dojo_packs()? {
+            if bundled_pack_names.contains(&p.name) {
+                old_bundled_pack_ids.insert(p.id);
+            }
             let new_pid = new_db.create_or_get_dojo_pack(&p.name, p.ai_judge_only)?;
             pack_map.insert(p.id, new_pid);
         }
@@ -3554,11 +3608,14 @@ pub fn merge_user_db_onto_bundled(
             let Ok(stored) = postcard::from_bytes::<crate::schema::StoredDojoProblem>(&v) else {
                 continue;
             };
+            let has_srs = stored.problem.srs.reps > 0 || stored.problem.srs.lapses > 0;
+            if old_bundled_pack_ids.contains(&stored.pack_id) && !has_srs {
+                continue;
+            }
             let mapped_pid = match pack_map.get(&stored.pack_id).copied() {
                 Some(pid) => pid,
                 None => new_db.create_or_get_dojo_pack("Imported", stored.ai_judge_only)?,
             };
-            let has_srs = stored.problem.srs.reps > 0 || stored.problem.srs.lapses > 0;
             match new_db.ingest_dojo_problem(
                 mapped_pid,
                 stored.problem.clone(),
@@ -3586,6 +3643,11 @@ pub fn merge_user_db_onto_bundled(
         new_db
             .ks_sys
             .insert(sys_meta_key("bundled_db_merged_v1"), [1u8])?;
+        if let Some(rev) = read_bundled_seed_rev(bundled_dir) {
+            new_db
+                .ks_sys
+                .insert(sys_meta_key("bundled_db_seed_rev"), rev.as_bytes())?;
+        }
         let st = new_db.stats()?;
         new_db.persist()?;
         drop(new_db);

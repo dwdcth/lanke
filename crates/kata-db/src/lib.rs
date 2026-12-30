@@ -55,7 +55,7 @@ pub use schema::{
 };
 pub use store::{
     GoDatabase, IngestOutcome, MergeBundledReport, PreparedGame, merge_user_db_onto_bundled,
-    seed_db_from_bundle_if_empty,
+    read_bundled_seed_rev, seed_db_from_bundle_if_empty,
 };
 pub use style::{classify_opening, extract_l1_style_and_opening};
 pub use translation::{

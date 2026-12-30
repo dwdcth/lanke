@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "Est.",
   "style:l2_comeback": "Renvers./Perdu",
   "style:l2_solidity": "Solidité",
-  "records:db_bundled_banner": "Base intégrée détectée ({n} parties locales) — fusionner en conservant vos parties existantes",
+  "records:db_bundled_banner": "Nouvelle base intégrée disponible ({n} parties locales) — mettre à jour et fusionner en conservant vos parties et progrès",
   "records:db_bundled_merge_btn": "Fusionner la base",
   "records:db_player_view_games": "Voir toutes les parties ({n})",
-  "records:db_player_recent_games": "Parties récentes"
+  "records:db_player_recent_games": "Parties récentes",
+  "records:db_import_summary": "Import terminé : {inserted} ajoutées · {dup} doublons · {ed} nouvelles éditions · {up} complétées · {skip} ignorées"
 }

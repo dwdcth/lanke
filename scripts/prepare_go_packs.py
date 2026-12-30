@@ -17,9 +17,11 @@ Stdlib-only Python 3. Never modifies files inside --src.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 import io
 import json
+import math
 import os
 import random
 import re
@@ -288,6 +290,64 @@ def _count_valid_utf8_multibyte(data: bytes) -> Tuple[int, int, int]:
     return seqs, valid_bytes, non_ascii
 
 
+def _count_cp1252_damaged_utf8(data: bytes) -> Tuple[int, int]:
+    """Count unmistakable CP1252-damaged UTF-8 sequences where bytes in
+    {0x81, 0x8D, 0x8F, 0x90, 0x9D} were turned into '?' (0x3F).
+    """
+    n = len(data)
+    i = 0
+    dmg_seqs = 0
+    dmg_bytes = 0
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            i += 1
+            continue
+        if 0xC2 <= b <= 0xDF and i + 1 < n:
+            b1 = data[i + 1]
+            if 0x80 <= b1 <= 0xBF:
+                i += 2
+                continue
+            if b1 == 0x3F:
+                dmg_seqs += 1
+                dmg_bytes += 2
+                i += 2
+                continue
+        elif 0xE0 <= b <= 0xEF and i + 2 < n:
+            b1, b2 = data[i + 1], data[i + 2]
+            if (
+                0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+                and not (b == 0xE0 and b1 < 0xA0)
+                and not (b == 0xED and b1 >= 0xA0)
+            ):
+                i += 3
+                continue
+            if (
+                (b1 == 0x3F or b2 == 0x3F)
+                and (b1 == 0x3F or 0x80 <= b1 <= 0xBF)
+                and (b2 == 0x3F or 0x80 <= b2 <= 0xBF)
+                and _valid_3byte_cands(b, b1, b2)
+            ):
+                dmg_seqs += 1
+                dmg_bytes += 3 if (b1 == 0x3F and b2 == 0x3F) else 2
+                i += 3
+                continue
+        elif 0xF0 <= b <= 0xF4 and i + 3 < n:
+            b1, b2, b3 = data[i + 1], data[i + 2], data[i + 3]
+            if (
+                0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+                and 0x80 <= b3 <= 0xBF
+                and not (b == 0xF0 and b1 < 0x90)
+                and not (b == 0xF4 and b1 >= 0x90)
+            ):
+                i += 4
+                continue
+        i += 1
+    return dmg_seqs, dmg_bytes
+
+
 def find_root_ca_label(data: bytes) -> Optional[str]:
     """Scan root node bytes (skipping [...] values) for CA[...]."""
     n = len(data)
@@ -402,7 +462,440 @@ def try_repair_double_utf8(text: str) -> Tuple[str, bool]:
     return text, False
 
 
-def decode_bytes_robust(data: bytes) -> Tuple[str, str]:
+_CP1252_UNDEF = (0x81, 0x8D, 0x8F, 0x90, 0x9D)
+
+_CURATED_GO_PHRASES: List[str] = [
+    # High-frequency FoxWQ / pro handles & damaged names
+    "绝艺指导B", "绝艺指导C", "绝艺指导A", "绝艺指导D", "绝艺指导棋", "绝艺指导", "绝艺",
+    "王元均", "陳威廷", "陈威廷", "楊博崴", "杨博崴", "潘文君", "夏文君",
+    "单身情歌", "白胡子老道", "隐忍黑衣人", "七杀", "我是小秋语", "柯洁",
+    "吴楷", "秋天的老虎", "时间管理", "永恒的荣耀", "娱乐版围棋", "古力",
+    "杨鼎新", "李赫", "李维清", "李轩豪", "李钦诚", "唐韦星", "下手要狠",
+    "勝負師", "胜负师", "江维杰", "才露尖尖角", "周睿羊", "杜阳",
+    "龍星無敵", "龙星无敌", "疯癫闪电", "瘋狂閃電", "疯狂闪电", "传说的小木木",
+    "醉卧江东", "秋日私语", "小木木", "白胡子", "黑衣人", "妙萱", "妙手", "妙花",
+    "协鑫集成", "瘋狂閃現", "疯狂闪现", "曾经年少", "田园思思", "大姐姐",
+    "柁嘉熹", "古灵益", "胡子豪", "藤泽里菜", "李翔宇", "曹又尹", "朱骏寰",
+    "김지석", "이세돌", "변상일", "박영훈", "강동윤", "멜로디스",
+    "俩大海归来", "多远的未来", "自私基因", "孔子和老子", "横刀向我笑",
+    "专研野狐", "我想静静了", "鹏城小霸王", "鹿城小霸王", "大白菜", "小虎18",
+    "野狐职业", "野狐围棋", "野狐", "职业棋手精英赛", "职业棋手", "利民杯",
+    "女子棋圣战", "棋圣战", "围甲联赛", "半决赛", "双败淘汰", "星锐战",
+    # Common Go & commentary words / phrases
+    "围棋TV网", "围棋TV", "挑战你", "我来挑战", "农民挑战", "紧张计算",
+    "星锐战第", "双败淘汰赛", "业余棋手", "围棋", "职业", "业余",
+    "棋圣", "名人", "天元", "王座", "十段", "本因坊", "棋王",
+    "春兰杯", "应氏杯", "三星杯", "梦百合", "农心杯", "百灵杯", "新奥杯", "阿含桐山杯",
+    "天元战", "名人战", "围甲", "女子围甲", "少儿围棋", "精英赛",
+    "其实", "真的", "确实", "已经", "不可", "可以", "变化", "只能", "应该", "所以",
+    "问题", "简单", "开始", "结果", "没有", "比较", "明显", "局面", "形势", "地方",
+    "机会", "这里", "这样", "这个", "那个", "为什么", "但是", "如果", "还是", "觉得",
+    "感觉", "可能", "一下", "一点", "一般", "一直", "一样", "之后", "之前", "以为",
+    "因为", "现在", "时候", "的话", "不是", "不会", "不能", "只是", "不过", "而且",
+    "或者", "还有", "并且", "那么", "这么", "怎么", "什么", "自己", "对方", "黑棋",
+    "白棋", "黑子", "白子", "里面", "外面", "上面", "下面", "左上角", "右上角",
+    "左下角", "右下角", "左边", "右边", "上边", "下边", "中间", "中央", "死棋",
+    "活棋", "死活", "定式", "布局", "官子", "中盘", "先手", "后手", "笑话", "讲棋",
+    "讲解", "老师", "大棋", "大战", "带走", "农民", "实在", "少的", "可怜", "会填",
+    "填劫", "还摆", "来摆", "能带", "有点", "一些", "那里", "大家", "知道", "明白",
+    "发现", "处理", "厉害", "不错", "太大", "太小", "太狠", "亏了", "赚了", "崩了",
+    "凉了", "赢了", "输了", "好棋", "恶手", "缓手", "俗手", "过分", "无理", "紧气",
+    "眼位", "味道", "厚薄", "效率", "平衡", "实空", "实地", "外势", "模样", "劫材",
+    "劫争", "收官", "半目", "一目", "两目", "小目", "星位", "三三", "高目", "目外",
+    "对杀", "屠龙", "治孤", "打入", "侵消", "腾挪", "弃子", "转换", "定型", "脱先",
+    "手筋", "还欠", "欠个", "可能", "工匠精神", "黑棋有", "白棋还", "前辈讲解",
+    "真有", "真的", "先手", "掉", "粘、", "扳、", "虎、", "、粘", "、虎",
+]
+
+
+def _char_encoding_prior(ch: str) -> float:
+    cp = ord(ch)
+    if cp < 128:
+        return 0.0
+    if ch in "、。，！？：「」『』【】（）…—·；：":
+        return 2.5
+    if 0xAC00 <= cp <= 0xD7AF or 0x3040 <= cp <= 0x30FF:
+        return 3.0
+    try:
+        ch.encode("gb2312")
+        return 4.0
+    except UnicodeEncodeError:
+        pass
+    try:
+        ch.encode("big5")
+        return 2.0
+    except UnicodeEncodeError:
+        pass
+    if 0x4E00 <= cp <= 0x9FFF:
+        return -1.5
+    return -3.0
+
+
+class CjkLanguageModel:
+    """Lightweight stdlib-only CJK unigram/bigram/phrase LM for repairing
+    Windows-1252-corrupted UTF-8 bytes ({0x81, 0x8D, 0x8F, 0x90, 0x9D} -> '?').
+    """
+
+    def __init__(self) -> None:
+        self.uni: Counter[str] = Counter()
+        self.bi: Counter[str] = Counter()
+        self.phrases: Dict[str, int] = {}
+        self.phrases_by_len: Dict[int, List[str]] = {}
+        self._finalized = False
+        self._char_prior_cache: Dict[str, float] = {}
+
+    def add_text(self, text: str, weight: int = 1) -> None:
+        if not text:
+            return
+        prev = ""
+        for ch in text:
+            if ord(ch) >= 128 or ch.isalnum():
+                self.uni[ch] += weight
+                if prev:
+                    self.bi[prev + ch] += weight
+                prev = ch
+            else:
+                prev = ""
+
+    def add_phrase(self, phrase: str, weight: int = 50) -> None:
+        s = phrase.strip()
+        if len(s) < 2 or len(s) > 12 or "\ufffd" in s or "?" in s:
+            return
+        if not any(ord(c) >= 128 for c in s):
+            return
+        self.phrases[s] = self.phrases.get(s, 0) + weight
+        self.add_text(s, weight=max(2, weight // 10))
+        self._finalized = False
+
+    def seed_defaults(self, repo_root: Optional[Path] = None) -> None:
+        for ph in _CURATED_GO_PHRASES:
+            self.add_phrase(ph, weight=120)
+        if repo_root is None:
+            repo_root = Path(__file__).resolve().parent.parent
+        sp = repo_root / "crates" / "kata-db" / "src" / "seed_players.rs"
+        if sp.is_file():
+            try:
+                content = sp.read_text(encoding="utf-8", errors="ignore")
+                for m in re.finditer(r'"([^"\\]{2,12})"', content):
+                    s = m.group(1)
+                    if any(0x4E00 <= ord(c) <= 0x9FFF or 0xAC00 <= ord(c) <= 0xD7AF for c in s):
+                        self.add_phrase(s, weight=200)
+            except OSError:
+                pass
+
+    def train_from_directory(self, dir_path: Path, max_files: int = 12000) -> None:
+        if not dir_path.is_dir():
+            return
+        prop_re = re.compile(rb"(?:PB|PW|GN|EV)\[([^\]]*)\]")
+        cjk_run_re = re.compile(r"[\u3000-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]{2,}")
+        seen = 0
+        for p in dir_path.rglob("*.sgf"):
+            if seen >= max_files:
+                break
+            seen += 1
+            try:
+                raw = p.read_bytes()
+            except OSError:
+                continue
+            for m in prop_re.finditer(raw):
+                val = m.group(1)
+                if b"?" in val:
+                    continue
+                try:
+                    s = val.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    continue
+                if 2 <= len(s) <= 12 and any(ord(c) >= 128 for c in s):
+                    self.add_phrase(s, weight=20)
+            # Also learn clean CJK unigrams/bigrams from valid UTF-8 chunks.
+            for chunk in raw.split(b"?"):
+                try:
+                    txt = chunk.decode("utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for rm in cjk_run_re.finditer(txt):
+                    self.add_text(rm.group(0), weight=1)
+
+    def train_from_zip(self, zp: Path, max_entries: int = 8000) -> None:
+        if not zp.is_file():
+            return
+        prop_re = re.compile(rb"(?:PB|PW|GN|EV)\[([^\]]*)\]")
+        cjk_run_re = re.compile(r"[\u3000-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]{2,}")
+        try:
+            with zipfile.ZipFile(zp) as zf:
+                for idx, info in enumerate(zf.infolist()):
+                    if idx >= max_entries:
+                        break
+                    if not info.filename.lower().endswith(".sgf"):
+                        continue
+                    try:
+                        raw = zf.read(info)
+                    except Exception:
+                        continue
+                    if b"\xef\xbf\xbd" in raw:
+                        continue
+                    for m in prop_re.finditer(raw):
+                        try:
+                            s = m.group(1).decode("utf-8").strip()
+                        except UnicodeDecodeError:
+                            continue
+                        if 2 <= len(s) <= 12 and any(ord(c) >= 128 for c in s):
+                            self.add_phrase(s, weight=15)
+                    if idx < 2000:
+                        txt = raw.decode("utf-8", errors="ignore")
+                        for rm in cjk_run_re.finditer(txt):
+                            self.add_text(rm.group(0), weight=1)
+        except Exception:
+            pass
+
+    def finalize(self) -> None:
+        if self._finalized:
+            return
+        by_len: Dict[int, List[str]] = {}
+        for ph in sorted(self.phrases.keys(), key=lambda s: (-len(s), -self.phrases[s])):
+            by_len.setdefault(len(ph), []).append(ph)
+        self.phrases_by_len = by_len
+        self._finalized = True
+
+    def prior(self, ch: str) -> float:
+        cached = self._char_prior_cache.get(ch)
+        if cached is not None:
+            return cached
+        val = _char_encoding_prior(ch) + 1.2 * math.log1p(self.uni.get(ch, 0))
+        self._char_prior_cache[ch] = val
+        return val
+
+    def bi_score(self, a: str, b: str) -> float:
+        if not a or not b:
+            return 0.0
+        cnt = self.bi.get(a + b, 0)
+        return 2.4 * math.log1p(cnt) if cnt else 0.0
+
+    def phrase_match_tokens(self, tokens: List[Tuple[bool, List[str]]]) -> List[Optional[str]]:
+        """Greedily match highest-weight known phrases covering damaged positions."""
+        self.finalize()
+        n = len(tokens)
+        locked: List[Optional[str]] = [None] * n
+        damaged_indices = [i for i, (is_dmg, _) in enumerate(tokens) if is_dmg]
+        if not damaged_indices:
+            return locked
+
+        # Precompute candidate sets for fast matching.
+        cand_sets = [set(cands) for _, cands in tokens]
+        max_len = min(10, n)
+        # Try longest phrases first, matching only windows that overlap a damaged token.
+        candidates_found: List[Tuple[float, int, str]] = []
+        for plen in range(max_len, 1, -1):
+            plist = self.phrases_by_len.get(plen)
+            if not plist:
+                continue
+            for start in range(0, n - plen + 1):
+                if not any(tokens[start + k][0] for k in range(plen)):
+                    continue
+                for ph in plist:
+                    ok = True
+                    for k, pch in enumerate(ph):
+                        if pch not in cand_sets[start + k]:
+                            ok = False
+                            break
+                    if ok:
+                        score = 10.0 * plen + 2.0 * math.log1p(self.phrases[ph])
+                        # Slight boost if fixed chars anchor the match.
+                        fixed_hits = sum(1 for k in range(plen) if not tokens[start + k][0])
+                        score += 6.0 * fixed_hits
+                        candidates_found.append((score, start, ph))
+
+        candidates_found.sort(key=lambda x: -x[0])
+        for _score, start, ph in candidates_found:
+            # Apply only where no conflicting lock exists and at least one damaged slot is unlocked.
+            conflict = False
+            fills_new = False
+            for k, pch in enumerate(ph):
+                lk = locked[start + k]
+                if lk is not None and lk != pch:
+                    conflict = True
+                    break
+                if tokens[start + k][0] and lk is None:
+                    fills_new = True
+            if not conflict and fills_new:
+                for k, pch in enumerate(ph):
+                    if tokens[start + k][0]:
+                        locked[start + k] = pch
+        return locked
+
+    def restore_span(self, tokens: List[Tuple[bool, List[str]]]) -> str:
+        """Restore a list of (is_damaged, candidates) tokens using phrase locking + Viterbi DP."""
+        if not tokens:
+            return ""
+        if not any(is_dmg for is_dmg, _ in tokens):
+            return "".join(cands[0] for _, cands in tokens)
+
+        locked = self.phrase_match_tokens(tokens)
+        n = len(tokens)
+        eff_cands: List[List[str]] = []
+        for i, (_is_dmg, cands) in enumerate(tokens):
+            lk = locked[i]
+            if lk is not None:
+                eff_cands.append([lk])
+            else:
+                eff_cands.append(cands)
+
+        # Viterbi DP over bigram transitions + character prior.
+        dp: List[Dict[str, float]] = []
+        back: List[Dict[str, str]] = []
+        first_scores = {c: self.prior(c) for c in eff_cands[0]}
+        dp.append(first_scores)
+        back.append({})
+        for i in range(1, n):
+            cur_dp: Dict[str, float] = {}
+            cur_back: Dict[str, str] = {}
+            prev_dp = dp[i - 1]
+            for c in eff_cands[i]:
+                pr = self.prior(c)
+                best_sc = -1e18
+                best_pc = eff_cands[i - 1][0]
+                for pc, psc in prev_dp.items():
+                    sc = psc + pr + self.bi_score(pc, c)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_pc = pc
+                cur_dp[c] = best_sc
+                cur_back[c] = best_pc
+            dp.append(cur_dp)
+            back.append(cur_back)
+
+        last_ch = max(dp[-1].items(), key=lambda kv: kv[1])[0]
+        out = [last_ch]
+        for i in range(n - 1, 0, -1):
+            last_ch = back[i][last_ch]
+            out.append(last_ch)
+        out.reverse()
+        return "".join(out)
+
+
+_DEFAULT_LM: Optional[CjkLanguageModel] = None
+
+
+def _get_default_lm() -> CjkLanguageModel:
+    global _DEFAULT_LM
+    if _DEFAULT_LM is None:
+        lm = CjkLanguageModel()
+        lm.seed_defaults()
+        lm.finalize()
+        _DEFAULT_LM = lm
+    return _DEFAULT_LM
+
+
+def _valid_3byte_cands(b0: int, b1: int, b2: int) -> List[str]:
+    c1s = _CP1252_UNDEF if b1 == 0x3F else (b1,)
+    c2s = _CP1252_UNDEF if b2 == 0x3F else (b2,)
+    out: List[str] = []
+    for c1 in c1s:
+        if not (0x80 <= c1 <= 0xBF):
+            continue
+        if (b0 == 0xE0 and c1 < 0xA0) or (b0 == 0xED and c1 >= 0xA0):
+            continue
+        for c2 in c2s:
+            if not (0x80 <= c2 <= 0xBF):
+                continue
+            try:
+                ch = bytes([b0, c1, c2]).decode("utf-8")
+                out.append(ch)
+            except UnicodeDecodeError:
+                pass
+    return out
+
+
+def _valid_2byte_cands(b0: int, b1: int) -> List[str]:
+    c1s = _CP1252_UNDEF if b1 == 0x3F else (b1,)
+    out: List[str] = []
+    for c1 in c1s:
+        if 0x80 <= c1 <= 0xBF:
+            try:
+                out.append(bytes([b0, c1]).decode("utf-8"))
+            except UnicodeDecodeError:
+                pass
+    return out
+
+
+def repair_cp1252_damaged_utf8(data: bytes, lm: Optional[CjkLanguageModel] = None) -> str:
+    """Restore CP1252-damaged UTF-8 bytes ({0x81, 0x8D, 0x8F, 0x90, 0x9D} -> '?')
+    without ever altering legitimate ASCII '?' or valid UTF-8 characters.
+    """
+    if lm is None:
+        lm = _get_default_lm()
+    n = len(data)
+    i = 0
+    chunks: List[str] = []
+    span: List[Tuple[bool, List[str]]] = []
+
+    def flush_span() -> None:
+        if span:
+            chunks.append(lm.restore_span(span))
+            span.clear()
+
+    def is_delim_ascii(b: int) -> bool:
+        return b in (0x5B, 0x5D, 0x3B, 0x28, 0x29, 0x0A, 0x0D, 0x09, 0x20, 0x2F, 0x5C, 0x2C, 0x3A)
+
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            if is_delim_ascii(b):
+                flush_span()
+                chunks.append(chr(b))
+            else:
+                span.append((False, [chr(b)]))
+            i += 1
+            continue
+        if 0xC2 <= b <= 0xDF and i + 1 < n:
+            b1 = data[i + 1]
+            if 0x80 <= b1 <= 0xBF:
+                span.append((False, [data[i : i + 2].decode("utf-8")]))
+                i += 2
+                continue
+            if b1 == 0x3F:
+                cands = _valid_2byte_cands(b, b1)
+                if cands:
+                    span.append((True, cands))
+                    i += 2
+                    continue
+        elif 0xE0 <= b <= 0xEF and i + 2 < n:
+            b1, b2 = data[i + 1], data[i + 2]
+            if (
+                0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+                and not (b == 0xE0 and b1 < 0xA0)
+                and not (b == 0xED and b1 >= 0xA0)
+            ):
+                span.append((False, [data[i : i + 3].decode("utf-8")]))
+                i += 3
+                continue
+            if (b1 == 0x3F or b2 == 0x3F) and (b1 == 0x3F or 0x80 <= b1 <= 0xBF) and (b2 == 0x3F or 0x80 <= b2 <= 0xBF):
+                cands = _valid_3byte_cands(b, b1, b2)
+                if cands:
+                    span.append((True, cands))
+                    i += 3
+                    continue
+        elif 0xF0 <= b <= 0xF4 and i + 3 < n:
+            b1, b2, b3 = data[i + 1], data[i + 2], data[i + 3]
+            if (
+                0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+                and 0x80 <= b3 <= 0xBF
+                and not (b == 0xF0 and b1 < 0x90)
+                and not (b == 0xF4 and b1 >= 0x90)
+            ):
+                span.append((False, [data[i : i + 4].decode("utf-8")]))
+                i += 4
+                continue
+        # Stray invalid byte (unrecoverable)
+        flush_span()
+        i += 1
+    flush_span()
+    return "".join(chunks)
+
+
+def decode_bytes_robust(data: bytes, lm: Optional[CjkLanguageModel] = None) -> Tuple[str, str]:
     """
     Decode raw bytes into UTF-8 text.
     Returns (text, repair_tag) where repair_tag is one of:
@@ -445,8 +938,12 @@ def decode_bytes_robust(data: bytes) -> Tuple[str, str]:
 
     # 4. Damaged UTF-8 rescue (foxwq CP1252-corrupted UTF-8 where 0x81..0x9D became '?')
     seqs, valid_mb_bytes, non_ascii = _count_valid_utf8_multibyte(data)
-    if seqs >= 4 and non_ascii > 0 and (valid_mb_bytes / non_ascii) >= 0.72:
-        text = data.decode("utf-8", errors="replace")
+    dmg_seqs, dmg_non_ascii = _count_cp1252_damaged_utf8(data)
+    if non_ascii > 0 and (
+        (dmg_seqs >= 1 and (valid_mb_bytes + dmg_non_ascii) / non_ascii >= 0.72)
+        or (seqs >= 4 and (valid_mb_bytes / non_ascii) >= 0.72)
+    ):
+        text = repair_cp1252_damaged_utf8(data, lm=lm)
         return text, "damaged_utf8"
 
     # 5. Candidate CJK scoring (prefer clean zero-error decode with real CJK glyphs)
@@ -1092,6 +1589,14 @@ def cmd_prepare(src_root: Path, out_root: Path) -> None:
     # 5. personal_use_only/records: foxwq_pro_10k
     p_fox = src_root / "01_棋谱库_records/personal_use_only/foxwq_pro_10k"
     if p_fox.is_dir():
+        lm = CjkLanguageModel()
+        lm.seed_defaults()
+        lm.train_from_directory(p_fox, max_files=12000)
+        lm.train_from_zip(out_root / "open_license/records/cwi_games.zip", max_entries=4000)
+        lm.train_from_zip(out_root / "open_license/records/lucidtree_pro_23k.zip", max_entries=4000)
+        lm.finalize()
+        global _DEFAULT_LM
+        _DEFAULT_LM = lm
         st = PackStats("foxwq_pro_10k", "personal_use_only", "records")
         zp, zf = make_zip(st.tier, st.category, "foxwq_pro_10k.zip")
         with zf:

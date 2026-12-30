@@ -669,3 +669,90 @@ fn merge_user_db_onto_bundled_preserves_user_games_and_extensions() {
     assert_eq!(coach.as_deref(), Some(br#"{"summary":"good"}"#.as_slice()));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn merge_user_db_onto_bundled_upgrades_revision_and_drops_old_bundled_mojibake() {
+    let root = temp_dir("merge_rev");
+    let r1 = root.join("bundled_r1");
+    {
+        let db = GoDatabase::open(&r1).unwrap();
+        let bc = db.create_or_get_collection("ProGames", CollectionKind::Book).unwrap();
+        let bad = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[\u{FFFD}?艺指导B]PW[AlphaGo];B[pd];W[dd];B[pp];W[dp])";
+        assert!(matches!(
+            db.ingest_game(prep(bad, "bad.sgf"), Some(bc)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        let pid = db.create_or_get_dojo_pack("BundledDojo", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("bd1", 2, 2), false).unwrap().is_some());
+        db.compact().unwrap();
+    }
+
+    let user_dir = root.join("user_db");
+    assert!(seed_db_from_bundle_if_empty(&user_dir, &r1).unwrap());
+    {
+        let db = GoDatabase::open(&user_dir).unwrap();
+        let uc = db.create_or_get_collection("MyCustom", CollectionKind::UserFolder).unwrap();
+        let ug = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[UserA]PW[UserB];B[cp];W[ep];B[eq];W[dq];B[fq];W[fp])";
+        let IngestOutcome::Inserted(ugid) =
+            db.ingest_game(prep(ug, "u1.sgf"), Some(uc)).unwrap()
+        else {
+            panic!("expected user insert");
+        };
+        assert!(db.put_game_coach_json(ugid, br#"{"ok":true}"#).unwrap());
+        let srs = SrsCard {
+            reps: 2,
+            ..SrsCard::default()
+        };
+        db.update_dojo_srs(1, srs).unwrap();
+        db.persist().unwrap();
+    }
+
+    let r2 = root.join("bundled_r2");
+    {
+        let db = GoDatabase::open(&r2).unwrap();
+        let bc = db.create_or_get_collection("ProGames", CollectionKind::Book).unwrap();
+        let clean = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[绝艺指导B]PW[AlphaGo];B[pd];W[dd];B[pp];W[dp])";
+        assert!(matches!(
+            db.ingest_game(prep(clean, "clean.sgf"), Some(bc)).unwrap(),
+            IngestOutcome::Inserted(_)
+        ));
+        let pid = db.create_or_get_dojo_pack("BundledDojo", false).unwrap();
+        assert!(db.ingest_dojo_problem(pid, sample_dojo("bd1", 2, 2), false).unwrap().is_some());
+        db.compact().unwrap();
+    }
+    std::fs::write(r2.join("seed_rev"), "r2\n").unwrap();
+
+    let rep = merge_user_db_onto_bundled(&user_dir, &r2).unwrap();
+    assert_eq!(rep.preserved_games, 1);
+    assert_eq!(rep.preserved_dojo, 0);
+    assert_eq!(rep.total_games, 2);
+    assert_eq!(rep.total_dojo, 1);
+
+    let upgraded = GoDatabase::open(&user_dir).unwrap();
+    assert_eq!(upgraded.bundled_seed_rev().as_deref(), Some("r2"));
+    assert!(upgraded.list_players("\u{FFFD}", 50).is_empty());
+    // "绝艺指导B" intentionally folds into seed entity #106 "绝艺" (FineArt).
+    assert!(
+        upgraded
+            .list_players("绝艺", 10)
+            .iter()
+            .any(|p| p.entity.player_id == 106 && p.entity.canonical_name == "绝艺" && p.game_count == 1)
+    );
+    let user_items = upgraded
+        .list_games(&GameQuery {
+            text: "UserA".into(),
+            limit: 10,
+            ..GameQuery::default()
+        })
+        .unwrap();
+    assert_eq!(user_items.len(), 1);
+    assert_eq!(
+        upgraded
+            .get_game_coach_json(user_items[0].meta.game_id)
+            .unwrap()
+            .as_deref(),
+        Some(br#"{"ok":true}"#.as_slice())
+    );
+    assert_eq!(upgraded.get_dojo_problem(1).unwrap().unwrap().problem.srs.reps, 2);
+    let _ = std::fs::remove_dir_all(&root);
+}

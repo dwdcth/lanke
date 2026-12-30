@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "估測",
   "style:l2_comeback": "逆轉/被翻",
   "style:l2_solidity": "定型度",
-  "records:db_bundled_banner": "偵測到應用內建棋譜與題庫資料包（目前資料庫僅 {n} 局），可一鍵合併並保留現有棋譜",
+  "records:db_bundled_banner": "偵測到新版內建棋譜與題庫資料包（目前 {n} 局），可一鍵更新合併並保留自建棋譜與進度",
   "records:db_bundled_merge_btn": "一鍵合併內建庫",
   "records:db_player_view_games": "查看全部對局 ({n})",
-  "records:db_player_recent_games": "最近對局"
+  "records:db_player_recent_games": "最近對局",
+  "records:db_import_summary": "匯入完成：新增 {inserted} 局 · 已去重 {dup} 局 · 新解說版 {ed} · 補全殘譜 {up} · 跳過 {skip}"
 }

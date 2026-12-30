@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "Est.",
   "style:l2_comeback": "Comeback/Blown",
   "style:l2_solidity": "Solidity",
-  "records:db_bundled_banner": "Bundled game & dojo database detected ({n} games locally) — merge while keeping your existing games",
+  "records:db_bundled_banner": "Newer bundled game & dojo database available ({n} games locally) — update & merge while keeping your games and progress",
   "records:db_bundled_merge_btn": "Merge Bundled DB",
   "records:db_player_view_games": "View All Games ({n})",
-  "records:db_player_recent_games": "Recent Games"
+  "records:db_player_recent_games": "Recent Games",
+  "records:db_import_summary": "Import complete: {inserted} added · {dup} duplicates · {ed} new editions · {up} upgraded · {skip} skipped"
 }

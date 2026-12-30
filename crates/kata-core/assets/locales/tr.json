@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "Tahm.",
   "style:l2_comeback": "Geri Dön./Kayıp",
   "style:l2_solidity": "Kesinlik",
-  "records:db_bundled_banner": "Yerleşik oyun ve dojo veritabanı algılandı (yerelde {n} oyun) — mevcut oyunlarınızı koruyarak birleştirin",
+  "records:db_bundled_banner": "Yeni yerleşik oyun ve dojo veritabanı mevcut (yerelde {n} oyun) — oyunlarınızı ve ilerlemenizi koruyarak güncelleyin",
   "records:db_bundled_merge_btn": "Yerleşik DB'yi Birleştir",
   "records:db_player_view_games": "Tüm Oyunları Gör ({n})",
-  "records:db_player_recent_games": "Son Oyunlar"
+  "records:db_player_recent_games": "Son Oyunlar",
+  "records:db_import_summary": "İçe aktarma tamamlandı: {inserted} eklendi · {dup} yinelenen · {ed} yeni sürüm · {up} güncellendi · {skip} atlandı"
 }

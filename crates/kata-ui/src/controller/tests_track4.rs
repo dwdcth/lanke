@@ -204,9 +204,137 @@ fn smart_two_ply_undo_lands_on_human_turn() {
     ctrl.dispatch(UserAction::Undo(1));
     assert_eq!(
         ctrl.game.current,
-        NodeId(1),
+        NodeId(0),
         "undo in Play vs AI rewinds both the AI reply and the human move"
     );
+}
+
+#[test]
+fn white_human_vs_black_ai_undo_and_replay_triggers_ai() {
+    use kata_ai::{AiMoveDecision, AiMovePlan, AiStrategy, StrategyMetadata};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SeqAiStrategy(AtomicUsize);
+    impl AiStrategy for SeqAiStrategy {
+        fn metadata(&self) -> StrategyMetadata {
+            StrategyMetadata {
+                key: "ai:default",
+                category: kata_ai::StrategyCategory::Engine,
+                needs_extra_query: false,
+                uses_human_model: false,
+                params: vec![],
+            }
+        }
+        fn estimate_rank(&self, _settings: &serde_json::Value) -> Option<f64> {
+            Some(-5.0)
+        }
+        fn plan(
+            &self,
+            _ctx: &kata_ai::StrategyContext<'_>,
+            _rng: &mut dyn rand::RngCore,
+        ) -> Result<AiMovePlan, kata_ai::AiError> {
+            Ok(AiMovePlan::NeedQuery {
+                opts: kata_engine::QueryOptions {
+                    visits: Some(10),
+                    priority: 10_000,
+                    ..kata_engine::QueryOptions::standard()
+                },
+                strategy_key: "ai:default",
+            })
+        }
+        fn select_from_analysis(
+            &self,
+            ctx: &kata_ai::StrategyContext<'_>,
+            _analysis: &kata_core::AnalysisData,
+            _rng: &mut dyn rand::RngCore,
+        ) -> Result<AiMoveDecision, kata_ai::AiError> {
+            let next = ctx.game.tree.next_player(ctx.node_id);
+            let idx = self.0.fetch_add(1, Ordering::SeqCst);
+            let coords = [(1u8, 1u8), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1)];
+            let (x, y) = coords[idx % coords.len()];
+            Ok(AiMoveDecision {
+                mv: kata_core::Move::play(next, x, y),
+                thoughts: "seq move".into(),
+            })
+        }
+    }
+
+    let (mut ctrl, _engine, pump) = controller_with_engine(StrategyBehavior::SelectFromAnalysis);
+    ctrl.ai_registry
+        .register(std::sync::Arc::new(SeqAiStrategy(AtomicUsize::new(0))));
+    ctrl.mode = AppMode::Play;
+    {
+        let b = ctrl.game.player_info_mut(Color::Black);
+        b.player_type = PlayerType::Ai;
+        b.subtype = "ai:default".to_string();
+        let w = ctrl.game.player_info_mut(Color::White);
+        w.player_type = PlayerType::Human;
+        w.subtype = "game:normal".to_string();
+    }
+
+    // Black AI opens (B1) -> White human's turn.
+    ctrl.maybe_trigger_ai_turn();
+    pump.drain_into(&mut ctrl, 10);
+    let b1 = ctrl.game.current;
+    assert_ne!(b1, NodeId(0), "black AI should open");
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // White plays W2 -> Black AI replies B3 -> White's turn.
+    let w2_coord = kata_core::Coord::new(5, 5);
+    ctrl.dispatch(UserAction::PlayIntersection(w2_coord));
+    pump.drain_into(&mut ctrl, 10);
+    let b3 = ctrl.game.current;
+    assert_eq!(
+        ctrl.game.tree.node(b3).primary_move().map(|m| m.player),
+        Some(Color::Black),
+        "black AI should reply to W2"
+    );
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // White clicks Undo(1) -> must rewind both B3 and W2 back to B1 (White's turn).
+    ctrl.dispatch(UserAction::Undo(1));
+    assert_eq!(ctrl.game.current, b1, "must land back on B1, not W2");
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // White replays a DIFFERENT move W2' -> Black AI must reply.
+    let w2_alt = kata_core::Coord::new(6, 5);
+    ctrl.dispatch(UserAction::PlayIntersection(w2_alt));
+    pump.drain_into(&mut ctrl, 10);
+    let b3_alt = ctrl.game.current;
+    assert_eq!(
+        ctrl.game.tree.node(b3_alt).primary_move().map(|m| m.player),
+        Some(Color::Black),
+        "black AI must reply after undo + different move"
+    );
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // Undo while AI is thinking (before pumping reply to W4): must stop at B3', NOT root!
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(4, 6)));
+    ctrl.dispatch(UserAction::Undo(1));
+    assert_eq!(ctrl.game.current, b3_alt, "undo during AI turn must not over-undo to root");
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // Replay W4' -> Black AI replies B5'.
+    ctrl.dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 6)));
+    pump.drain_into(&mut ctrl, 10);
+    assert_eq!(
+        ctrl.game.tree.node(ctrl.game.current).primary_move().map(|m| m.player),
+        Some(Color::Black),
+        "black AI must reply after undo-during-thinking + replay"
+    );
+    assert_eq!(ctrl.game.next_player(), Color::White);
+
+    // Replay the EXACT SAME move W2 after jumping/undoing back to B1 -> AI still replies!
+    ctrl.dispatch(UserAction::JumpToNode(b1));
+    assert_eq!(ctrl.game.next_player(), Color::White);
+    ctrl.dispatch(UserAction::PlayIntersection(w2_coord));
+    pump.drain_into(&mut ctrl, 10);
+    assert_eq!(
+        ctrl.game.tree.node(ctrl.game.current).primary_move().map(|m| m.player),
+        Some(Color::Black),
+        "black AI must still reply when replaying the exact same move with existing child"
+    );
+    assert_eq!(ctrl.game.next_player(), Color::White);
 }
 
 #[test]

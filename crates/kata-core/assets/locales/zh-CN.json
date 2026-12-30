@@ -1160,8 +1160,9 @@
   "style:l2_est_rank": "估测",
   "style:l2_comeback": "逆转/被翻",
   "style:l2_solidity": "定型度",
-  "records:db_bundled_banner": "检测到应用内置棋谱与题库数据包（当前库仅 {n} 局），可一键合并并保留现有棋谱",
+  "records:db_bundled_banner": "检测到新版内置棋谱与题库数据包（当前 {n} 局），可一键更新合并并保留自建棋谱与进度",
   "records:db_bundled_merge_btn": "一键合并内置库",
   "records:db_player_view_games": "查看全部对局 ({n})",
-  "records:db_player_recent_games": "最近对局"
+  "records:db_player_recent_games": "最近对局",
+  "records:db_import_summary": "导入完成：新增 {inserted} 局 · 已去重 {dup} 局 · 新解说版 {ed} · 补全残谱 {up} · 跳过 {skip}"
 }

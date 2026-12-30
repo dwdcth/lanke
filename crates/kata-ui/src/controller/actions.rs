@@ -1004,22 +1004,21 @@ impl AppController {
         }
     }
 
-    /// In Play vs AI, a single Undo should land on the human's turn: keep
-    /// undoing while the node we arrived at was the AI's reply.
+    /// In Play vs AI (exactly one AI side), Undo should land on the human's turn:
+    /// keep stepping back while it is the AI's turn and we have not reached root.
     fn undo_extra_ai_moves(&mut self) {
         if self.mode != AppMode::Play {
             return;
         }
-        for _ in 0..2 {
-            let cur = self.game.current;
-            let Some(mv) = self.game.tree.node(cur).primary_move() else {
-                break;
-            };
-            if mv.player != self.game.next_player() && self.game.player_info(mv.player).is_ai() {
-                self.game.undo(1);
-            } else {
-                break;
-            }
+        let b_ai = self.game.player_info(kata_core::Color::Black).is_ai();
+        let w_ai = self.game.player_info(kata_core::Color::White).is_ai();
+        if b_ai == w_ai {
+            return;
+        }
+        while self.game.current != self.game.tree.root
+            && self.game.player_info(self.game.next_player()).is_ai()
+        {
+            self.game.undo(1);
         }
     }
 
@@ -1138,8 +1137,30 @@ impl AppController {
                 self.after_move_played(node);
                 // P0-6: a taught human's move must survive the auto-undo
                 // verdict before the AI opponent takes its turn.
-                if !self.game.player_info(player).is_being_taught() {
-                    self.maybe_trigger_ai_turn();
+                let is_new_leaf = self.game.tree.ordered_children(node).is_empty();
+                let is_taught = self.game.player_info(player).is_being_taught();
+                if !is_taught {
+                    if is_new_leaf {
+                        self.maybe_trigger_ai_turn();
+                    } else if self.mode == AppMode::Play
+                        && !self.in_isolated_board_mode()
+                        && !self.is_ogs_analysis_blocked()
+                        && self.setup_position.is_none()
+                        && self.game.end_result().is_none()
+                        && self.game.player_info(self.game.next_player()).is_ai()
+                    {
+                        self.request_ai_move(node);
+                    }
+                } else if !is_new_leaf
+                    && self.mode == AppMode::Play
+                    && !self.in_isolated_board_mode()
+                    && !self.is_ogs_analysis_blocked()
+                    && self.setup_position.is_none()
+                    && self.game.end_result().is_none()
+                    && self.game.player_info(self.game.next_player()).is_ai()
+                    && self.game.tree.node(node).analysis.is_complete()
+                {
+                    self.request_ai_move(node);
                 }
             }
             Err(e) => self.set_status_bi(
