@@ -1,4 +1,4 @@
-//! `lanke-mcp` CLI binary — stdio MCP server for playing and analyzing Go via LanKe (烂柯围棋).
+//! `lanke-mcp` CLI binary — stdio MCP server for playing and analyzing Go via LanKe (烂柯棋道).
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use kata_mcp::{EngineMode, McpConfig, McpGameSession, McpServer};
 
 fn print_help() {
     eprintln!(
-        "lanke-mcp {} — LanKe (烂柯围棋) Model Context Protocol (stdio JSON-RPC 2.0) server\n\n\
+        "lanke-mcp {} — LanKe (烂柯棋道) Model Context Protocol (stdio JSON-RPC 2.0) server\n\n\
 USAGE:\n  \
   lanke-mcp [OPTIONS]\n\n\
 OPTIONS:\n  \

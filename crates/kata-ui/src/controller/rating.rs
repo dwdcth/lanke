@@ -391,7 +391,12 @@ impl AppController {
 
         let est = black_radar.estimated_rank_label.clone();
         BattleCardSnapshot {
-            title: "烂柯围棋 · 对局战报卡".into(),
+            title: match lang {
+                kata_core::Lang::ZhCn => "烂柯棋道 · 对局战报卡",
+                kata_core::Lang::ZhTw => "爛柯棋道 · 對局戰報卡",
+                _ => "LanKe · Battle Card",
+            }
+            .into(),
             black_name: b_name,
             white_name: w_name,
             ruleset_label: format!("{ruleset_label} · 贴 {:.1} 目", self.game.tree.komi),

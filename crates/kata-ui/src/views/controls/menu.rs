@@ -17,7 +17,11 @@ pub fn main_menu_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
     ui.sheet(DLG_MAIN_MENU)
         .side(cpui::Side::Left)
         .size(356.0)
-        .title(crate::i18n::tr_bi(lang, "烂柯围棋 · LanKe", "LanKe Go"))
+        .title(match lang {
+            Lang::ZhCn => "烂柯棋道",
+            Lang::ZhTw => "爛柯棋道",
+            _ => "LanKe",
+        })
         .children(|ui| {
             let t = ui.theme();
             ui.column().w_fill().h_fill().gap(6).children(|ui| {

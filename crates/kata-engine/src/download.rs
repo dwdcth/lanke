@@ -418,7 +418,7 @@ const MIN_EXISTING_MODEL_BYTES: u64 = 1024 * 1024;
 
 /// Built-in default KataGo analysis config derived from KaTrain upstream
 /// (`katrain/KataGo/analysis_config.cfg`).
-pub const DEFAULT_ANALYSIS_CONFIG: &str = r#"# Default KataGo analysis configuration for LanKe (烂柯围棋)
+pub const DEFAULT_ANALYSIS_CONFIG: &str = r#"# Default KataGo analysis configuration for LanKe (烂柯棋道)
 # Derived from KaTrain upstream analysis_config.cfg
 
 # Report winrates as BLACK (required by LanKe / KaTrain compatibility).

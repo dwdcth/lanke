@@ -1,4 +1,4 @@
-# LanKe (烂柯围棋) — Architecture & Layered Design Specification
+# LanKe (烂柯棋道) — Architecture & Layered Design Specification
 
 > Goal: An independent, high-performance pure-Rust Go/Baduk studio and MCP server using [CPUI](https://github.com/DEEIX-AI/cpui) (`cpui 0.4.3`, pure-CPU native desktop rendering, zero WebView/GPU dependencies).
 >
@@ -108,7 +108,7 @@ The initial commit on `main` defines the **frozen public types & traits** across
 
 
 All `kata-ui` code MUST follow these verified `cpui 0.4.3` rules:
-1. **Native OS window chrome & lifecycle**: Use `Options::new("烂柯围棋 LanKe").size(1360, 860)` (keeping default `decorations(true)` — never draw fake Windows `[−][□][×]` buttons on macOS!). In `App::update`, ALWAYS keep `if app.windows().is_empty() { app.quit(); }` so closing the window exits cleanly.
+1. **Native OS window chrome & lifecycle**: Use `Options::new(app_window_title(lang)).size(1360, 860)` (Chinese: `"烂柯棋道"` / `"爛柯棋道"`, non-Chinese: `"LanKe"`, keeping default `decorations(true)` — never draw fake Windows `[−][□][×]` buttons on macOS!). In `App::update`, ALWAYS keep `if app.windows().is_empty() { app.quit(); }` so closing the window exits cleanly.
 2. **Thread bridging via `UiBus`**: `EngineEventSink` forwards every `EngineEvent` into `UiBus::send(AppMsg::Engine(ev))` which calls `waker.wake()`. `App::update` drains `rx.try_recv()` and updates `AppController`.
 3. **High-performance pure-CPU Go board (`custom_area` + `App::paint`)**:
    - Use `ui.custom_area(TAG_BOARD, Sizing::FILL, Sizing::FILL).revision(board_rev).track_pointer().opaque().response()`.

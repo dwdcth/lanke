@@ -1,4 +1,4 @@
-# 烂柯围棋 · LanKe
+# 烂柯棋道 · LanKe
 
 **纯 Rust 原生跨平台围棋工作台与 MCP 服务** —— 集 KataGo 实时分析、17+ 棋风拟人对弈、智能 AI 讲棋、死活道场（SM-2 间隔复习）、定式大全演练、Glicko-2 段位赛、棋谱库 / 野狐搜谱、专业 3×3 摆棋编辑与 `lanke-mcp` 于一体，零 WebView / 零 Electron / 零 Python 运行时依赖。
 

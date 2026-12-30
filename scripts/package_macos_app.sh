@@ -80,6 +80,28 @@ cp "$BIN" "$TMP_BIN"
 chmod 755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$MACOS_DIR/lanke"
 
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$CONTENTS/Info.plist"
+fi
+
+write_lproj_strings() {
+    local lproj_name="$1"
+    local display_name="$2"
+    local dir="$RES_DIR/$lproj_name"
+    local tmp="$dir/.InfoPlist.strings.tmp.$$"
+    mkdir -p "$dir"
+    rm -f "$tmp"
+    cat > "$tmp" <<EOF
+"CFBundleDisplayName" = "$display_name";
+"CFBundleName" = "$display_name";
+EOF
+    mv -f "$tmp" "$dir/InfoPlist.strings"
+}
+
+write_lproj_strings "en.lproj" "LanKe"
+write_lproj_strings "zh-Hans.lproj" "烂柯棋道"
+write_lproj_strings "zh-Hant.lproj" "爛柯棋道"
+
 if [[ "$AUDIT" -eq 1 ]]; then
     AUDITOR="${HOME}/.agents/skills/rust-cross-compile/scripts/audit_binary.py"
     if [[ ! -f "$AUDITOR" ]]; then
@@ -140,4 +162,5 @@ du -sh "$OUT" "$MACOS_DIR/lanke"
 if [[ -d "$DEST_DB" ]]; then
     du -sh "$DEST_DB"
 fi
-touch "$OUT" "$CONTENTS" "$MACOS_DIR" "$RES_DIR"
+touch "$OUT" "$CONTENTS" "$MACOS_DIR" "$RES_DIR" \
+    "$RES_DIR/en.lproj" "$RES_DIR/zh-Hans.lproj" "$RES_DIR/zh-Hant.lproj"

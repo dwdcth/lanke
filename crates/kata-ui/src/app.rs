@@ -3,7 +3,7 @@
 //! `App::paint` dispatch into the board painter.
 
 use cpui::{App, AppControl, Frame, Options, Rect, Style, Ui};
-use kata_core::Config;
+use kata_core::{Config, Lang};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -371,11 +371,21 @@ impl KataApp {
         }
     }
 
+    pub(crate) fn app_window_title(lang: Lang) -> String {
+        let ver = env!("CARGO_PKG_VERSION");
+        match lang {
+            Lang::ZhCn => format!("烂柯棋道 v{ver}"),
+            Lang::ZhTw => format!("爛柯棋道 v{ver}"),
+            _ => format!("LanKe v{ver}"),
+        }
+    }
+
     /// M4-10/M10-26: window title carries the app version; `ui_state.size`
     /// is restored when `restoresize` is set (defensive: exactly two sane
     /// entries), else the default 1360x860.
     pub fn main_window_options(&self) -> Options {
-        let mut options = Options::new(format!("烂柯围棋 LanKe v{}", env!("CARGO_PKG_VERSION")));
+        let lang = self.controller.config.general.parsed_lang();
+        let mut options = Options::new(Self::app_window_title(lang));
         let size = &self.controller.config.ui_state.size;
         if self.controller.config.ui_state.restoresize
             && size.len() == 2
@@ -2440,6 +2450,9 @@ impl App for KataApp {
             self.controller.config.ui_state.dark_mode,
             self.controller.config.ui_state.accent_seed,
         ));
+        ui.set_title(Self::app_window_title(
+            self.controller.config.general.parsed_lang(),
+        ));
 
         // Track the client size for the `restoresize` write-back on close.
         self.window_px = Some(ui.window_size());
@@ -2641,6 +2654,49 @@ impl App for KataApp {
             &self.ui.board,
             frame,
             rect,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_window_title_locale_mapping() {
+        for lang in Lang::ALL {
+            let title = KataApp::app_window_title(lang);
+            match lang {
+                Lang::ZhCn => assert!(title.starts_with("烂柯棋道 v"), "{title}"),
+                Lang::ZhTw => assert!(title.starts_with("爛柯棋道 v"), "{title}"),
+                _ => {
+                    assert!(title.starts_with("LanKe v"), "{lang:?}: {title}");
+                    assert!(title.is_ascii(), "{lang:?} must be ASCII: {title}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_app_ui_updates_window_title_on_lang_switch() {
+        let mut cfg = Config::default();
+        cfg.engine.katago = "/nonexistent/katago".into();
+        cfg.general.lang = "zh-CN".into();
+        let mut app = KataApp::new(cfg, None);
+        let mut target = cpui::Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = cpui::Context::new(build_theme(false, 0));
+
+        let out_zh = ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            out_zh.title.as_deref(),
+            Some(KataApp::app_window_title(Lang::ZhCn).as_str())
+        );
+
+        app.controller.config.general.lang = "en".into();
+        let out_en = ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            out_en.title.as_deref(),
+            Some(KataApp::app_window_title(Lang::En).as_str())
         );
     }
 }

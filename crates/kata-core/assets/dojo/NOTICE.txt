@@ -3,7 +3,7 @@ Public-Domain Classical Go Problem Collections
 
 All three SGF files in this directory are centuries-old classical works firmly
 in the public domain (bare problem positions without modern copyrighted
-solutions). In LanKe (烂柯围棋), they pair directly with the built-in KataGo ROI
+solutions). In LanKe (烂柯棋道), they pair directly with the built-in KataGo ROI
 dynamic refutation judge for interactive offline solving.
 
 - xxqj.sgf: Xuanxuan Qijing (玄玄棋经 / Gengen Gokyo), Yan Defu & Yan Tianzhang (~1347), 347 problems.

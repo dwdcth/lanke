@@ -1,6 +1,6 @@
 # Third-Party Notices & Acknowledgements
 
-LanKe (烂柯围棋) is an independent pure-Rust desktop Go studio and MCP server.
+LanKe (烂柯棋道) is an independent pure-Rust desktop Go studio and MCP server.
 It gratefully acknowledges and builds upon the following open-source projects
 and public-domain works:
 

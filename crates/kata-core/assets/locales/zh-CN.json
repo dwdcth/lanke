@@ -1239,7 +1239,7 @@
   "assess:round_draw": "和棋",
   "assess:round_loss": "对方胜",
   "assess:no_report": "尚未完成测评，请先进行摸底考、棋谱体检或阶梯定级赛。",
-  "assess:cert_title": "烂柯围棋 · 水平测评报告",
+  "assess:cert_title": "烂柯棋道 · 水平测评报告",
   "assess:samples": "样本",
   "assess:weaknesses": "薄弱项：",
   "assess:sync_glicko": "同步到棋力档案",
