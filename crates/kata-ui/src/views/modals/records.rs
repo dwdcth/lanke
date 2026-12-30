@@ -80,6 +80,117 @@ impl RecordsDraft {
     }
 }
 
+fn adaptive_table_h(rows: usize, row_h: f32, avail_h: f32, min_h: f32) -> f32 {
+    let max_h = avail_h.max(min_h);
+    ((rows as f32) * row_h + 38.0).clamp(min_h, max_h)
+}
+
+struct PagerSpec<'a> {
+    page: usize,
+    page_size: usize,
+    total: usize,
+    capped: bool,
+    show_size_pills: bool,
+    key_prefix: &'a str,
+}
+
+/// Shared compact pagination bar (`« ‹ Page X/Y · Total N › »` + `25/50/100` pills).
+/// Returns `(Some(new_page), None)` or `(None, Some(new_page_size))` when clicked.
+fn render_pagination_bar(
+    ui: &mut Ui<'_>,
+    lang: kata_core::Lang,
+    spec: PagerSpec<'_>,
+) -> (Option<usize>, Option<usize>) {
+    let PagerSpec {
+        page,
+        page_size,
+        total,
+        capped,
+        show_size_pills,
+        key_prefix,
+    } = spec;
+    let ps = page_size.max(1);
+    let pages = total.div_ceil(ps).max(1);
+    let cur = page.min(pages - 1);
+    let total_str = if capped {
+        format!("{total}+")
+    } else {
+        total.to_string()
+    };
+    let info = tr_format(
+        lang,
+        "records:page_info",
+        &[
+            ("page", FmtArg::Int((cur + 1) as i64)),
+            ("pages", FmtArg::Int(pages as i64)),
+            ("total", FmtArg::Text(total_str)),
+        ],
+    );
+    let mut new_page: Option<usize> = None;
+    let mut new_size: Option<usize> = None;
+    ui.key(format!("{key_prefix}-pager"), |ui| {
+        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+            ui.text(info).text_sm().mono().muted();
+            ui.spacer();
+            if show_size_pills {
+                for sz in [25usize, 50, 100] {
+                    let active = ps == sz;
+                    if ui
+                        .button(sz.to_string())
+                        .small()
+                        .variant(if active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .clicked()
+                        && !active
+                    {
+                        new_size = Some(sz);
+                    }
+                }
+            }
+            if ui
+                .button("«")
+                .small()
+                .ghost()
+                .disabled(cur == 0)
+                .clicked()
+            {
+                new_page = Some(0);
+            }
+            if ui
+                .button("‹")
+                .small()
+                .ghost()
+                .disabled(cur == 0)
+                .clicked()
+            {
+                new_page = Some(cur.saturating_sub(1));
+            }
+            if ui
+                .button("›")
+                .small()
+                .ghost()
+                .disabled(cur + 1 >= pages && !capped)
+                .clicked()
+            {
+                new_page = Some(cur + 1);
+            }
+            if ui
+                .button("»")
+                .small()
+                .ghost()
+                .disabled(cur + 1 >= pages || capped)
+                .clicked()
+            {
+                new_page = Some(pages.saturating_sub(1));
+            }
+        });
+    });
+    (new_page, new_size)
+}
+
 fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -128,6 +239,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     if submitted || search_clicked || debounce_elapsed {
                         state.modals.records.search_dirty_since = None;
                         ctrl.records.db_query_text = state.modals.records.search.clone();
+                        ctrl.records.db_page = 0;
                         state.modals.records.selected_library = None;
                         ctrl.dispatch(UserAction::RefreshDb);
                     }
@@ -716,7 +828,13 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             TableColumn::new(&col_ops).w(160.0),
                         ];
                         let row_h = 34.0;
-                        let table_h = ((trash.len() as f32) * row_h + 36.0).clamp(160.0, 420.0);
+                        let (_, win_h) = ui.window_size();
+                        let table_h = adaptive_table_h(
+                            trash.len(),
+                            row_h,
+                            (win_h - 320.0).clamp(260.0, 760.0),
+                            160.0,
+                        );
                         ui.table(&columns, trash.len())
                             .h(table_h)
                             .row_height(row_h)
@@ -798,6 +916,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     || ctrl.records.db_filter_player.is_some()
                     || ctrl.records.db_filter_opening.is_some()
                     || ctrl.records.db_filter_commented
+                    || ctrl.records.db_filter_ai
+                    || ctrl.records.db_filter_coach
+                    || ctrl.records.db_filter_variations
+                    || ctrl.records.db_filter_i18n
+                    || ctrl.records.db_filter_result != kata_db::GameResultFilter::All
+                    || ctrl.records.db_filter_era != 0
                     || ctrl.records.db_filter_board.is_some();
                 let show_db_table = !ctrl.records.db_items.is_empty()
                     || ctrl.records.entries.is_empty()
@@ -840,6 +964,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     let mut clear_player_filter = false;
                     ui.flow().w_fill().gap(4).items_center().children(|ui| {
                         let all_active = !ctrl.records.db_filter_commented
+                            && !ctrl.records.db_filter_ai
+                            && !ctrl.records.db_filter_coach
+                            && !ctrl.records.db_filter_variations
+                            && !ctrl.records.db_filter_i18n
+                            && ctrl.records.db_filter_result == kata_db::GameResultFilter::All
+                            && ctrl.records.db_filter_era == 0
                             && ctrl.records.db_filter_board.is_none()
                             && ctrl.records.db_filter_collection.is_none()
                             && ctrl.records.db_filter_player.is_none()
@@ -851,6 +981,12 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             .clicked()
                         {
                             ctrl.records.db_filter_commented = false;
+                            ctrl.records.db_filter_ai = false;
+                            ctrl.records.db_filter_coach = false;
+                            ctrl.records.db_filter_variations = false;
+                            ctrl.records.db_filter_i18n = false;
+                            ctrl.records.db_filter_result = kata_db::GameResultFilter::All;
+                            ctrl.records.db_filter_era = 0;
                             ctrl.records.db_filter_board = None;
                             ctrl.records.db_filter_collection = None;
                             ctrl.records.db_filter_player = None;
@@ -898,6 +1034,42 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                             ctrl.records.db_filter_commented = !ctrl.records.db_filter_commented;
                             filter_changed = true;
                         }
+                        if ui
+                            .button(tr_ui(lang, "records:db_filter_variations"))
+                            .small()
+                            .variant(if ctrl.records.db_filter_variations { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .clicked()
+                        {
+                            ctrl.records.db_filter_variations = !ctrl.records.db_filter_variations;
+                            filter_changed = true;
+                        }
+                        if ui
+                            .button(tr_ui(lang, "records:db_filter_ai"))
+                            .small()
+                            .variant(if ctrl.records.db_filter_ai { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .clicked()
+                        {
+                            ctrl.records.db_filter_ai = !ctrl.records.db_filter_ai;
+                            filter_changed = true;
+                        }
+                        if ui
+                            .button(tr_ui(lang, "records:db_filter_coach"))
+                            .small()
+                            .variant(if ctrl.records.db_filter_coach { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .clicked()
+                        {
+                            ctrl.records.db_filter_coach = !ctrl.records.db_filter_coach;
+                            filter_changed = true;
+                        }
+                        if ui
+                            .button(tr_ui(lang, "records:db_filter_i18n"))
+                            .small()
+                            .variant(if ctrl.records.db_filter_i18n { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .clicked()
+                        {
+                            ctrl.records.db_filter_i18n = !ctrl.records.db_filter_i18n;
+                            filter_changed = true;
+                        }
                         for (sz, lbl) in [(19u8, "19×19"), (13u8, "13×13"), (9u8, "9×9")] {
                             let active = ctrl.records.db_filter_board == Some(sz);
                             if ui
@@ -909,6 +1081,55 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                                 ctrl.records.db_filter_board = if active { None } else { Some(sz) };
                                 filter_changed = true;
                             }
+                        }
+                    });
+                    // Second filter row: result, era, sort direction, and compact DB stats.
+                    ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                        let mut res_idx = match ctrl.records.db_filter_result {
+                            kata_db::GameResultFilter::All => 0usize,
+                            kata_db::GameResultFilter::BlackWin => 1,
+                            kata_db::GameResultFilter::WhiteWin => 2,
+                            kata_db::GameResultFilter::Jigo => 3,
+                            kata_db::GameResultFilter::Resign => 4,
+                            kata_db::GameResultFilter::Counted => 5,
+                        };
+                        if ui.segmented(&mut res_idx).small().children(|g| {
+                            g.item(0, tr_ui(lang, "records:db_result_all"));
+                            g.item(1, tr_ui(lang, "records:db_result_black"));
+                            g.item(2, tr_ui(lang, "records:db_result_white"));
+                            g.item(3, tr_ui(lang, "records:db_result_jigo"));
+                            g.item(4, tr_ui(lang, "records:db_result_resign"));
+                            g.item(5, tr_ui(lang, "records:db_result_counted"));
+                        }) {
+                            ctrl.records.db_filter_result = match res_idx {
+                                1 => kata_db::GameResultFilter::BlackWin,
+                                2 => kata_db::GameResultFilter::WhiteWin,
+                                3 => kata_db::GameResultFilter::Jigo,
+                                4 => kata_db::GameResultFilter::Resign,
+                                5 => kata_db::GameResultFilter::Counted,
+                                _ => kata_db::GameResultFilter::All,
+                            };
+                            filter_changed = true;
+                        }
+                        let mut era_idx = usize::from(ctrl.records.db_filter_era);
+                        if ui.segmented(&mut era_idx).small().children(|g| {
+                            g.item(0, tr_ui(lang, "style:era_all"));
+                            g.item(1, tr_ui(lang, "style:era_2020"));
+                            g.item(2, tr_ui(lang, "style:era_2010s"));
+                            g.item(3, tr_ui(lang, "style:era_2000s"));
+                            g.item(4, tr_ui(lang, "style:era_pre2000"));
+                        }) {
+                            ctrl.records.db_filter_era = era_idx as u8;
+                            filter_changed = true;
+                        }
+                        let sort_lbl = if ctrl.records.db_sort_asc {
+                            tr_ui(lang, "records:db_sort_oldest")
+                        } else {
+                            tr_ui(lang, "records:db_sort_newest")
+                        };
+                        if ui.button(sort_lbl).small().ghost().clicked() {
+                            ctrl.records.db_sort_asc = !ctrl.records.db_sort_asc;
+                            filter_changed = true;
                         }
                         ui.spacer();
                         let st = &ctrl.records.db_stats;
@@ -927,6 +1148,7 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         filter_changed = true;
                     }
                     if filter_changed {
+                        ctrl.records.db_page = 0;
                         state.modals.records.selected_library = None;
                         ctrl.dispatch(UserAction::RefreshDb);
                     }
@@ -1016,7 +1238,13 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         TableColumn::new(&col_ops).w(96.0),
                     ];
                     let row_h = 34.0;
-                    let table_h = ((filtered.len() as f32) * row_h + 36.0).clamp(180.0, 420.0);
+                    let (_, win_h) = ui.window_size();
+                    let table_h = adaptive_table_h(
+                        filtered.len(),
+                        row_h,
+                        (win_h - 320.0).clamp(260.0, 760.0),
+                        180.0,
+                    );
                     let active_name = ctrl.records.active_name.clone();
                     let tip_open = tr_ui(lang, "records:open");
                     let tip_edit = tr_ui(lang, "records:edit");
@@ -1263,7 +1491,13 @@ fn db_games_table(
         TableColumn::new(&col_ops).w(144.0),
     ];
     let row_h = 34.0;
-    let table_h = ((items.len() as f32) * row_h + 36.0).clamp(180.0, 420.0);
+    let (_, win_h) = ui.window_size();
+    let avail_h = if state.modals.records.editing_db_id.is_some() {
+        (win_h - 540.0).clamp(200.0, 500.0)
+    } else {
+        (win_h - 400.0).clamp(260.0, 780.0)
+    };
+    let table_h = adaptive_table_h(items.len(), row_h, avail_h, 200.0);
     let active_pair = ctrl.records.active_db_game;
     let badge_comment = tr_ui(lang, "records:db_badge_comment");
     let badge_edition = tr_ui(lang, "records:db_badge_editions");
@@ -1411,6 +1645,28 @@ fn db_games_table(
         }
         ctrl.dispatch(UserAction::TrashDbGame(gid));
     }
+    let (new_page, new_size) = render_pagination_bar(
+        ui,
+        lang,
+        PagerSpec {
+            page: ctrl.records.db_page,
+            page_size: ctrl.records.db_page_size,
+            total: ctrl.records.db_total_matching,
+            capped: ctrl.records.db_total_capped,
+            show_size_pills: true,
+            key_prefix: "db-games",
+        },
+    );
+    if let Some(sz) = new_size {
+        ctrl.records.db_page_size = sz;
+        ctrl.records.db_page = 0;
+        state.modals.records.selected_library = None;
+        ctrl.dispatch(UserAction::RefreshDb);
+    } else if let Some(p) = new_page {
+        ctrl.records.db_page = p;
+        state.modals.records.selected_library = None;
+        ctrl.dispatch(UserAction::RefreshDb);
+    }
 }
 
 fn db_meta_editor(
@@ -1508,6 +1764,7 @@ fn db_collections_tab(
     });
     if let Some(cid) = picked {
         ctrl.records.db_filter_collection = Some(cid);
+        ctrl.records.db_page = 0;
         state.modals.records.tab = 0;
         state.modals.records.selected_library = None;
         ctrl.dispatch(UserAction::RefreshDb);
@@ -1541,6 +1798,7 @@ fn db_players_tab(
         if submitted || search_btn || elapsed {
             state.modals.records.player_search_dirty_since = None;
             ctrl.records.db_player_query = state.modals.records.player_search.clone();
+            ctrl.records.db_player_page = 0;
             ctrl.dispatch(UserAction::RefreshDbPlayers);
         }
         if ctrl.records.db_compare_player.is_some()
@@ -1553,6 +1811,80 @@ fn db_players_tab(
             ctrl.dispatch(UserAction::CompareDbPlayer(None));
         }
     });
+
+    // Directory filters: Region, Min Games, Sort.
+    let mut dir_filter_changed = false;
+    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+        for (code, lbl_opt) in [
+            ("", Some(tr_ui(lang, "records:player_region_all"))),
+            ("CN", None),
+            ("JP", None),
+            ("KR", None),
+            ("TW", None),
+            ("AI", None),
+            ("OTHER", Some(tr_ui(lang, "records:player_region_other"))),
+        ] {
+            let lbl = lbl_opt.unwrap_or_else(|| code.to_string());
+            let active = ctrl.records.db_player_region == code;
+            if ui
+                .button(lbl)
+                .small()
+                .variant(if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .clicked()
+                && !active
+            {
+                ctrl.records.db_player_region = code.to_string();
+                dir_filter_changed = true;
+            }
+        }
+        ui.spacer();
+        for (min_g, lbl) in [
+            (0u32, tr_ui(lang, "records:player_min_all")),
+            (10, "≥10".into()),
+            (50, "≥50".into()),
+            (200, "≥200".into()),
+        ] {
+            let active = ctrl.records.db_player_min_games == min_g;
+            if ui
+                .button(lbl)
+                .small()
+                .variant(if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .clicked()
+                && !active
+            {
+                ctrl.records.db_player_min_games = min_g;
+                dir_filter_changed = true;
+            }
+        }
+        let mut sort_idx = match ctrl.records.db_player_sort {
+            kata_db::PlayerSort::GamesDesc => 0usize,
+            kata_db::PlayerSort::NameAsc => 1,
+        };
+        if ui.segmented(&mut sort_idx).small().children(|g| {
+            g.item(0, tr_ui(lang, "records:player_sort_games"));
+            g.item(1, tr_ui(lang, "records:player_sort_name"));
+        }) {
+            ctrl.records.db_player_sort = if sort_idx == 1 {
+                kata_db::PlayerSort::NameAsc
+            } else {
+                kata_db::PlayerSort::GamesDesc
+            };
+            dir_filter_changed = true;
+        }
+    });
+    if dir_filter_changed {
+        ctrl.records.db_player_page = 0;
+        state.modals.records.selected_player_row = None;
+        ctrl.dispatch(UserAction::RefreshDbPlayers);
+    }
 
     // Style filters (Color, Era) + one-click Welford baseline calibration.
     ui.flow().w_fill().gap(6).items_center().children(|ui| {
@@ -1639,7 +1971,18 @@ fn db_players_tab(
             TableColumn::new(&col_ops).w(170.0),
         ];
         let row_h = 34.0;
-        let table_h = ((players.len() as f32) * row_h + 36.0).clamp(108.0, 148.0);
+        let (_, win_h) = ui.window_size();
+        let avail_h = if ctrl.records.db_selected_player.is_none() {
+            (win_h - 390.0).clamp(280.0, 760.0)
+        } else {
+            (win_h * 0.28).clamp(190.0, 300.0)
+        };
+        let min_h = if ctrl.records.db_selected_player.is_none() {
+            240.0
+        } else {
+            150.0
+        };
+        let table_h = adaptive_table_h(players.len(), row_h, avail_h, min_h);
         let mut selected = state
             .modals
             .records
@@ -1719,6 +2062,29 @@ fn db_players_tab(
         state.modals.records.tab = 0;
         state.modals.records.selected_library = None;
         ctrl.dispatch(UserAction::FilterDbByPlayer(Some(pid)));
+    }
+
+    let (pl_new_page, pl_new_size) = render_pagination_bar(
+        ui,
+        lang,
+        PagerSpec {
+            page: ctrl.records.db_player_page,
+            page_size: ctrl.records.db_player_page_size,
+            total: ctrl.records.db_player_total_matching,
+            capped: false,
+            show_size_pills: true,
+            key_prefix: "db-players",
+        },
+    );
+    if let Some(sz) = pl_new_size {
+        ctrl.records.db_player_page_size = sz;
+        ctrl.records.db_player_page = 0;
+        state.modals.records.selected_player_row = None;
+        ctrl.dispatch(UserAction::RefreshDbPlayers);
+    } else if let Some(p) = pl_new_page {
+        ctrl.records.db_player_page = p;
+        state.modals.records.selected_player_row = None;
+        ctrl.dispatch(UserAction::RefreshDbPlayers);
     }
 
     // Selected player 6-axis style radar card + alias binding.
@@ -1850,6 +2216,15 @@ fn db_players_tab(
                 };
                 ui.text(header).selectable().text_sm().font_semibold().truncate();
                 ui.spacer();
+                if ui
+                    .button(tr_ui(lang, "records:player_collapse_detail"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.modals.records.selected_player_row = None;
+                    ctrl.dispatch(UserAction::SelectDbPlayer(None));
+                }
                 if ui.button(&view_games_lbl).small().primary().clicked() {
                     pending_view_all = Some(prof.player_id);
                 }
@@ -2373,7 +2748,13 @@ fn db_trash_section(
         TableColumn::new(&col_players),
         TableColumn::new(&col_ops).w(170.0),
     ];
-    let h = ((trash.len() as f32) * 34.0 + 36.0).clamp(120.0, 260.0);
+    let (_, win_h) = ui.window_size();
+    let h = adaptive_table_h(
+        trash.len(),
+        34.0,
+        (win_h - 320.0).clamp(260.0, 760.0),
+        140.0,
+    );
     ui.table(&columns, trash.len())
         .h(h)
         .row_height(34.0)
@@ -2422,6 +2803,22 @@ fn db_trash_section(
     if let Some(id) = pending_purge_exec {
         state.modals.records.confirm_purge_db_id = None;
         ctrl.dispatch(UserAction::PurgeDbGame(id));
+    }
+    let (tr_new_page, _) = render_pagination_bar(
+        ui,
+        lang,
+        PagerSpec {
+            page: ctrl.records.db_trash_page,
+            page_size: 50,
+            total: ctrl.records.db_trash_total,
+            capped: false,
+            show_size_pills: false,
+            key_prefix: "db-trash",
+        },
+    );
+    if let Some(p) = tr_new_page {
+        ctrl.records.db_trash_page = p;
+        ctrl.dispatch(UserAction::RefreshDb);
     }
 }
 
@@ -2626,7 +3023,13 @@ fn fox_records_tab(
             TableColumn::new(&col_ops).w(150.0),
         ];
         let row_h = 34.0;
-        let table_h = ((entries.len() as f32) * row_h + 36.0).clamp(180.0, 380.0);
+        let (_, win_h) = ui.window_size();
+        let table_h = adaptive_table_h(
+            entries.len(),
+            row_h,
+            (win_h - 320.0).clamp(260.0, 760.0),
+            180.0,
+        );
         let mut fox_selected = state
             .modals
             .records

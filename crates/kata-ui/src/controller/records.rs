@@ -187,6 +187,26 @@ pub struct RecordsControllerState {
     pub db_edition_sig: Option<String>,
     // --- Phase 5 opening filter & expanded player analytics ---
     pub db_filter_opening: Option<u16>,
+    pub db_filter_ai: bool,
+    pub db_filter_coach: bool,
+    pub db_filter_variations: bool,
+    pub db_filter_i18n: bool,
+    pub db_filter_result: kata_db::GameResultFilter,
+    /// `0=All, 1=2020+, 2=2010s, 3=2000s, 4=<2000`
+    pub db_filter_era: u8,
+    pub db_sort_asc: bool,
+    pub db_page: usize,
+    pub db_page_size: usize,
+    pub db_total_matching: usize,
+    pub db_total_capped: bool,
+    pub db_trash_page: usize,
+    pub db_trash_total: usize,
+    pub db_player_page: usize,
+    pub db_player_page_size: usize,
+    pub db_player_total_matching: usize,
+    pub db_player_region: String,
+    pub db_player_min_games: u32,
+    pub db_player_sort: kata_db::PlayerSort,
     pub db_player_filter_white: Option<bool>,
     /// `0=All, 1=2020+, 2=2010s, 3=2000s, 4=<2000`
     pub db_player_era: u8,
@@ -252,6 +272,25 @@ impl Default for RecordsControllerState {
             last_l2_backfilled: None,
             db_edition_sig: None,
             db_filter_opening: None,
+            db_filter_ai: false,
+            db_filter_coach: false,
+            db_filter_variations: false,
+            db_filter_i18n: false,
+            db_filter_result: kata_db::GameResultFilter::All,
+            db_filter_era: 0,
+            db_sort_asc: false,
+            db_page: 0,
+            db_page_size: 50,
+            db_total_matching: 0,
+            db_total_capped: false,
+            db_trash_page: 0,
+            db_trash_total: 0,
+            db_player_page: 0,
+            db_player_page_size: 50,
+            db_player_total_matching: 0,
+            db_player_region: String::new(),
+            db_player_min_games: 0,
+            db_player_sort: kata_db::PlayerSort::GamesDesc,
             db_player_filter_white: None,
             db_player_era: 0,
             db_player_std19_only: true,
@@ -355,27 +394,73 @@ impl AppController {
                 return;
             }
         };
+        let (date_min, date_max) = match self.records.db_filter_era {
+            1 => (Some(20_200_101), Some(20_991_231)),
+            2 => (Some(20_100_101), Some(20_191_231)),
+            3 => (Some(20_000_101), Some(20_091_231)),
+            4 => (Some(1), Some(19_991_231)),
+            _ => (None, None),
+        };
+        let page_size = self.records.db_page_size.clamp(10, 200);
+        self.records.db_page_size = page_size;
         let query = kata_db::GameQuery {
             text: self.records.db_query_text.clone(),
             collection_id: self.records.db_filter_collection,
             player_id: self.records.db_filter_player,
             opening_code: self.records.db_filter_opening,
             only_commented: self.records.db_filter_commented,
+            only_ai: self.records.db_filter_ai,
+            only_variations: self.records.db_filter_variations,
+            only_coach: self.records.db_filter_coach,
+            only_i18n: self.records.db_filter_i18n,
+            result_filter: self.records.db_filter_result,
+            date_min,
+            date_max,
             board_size: self.records.db_filter_board,
-            limit: 500,
+            sort_asc: self.records.db_sort_asc,
+            offset: self.records.db_page.saturating_mul(page_size),
+            limit: page_size,
             ..kata_db::GameQuery::default()
         };
+        let trash_page_size = 50usize;
         let trash_q = kata_db::GameQuery {
             only_trashed: true,
-            limit: 500,
+            offset: self.records.db_trash_page.saturating_mul(trash_page_size),
+            limit: trash_page_size,
             ..kata_db::GameQuery::default()
         };
-        match db.list_games(&query) {
-            Ok(items) => self.records.db_items = items,
+        match db.list_games_paged(&query) {
+            Ok(mut page) => {
+                if page.items.is_empty() && self.records.db_page > 0 && page.total_matching > 0 {
+                    let last_page = page.total_matching.saturating_sub(1) / page_size;
+                    self.records.db_page = last_page;
+                    let mut clamped_q = query.clone();
+                    clamped_q.offset = last_page * page_size;
+                    if let Ok(retry) = db.list_games_paged(&clamped_q) {
+                        page = retry;
+                    }
+                }
+                self.records.db_items = page.items;
+                self.records.db_total_matching = page.total_matching;
+                self.records.db_total_capped = page.total_capped;
+            }
             Err(e) => self.records.last_error = Some(e.to_string()),
         }
-        if let Ok(trash) = db.list_games(&trash_q) {
-            self.records.db_trash = trash;
+        if let Ok(mut trash_page) = db.list_games_paged(&trash_q) {
+            if trash_page.items.is_empty()
+                && self.records.db_trash_page > 0
+                && trash_page.total_matching > 0
+            {
+                let last_page = trash_page.total_matching.saturating_sub(1) / trash_page_size;
+                self.records.db_trash_page = last_page;
+                let mut retry_q = trash_q;
+                retry_q.offset = last_page * trash_page_size;
+                if let Ok(retry) = db.list_games_paged(&retry_q) {
+                    trash_page = retry;
+                }
+            }
+            self.records.db_trash = trash_page.items;
+            self.records.db_trash_total = trash_page.total_matching;
         }
         self.records.db_collections = db.list_collections();
         self.records.legacy_migrated_done = db.is_legacy_migrated();
@@ -391,7 +476,7 @@ impl AppController {
                     .is_some_and(|rev| db.bundled_seed_rev().as_deref() != Some(rev.as_str()));
                 needs_initial || needs_rev_upgrade
             });
-        self.records.db_players = db.list_players(&self.records.db_player_query, 150);
+        self.refresh_db_players();
         self.refresh_player_analytics();
     }
 
@@ -456,7 +541,26 @@ impl AppController {
 
     pub(crate) fn refresh_db_players(&mut self) {
         let Ok(db) = self.records_db() else { return };
-        self.records.db_players = db.list_players(&self.records.db_player_query, 150);
+        let page_size = self.records.db_player_page_size.clamp(10, 200);
+        self.records.db_player_page_size = page_size;
+        let q = kata_db::PlayerQuery {
+            text: self.records.db_player_query.clone(),
+            region: self.records.db_player_region.clone(),
+            min_games: self.records.db_player_min_games,
+            sort: self.records.db_player_sort,
+            offset: self.records.db_player_page.saturating_mul(page_size),
+            limit: page_size,
+        };
+        let mut page = db.list_players_paged(&q);
+        if page.items.is_empty() && self.records.db_player_page > 0 && page.total_matching > 0 {
+            let last_page = page.total_matching.saturating_sub(1) / page_size;
+            self.records.db_player_page = last_page;
+            let mut retry_q = q;
+            retry_q.offset = last_page * page_size;
+            page = db.list_players_paged(&retry_q);
+        }
+        self.records.db_players = page.items;
+        self.records.db_player_total_matching = page.total_matching;
     }
 
     pub(crate) fn set_db_player_style_filters(
@@ -509,12 +613,19 @@ impl AppController {
             self.records.db_filter_collection = None;
             self.records.db_filter_opening = None;
             self.records.db_filter_commented = false;
+            self.records.db_filter_ai = false;
+            self.records.db_filter_coach = false;
+            self.records.db_filter_variations = false;
+            self.records.db_filter_i18n = false;
+            self.records.db_filter_result = kata_db::GameResultFilter::All;
+            self.records.db_filter_era = 0;
             self.records.db_filter_board = None;
             self.records.db_query_text.clear();
         } else if self.records.db_filter_player != player_id {
             self.records.db_filter_opening = None;
         }
         self.records.db_filter_player = player_id;
+        self.records.db_page = 0;
         self.refresh_db();
     }
 

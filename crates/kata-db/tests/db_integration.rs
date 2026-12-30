@@ -895,3 +895,141 @@ fn external_db_zip_detect_extract_and_import_to_default() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn paged_games_and_players_filters_and_sorting() {
+    use kata_db::{GameResultFilter, PlayerQuery, PlayerSort};
+    let dir = temp_dir("paged_filters");
+    let db = GoDatabase::open(&dir).unwrap();
+    let cid = db.create_or_get_collection("Mix", CollectionKind::Book).unwrap();
+
+    // 4 games across eras, results, board sizes, variations, and coach/comment flags.
+    let g1 = "(;GM[1]FF[4]SZ[19]PB[Shin Jinseo]PW[Ke Jie]DT[2024-05-01]RE[B+R];B[pd];W[dd]C[nice])";
+    let g2 = "(;GM[1]FF[4]SZ[19]PB[Cho Chikun]PW[Lee Sedol]DT[1998-03-10]RE[W+2.5];B[dp](;W[pd])(;W[dd]))";
+    let g3 = "(;GM[1]FF[4]SZ[9]PB[Ke Jie]PW[Shin Jinseo]DT[2015-08-20]RE[0];B[ee];W[ce])";
+    let g4 = "(;GM[1]FF[4]SZ[13]PB[Cho Chikun]PW[Ke Jie]DT[2005-01-02]RE[W+R];B[dd];W[jj])";
+    for (s, lbl) in [(g1, "g1"), (g2, "g2"), (g3, "g3"), (g4, "g4")] {
+        let out = db.ingest_game(prep(s, lbl), Some(cid)).unwrap();
+        if lbl == "g1"
+            && let IngestOutcome::Inserted(id) = out
+        {
+            db.put_game_coach_json(id, br#"{"s":"ok"}"#).unwrap();
+        }
+    }
+
+    // Unfiltered paged + sort order (desc vs asc).
+    let p_desc = db
+        .list_games_paged(&GameQuery {
+            limit: 2,
+            offset: 0,
+            ..GameQuery::default()
+        })
+        .unwrap();
+    assert_eq!(p_desc.total_matching, 4);
+    assert!(!p_desc.total_capped);
+    assert_eq!(p_desc.items[0].meta.played_date, 20_240_501);
+    let p_desc_2 = db
+        .list_games_paged(&GameQuery {
+            limit: 2,
+            offset: 2,
+            ..GameQuery::default()
+        })
+        .unwrap();
+    assert_eq!(p_desc_2.items[1].meta.played_date, 19_980_310);
+    let p_asc = db
+        .list_games_paged(&GameQuery {
+            limit: 2,
+            sort_asc: true,
+            ..GameQuery::default()
+        })
+        .unwrap();
+    assert_eq!(p_asc.items[0].meta.played_date, 19_980_310);
+
+    // Flag & result & era filters.
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            only_variations: true,
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        1
+    );
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            only_coach: true,
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        1
+    );
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            result_filter: GameResultFilter::WhiteWin,
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        2
+    );
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            result_filter: GameResultFilter::Counted,
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        1
+    );
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            result_filter: GameResultFilter::Jigo,
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        1
+    );
+    assert_eq!(
+        db.list_games_paged(&GameQuery {
+            date_min: Some(20_100_101),
+            date_max: Some(20_191_231),
+            ..GameQuery::default()
+        })
+        .unwrap()
+        .total_matching,
+        1
+    );
+
+    // Players paged: region + min_games + sort.
+    let kr_page = db.list_players_paged(&PlayerQuery {
+        region: "KR".into(),
+        min_games: 1,
+        sort: PlayerSort::GamesDesc,
+        offset: 0,
+        limit: 10,
+        ..PlayerQuery::default()
+    });
+    assert!(kr_page.total_matching >= 2);
+    assert!(kr_page.items.iter().all(|p| p.entity.country == "KR"));
+    let min3 = db.list_players_paged(&PlayerQuery {
+        min_games: 3,
+        limit: 10,
+        ..PlayerQuery::default()
+    });
+    assert_eq!(min3.total_matching, 1); // Ke Jie has 3 games.
+    let by_name = db.list_players_paged(&PlayerQuery {
+        min_games: 1,
+        sort: PlayerSort::NameAsc,
+        limit: 2,
+        ..PlayerQuery::default()
+    });
+    assert_eq!(by_name.items.len(), 2);
+    assert!(
+        by_name.items[0].entity.canonical_name.to_lowercase()
+            <= by_name.items[1].entity.canonical_name.to_lowercase()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

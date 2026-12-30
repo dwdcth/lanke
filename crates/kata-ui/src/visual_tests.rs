@@ -2570,3 +2570,68 @@ fn visual_47c_players_l2_deep_stats() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn visual_48_records_adaptive_pagination() {
+    let dir = std::env::temp_dir().join(format!("lanke-vis48-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    let db = ctrl.records_db().unwrap();
+    let cid = db
+        .create_or_get_collection("ProGames", kata_db::CollectionKind::Book)
+        .unwrap();
+    for i in 0..30usize {
+        let sgf = format!(
+            "(;GM[1]FF[4]SZ[19]PB[PlayerA{i}]PW[PlayerB{i}]DT[2024-01-{:02}]RE[B+R];B[pd];W[dd];B[pp];W[dp])",
+            (i % 28) + 1
+        );
+        let t = kata_core::parse_sgf(&sgf).unwrap();
+        db.ingest_game(
+            kata_db::PreparedGame::from_tree(
+                &t,
+                sgf.as_bytes(),
+                sgf.clone(),
+                kata_db::GameSource::ImportFile,
+                format!("g{i}.sgf"),
+            ),
+            Some(cid),
+        )
+        .unwrap();
+    }
+    ctrl.records.db_player_page_size = 25;
+    ctrl.records.db_page_size = 25;
+    ctrl.dispatch(crate::actions::UserAction::RefreshDb);
+    ctrl.dispatch(crate::actions::UserAction::SelectDbPlayer(None));
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    app.ui.modals.request(ModalId::Records);
+    for _ in 0..2 {
+        ctx.frame(&mut target, &mut app);
+    }
+    app.ui.modals.records.tab = 4;
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    write_png(
+        &output_dir().join("48_records_adaptive_pagination.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    app.ui.modals.records.tab = 0;
+    for _ in 0..3 {
+        ctx.frame(&mut target, &mut app);
+    }
+    write_png(
+        &output_dir().join("48b_records_games_filters_pager.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

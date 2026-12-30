@@ -29,10 +29,11 @@ use crate::schema::{
     CollectionKind, CollectionMeta, DB_SCHEMA_VERSION, DEDUP_CANONICAL, DEDUP_PREFIX60, DEDUP_RAW,
     DbStats, EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, EditionSummary, FLAG_AI_ANALYZED,
     FLAG_HAS_COACH, FLAG_HAS_COMMENTS, FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP,
-    FLAG_TRASHED, GameEdition, GameListItem, GameMeta, GameQuery, GameResultCode, GameSource,
-    GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX, KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF,
-    KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX, OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity,
-    PlayerListEntry, STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM,
+    FLAG_TRASHED, GameEdition, GameListItem, GameMeta, GamePage, GameQuery, GameResultCode,
+    GameResultFilter, GameSource, GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX,
+    KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF, KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX,
+    OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity, PlayerListEntry, PlayerPage, PlayerQuery,
+    PlayerSort, STYLE_FLAG_TRASHED, SYS_COLL_META, SYS_DATE_IDX, SYS_DOJO_ITEM,
     SYS_PLAYER_ALIAS, SYS_TRASH_IDX, UNKNOWN_PLAYER_ID, coll_member_key,
     coll_member_prefix, coll_meta_key, date_idx_key, dedup_key, edition_key, ext_key,
     ext_lang_key, game_key, lang_to_id, now_unix_ms, parse_sgf_date, phrase_cache_key,
@@ -147,7 +148,9 @@ struct SummaryRow {
     black_id: u32,
     white_id: u32,
     opening_code: u16,
+    played_date: u32,
     board_x: u8,
+    result: GameResultCode,
     flags: u32,
     pb_lower: String,
     pw_lower: String,
@@ -163,7 +166,9 @@ impl SummaryRow {
             black_id: m.black_id,
             white_id: m.white_id,
             opening_code: m.opening_code,
+            played_date: m.played_date,
             board_x: m.board_x,
+            result: m.result,
             flags: m.flags,
             pb_lower: m.pb_raw.to_lowercase(),
             pw_lower: m.pw_raw.to_lowercase(),
@@ -186,6 +191,71 @@ impl SummaryRow {
             return false;
         }
         if q.only_ai && self.flags & FLAG_AI_ANALYZED == 0 {
+            return false;
+        }
+        if q.only_variations && self.flags & FLAG_HAS_VARIATIONS == 0 {
+            return false;
+        }
+        if q.only_coach && self.flags & FLAG_HAS_COACH == 0 {
+            return false;
+        }
+        if q.only_i18n && self.flags & FLAG_HAS_I18N == 0 {
+            return false;
+        }
+        match q.result_filter {
+            GameResultFilter::All => {}
+            GameResultFilter::BlackWin => {
+                if !matches!(
+                    self.result,
+                    GameResultCode::BlackResign
+                        | GameResultCode::BlackTime
+                        | GameResultCode::BlackForfeit
+                        | GameResultCode::BlackPoints(_)
+                ) {
+                    return false;
+                }
+            }
+            GameResultFilter::WhiteWin => {
+                if !matches!(
+                    self.result,
+                    GameResultCode::WhiteResign
+                        | GameResultCode::WhiteTime
+                        | GameResultCode::WhiteForfeit
+                        | GameResultCode::WhitePoints(_)
+                ) {
+                    return false;
+                }
+            }
+            GameResultFilter::Jigo => {
+                if !matches!(self.result, GameResultCode::Jigo) {
+                    return false;
+                }
+            }
+            GameResultFilter::Resign => {
+                if !matches!(
+                    self.result,
+                    GameResultCode::BlackResign | GameResultCode::WhiteResign
+                ) {
+                    return false;
+                }
+            }
+            GameResultFilter::Counted => {
+                if !matches!(
+                    self.result,
+                    GameResultCode::BlackPoints(_) | GameResultCode::WhitePoints(_)
+                ) {
+                    return false;
+                }
+            }
+        }
+        if let Some(dmin) = q.date_min
+            && self.played_date < dmin
+        {
+            return false;
+        }
+        if let Some(dmax) = q.date_max
+            && (self.played_date == 0 || self.played_date > dmax)
+        {
             return false;
         }
         if let Some(sz) = q.board_size
@@ -2667,7 +2737,408 @@ impl GoDatabase {
         Ok(out)
     }
 
-    /// O(1) incremental database stats (zero full-table scan, P0-2).
+    /// Paginated game listing supporting expanded filters, `sort_asc`, O(1)
+    /// unfiltered totals, and capped streaming counts (`5_000+`) above 100k games.
+    pub fn list_games_paged(&self, q: &GameQuery) -> DbResult<GamePage> {
+        const STREAM_COUNT_CAP: usize = 5_000;
+        let limit = if q.limit == 0 { 50 } else { q.limit };
+        let needle = q.text.trim().to_lowercase();
+        let has_secondary = !needle.is_empty()
+            || q.only_commented
+            || q.only_ai
+            || q.only_variations
+            || q.only_coach
+            || q.only_i18n
+            || q.result_filter != GameResultFilter::All
+            || q.date_min.is_some()
+            || q.date_max.is_some()
+            || q.board_size.is_some()
+            || q.opening_code.is_some();
+
+        // Determine O(1) exact total when no secondary filters apply.
+        let o1_total: Option<usize> = if !has_secondary {
+            if q.only_trashed && q.collection_id.is_none() && q.player_id.is_none() {
+                Some(self.stat_trashed_games.load(Ordering::SeqCst) as usize)
+            } else if !q.include_trashed && q.collection_id.is_none() && q.player_id.is_none() {
+                let total = self.stat_total_games.load(Ordering::SeqCst);
+                let trashed = self.stat_trashed_games.load(Ordering::SeqCst);
+                Some(total.saturating_sub(trashed) as usize)
+            } else if let Some(cid) = q.collection_id
+                && q.player_id.is_none()
+                && !q.only_trashed
+            {
+                self.coll_cache
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&cid)
+                    .map(|m| m.game_count as usize)
+            } else if let Some(pid) = q.player_id
+                && q.collection_id.is_none()
+                && !q.only_trashed
+                && !q.include_trashed
+            {
+                let c = self
+                    .player_game_counts
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&pid)
+                    .copied()
+                    .unwrap_or(0) as usize;
+                Some(c)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let count_cap = STREAM_COUNT_CAP.max(q.offset.saturating_add(limit).saturating_add(1));
+        let need_more_for_page = |out_len: usize, matched: usize| -> bool {
+            if out_len < limit {
+                true
+            } else if o1_total.is_some() {
+                false
+            } else {
+                matched < count_cap
+            }
+        };
+
+        // Fast trash path.
+        if q.only_trashed {
+            let mut items = Vec::new();
+            let mut matched = 0usize;
+            let mut capped = false;
+            let mut handle = |k: &[u8]| -> DbResult<bool> {
+                if k.len() != 13 {
+                    return Ok(true);
+                }
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[5..13]);
+                let gid = u64::from_be_bytes(gid_b);
+                let Some(meta) = self.get_game_meta(gid)? else {
+                    return Ok(true);
+                };
+                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                    return Ok(true);
+                }
+                if !need_more_for_page(items.len(), matched) {
+                    capped = true;
+                    return Ok(false);
+                }
+                if matched >= q.offset && items.len() < limit {
+                    let ed = meta.default_edition_id;
+                    items.push(GameListItem { meta, edition_id: ed });
+                }
+                matched += 1;
+                Ok(need_more_for_page(items.len(), matched))
+            };
+            if q.sort_asc {
+                for guard in self.ks_sys.prefix([SYS_TRASH_IDX]) {
+                    let (k, _) = guard.into_inner()?;
+                    if !handle(&k)? {
+                        break;
+                    }
+                }
+            } else {
+                for guard in self.ks_sys.prefix([SYS_TRASH_IDX]).rev() {
+                    let (k, _) = guard.into_inner()?;
+                    if !handle(&k)? {
+                        break;
+                    }
+                }
+            }
+            let (total_matching, total_capped) = match o1_total {
+                Some(t) => (t, false),
+                None => (matched, capped),
+            };
+            return Ok(GamePage {
+                items,
+                total_matching,
+                total_capped,
+            });
+        }
+
+        // Fast collection path.
+        if let Some(cid) = q.collection_id {
+            let mut items = Vec::new();
+            let mut matched = 0usize;
+            let mut capped = false;
+            let mut handle = |k: &[u8], v: &[u8]| -> DbResult<bool> {
+                if k.len() != 17 || v.len() != 2 {
+                    return Ok(true);
+                }
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[9..17]);
+                let gid = u64::from_be_bytes(gid_b);
+                let mut ed_b = [0u8; 2];
+                ed_b.copy_from_slice(v);
+                let edition_id = u16::from_be_bytes(ed_b);
+                let Some(meta) = self.get_game_meta(gid)? else {
+                    return Ok(true);
+                };
+                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                    return Ok(true);
+                }
+                if matched >= q.offset && items.len() < limit {
+                    items.push(GameListItem { meta, edition_id });
+                }
+                matched += 1;
+                if items.len() >= limit && o1_total.is_none() && matched >= count_cap {
+                    capped = true;
+                    return Ok(false);
+                }
+                Ok(need_more_for_page(items.len(), matched))
+            };
+            if q.sort_asc {
+                for guard in self.ks_sys.prefix(coll_member_prefix(cid)) {
+                    let (k, v) = guard.into_inner()?;
+                    if !handle(&k, &v)? {
+                        break;
+                    }
+                }
+            } else {
+                for guard in self.ks_sys.prefix(coll_member_prefix(cid)).rev() {
+                    let (k, v) = guard.into_inner()?;
+                    if !handle(&k, &v)? {
+                        break;
+                    }
+                }
+            }
+            let (total_matching, total_capped) = match o1_total {
+                Some(t) => (t, false),
+                None => (matched, capped),
+            };
+            return Ok(GamePage {
+                items,
+                total_matching,
+                total_capped,
+            });
+        }
+
+        // Fast (player, opening) secondary index path.
+        if let (Some(pid), Some(op)) = (q.player_id, q.opening_code)
+            && q.collection_id.is_none()
+            && op != OPENING_UNKNOWN
+            && self
+                .ks_sys
+                .get(sys_meta_key("player_opening_idx_v1"))?
+                .is_some()
+        {
+            let (start_k, end_k) = player_opening_range(pid, op);
+            let mut items = Vec::new();
+            let mut matched = 0usize;
+            let mut capped = false;
+            let mut handle = |k: &[u8]| -> DbResult<bool> {
+                if k.len() != 20 {
+                    return Ok(true);
+                }
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[12..20]);
+                let gid = u64::from_be_bytes(gid_b);
+                let Some(meta) = self.get_game_meta(gid)? else {
+                    return Ok(true);
+                };
+                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                    return Ok(true);
+                }
+                if matched >= q.offset && items.len() < limit {
+                    let ed = meta.default_edition_id;
+                    items.push(GameListItem { meta, edition_id: ed });
+                }
+                matched += 1;
+                if items.len() >= limit && matched >= count_cap {
+                    capped = true;
+                    return Ok(false);
+                }
+                Ok(true)
+            };
+            if q.sort_asc {
+                for guard in self.ks_sys.range(start_k..=end_k) {
+                    let (k, _) = guard.into_inner()?;
+                    if !handle(&k)? {
+                        break;
+                    }
+                }
+            } else {
+                for guard in self.ks_sys.range(start_k..=end_k).rev() {
+                    let (k, _) = guard.into_inner()?;
+                    if !handle(&k)? {
+                        break;
+                    }
+                }
+            }
+            return Ok(GamePage {
+                items,
+                total_matching: matched,
+                total_capped: capped,
+            });
+        }
+
+        // Fast player covering index path.
+        if let Some(pid) = q.player_id
+            && q.collection_id.is_none()
+        {
+            let (start_k, end_k) = player_game_range(pid, q.date_min.unwrap_or(0), q.date_max.unwrap_or(u32::MAX));
+            let mut items = Vec::new();
+            let mut seen_gids: HashSet<u64> = HashSet::new();
+            let mut matched = 0usize;
+            let mut capped = false;
+            let mut handle = |k: &[u8], v: &[u8]| -> DbResult<bool> {
+                if k.len() != 17 {
+                    return Ok(true);
+                }
+                if !q.include_trashed
+                    && !q.only_trashed
+                    && let Ok(sv) = postcard::from_bytes::<PerGameStyleVec>(v)
+                    && (sv.flags & STYLE_FLAG_TRASHED) != 0
+                {
+                    return Ok(true);
+                }
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[9..17]);
+                let gid = u64::from_be_bytes(gid_b);
+                if !seen_gids.insert(gid) {
+                    return Ok(true);
+                }
+                let Some(meta) = self.get_game_meta(gid)? else {
+                    return Ok(true);
+                };
+                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                    return Ok(true);
+                }
+                if matched >= q.offset && items.len() < limit {
+                    let ed = meta.default_edition_id;
+                    items.push(GameListItem { meta, edition_id: ed });
+                }
+                matched += 1;
+                if items.len() >= limit && o1_total.is_none() && matched >= count_cap {
+                    capped = true;
+                    return Ok(false);
+                }
+                Ok(need_more_for_page(items.len(), matched))
+            };
+            if q.sort_asc {
+                for guard in self.ks_player_games.range(start_k..=end_k) {
+                    let (k, v) = guard.into_inner()?;
+                    if !handle(&k, &v)? {
+                        break;
+                    }
+                }
+            } else {
+                for guard in self.ks_player_games.range(start_k..=end_k).rev() {
+                    let (k, v) = guard.into_inner()?;
+                    if !handle(&k, &v)? {
+                        break;
+                    }
+                }
+            }
+            let (total_matching, total_capped) = match o1_total {
+                Some(t) => (t, false),
+                None => (matched, capped),
+            };
+            return Ok(GamePage {
+                items,
+                total_matching,
+                total_capped,
+            });
+        }
+
+        // Exact in-memory index path (<= 100k games).
+        let mem_res: Option<(Vec<u64>, usize)> = {
+            let guard = self.summaries.read().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|map| {
+                let mut ids = Vec::with_capacity(limit);
+                let mut total = 0usize;
+                if q.sort_asc {
+                    for r in map.values() {
+                        if r.matches(q, &needle) {
+                            if total >= q.offset && ids.len() < limit {
+                                ids.push(r.game_id);
+                            }
+                            total += 1;
+                        }
+                    }
+                } else {
+                    for r in map.values().rev() {
+                        if r.matches(q, &needle) {
+                            if total >= q.offset && ids.len() < limit {
+                                ids.push(r.game_id);
+                            }
+                            total += 1;
+                        }
+                    }
+                }
+                (ids, total)
+            })
+        };
+        if let Some((ids, total_matching)) = mem_res {
+            let mut items = Vec::with_capacity(ids.len());
+            for gid in ids {
+                if let Some(meta) = self.get_game_meta(gid)? {
+                    let ed = meta.default_edition_id;
+                    items.push(GameListItem { meta, edition_id: ed });
+                }
+            }
+            return Ok(GamePage {
+                items,
+                total_matching,
+                total_capped: false,
+            });
+        }
+
+        // Streaming fallback over date index (> 100k games).
+        let mut items = Vec::new();
+        let mut matched = 0usize;
+        let mut capped = false;
+        let mut handle = |k: &[u8]| -> DbResult<bool> {
+            if k.len() != 13 {
+                return Ok(true);
+            }
+            let mut gid_b = [0u8; 8];
+            gid_b.copy_from_slice(&k[5..13]);
+            let gid = u64::from_be_bytes(gid_b);
+            let Some(meta) = self.get_game_meta(gid)? else {
+                return Ok(true);
+            };
+            if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                return Ok(true);
+            }
+            if matched >= q.offset && items.len() < limit {
+                let ed = meta.default_edition_id;
+                items.push(GameListItem { meta, edition_id: ed });
+            }
+            matched += 1;
+            if items.len() >= limit && o1_total.is_none() && matched >= count_cap {
+                capped = true;
+                return Ok(false);
+            }
+            Ok(need_more_for_page(items.len(), matched))
+        };
+        if q.sort_asc {
+            for guard in self.ks_sys.prefix([SYS_DATE_IDX]) {
+                let (k, _) = guard.into_inner()?;
+                if !handle(&k)? {
+                    break;
+                }
+            }
+        } else {
+            for guard in self.ks_sys.prefix([SYS_DATE_IDX]).rev() {
+                let (k, _) = guard.into_inner()?;
+                if !handle(&k)? {
+                    break;
+                }
+            }
+        }
+        let (total_matching, total_capped) = match o1_total {
+            Some(t) => (t, false),
+            None => (matched, capped),
+        };
+        Ok(GamePage {
+            items,
+            total_matching,
+            total_capped,
+        })
+    }
     pub fn stats(&self) -> DbResult<DbStats> {
         let total_collections = self
             .coll_cache
@@ -2969,6 +3440,84 @@ impl GoDatabase {
         });
         out.truncate(cap);
         out
+    }
+
+    /// Paginated player directory with region, minimum-games, and sort filters.
+    pub fn list_players_paged(&self, q: &PlayerQuery) -> PlayerPage {
+        let needle = q.text.trim().to_lowercase();
+        let needle_norm = normalize_alias_key(q.text.trim());
+        let region = q.region.trim().to_ascii_uppercase();
+        let limit = if q.limit == 0 { 50 } else { q.limit };
+        let counts = self
+            .player_game_counts
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let reg = self.players.read().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<PlayerListEntry> = reg
+            .all_entities()
+            .filter_map(|e| {
+                let count = counts.get(&e.player_id).copied().unwrap_or(0);
+                if count < u64::from(q.min_games) {
+                    return None;
+                }
+                if !region.is_empty() {
+                    let c = e.country.trim().to_ascii_uppercase();
+                    if region == "OTHER" {
+                        if matches!(c.as_str(), "CN" | "JP" | "KR" | "TW" | "AI") {
+                            return None;
+                        }
+                    } else if c != region {
+                        return None;
+                    }
+                }
+                if !needle.is_empty() {
+                    let matches_str = |s: &str| {
+                        s.to_lowercase().contains(&needle)
+                            || (!needle_norm.is_empty()
+                                && normalize_alias_key(s).contains(&needle_norm))
+                    };
+                    let hit = matches_str(&e.canonical_name)
+                        || e.zh_hans.as_deref().is_some_and(matches_str)
+                        || e.zh_hant.as_deref().is_some_and(matches_str)
+                        || e.ja.as_deref().is_some_and(matches_str)
+                        || e.ko.as_deref().is_some_and(matches_str)
+                        || e.en.as_deref().is_some_and(matches_str)
+                        || e.custom_aliases.iter().any(|a| matches_str(a));
+                    if !hit {
+                        return None;
+                    }
+                }
+                Some(PlayerListEntry {
+                    game_count: count,
+                    entity: e.clone(),
+                })
+            })
+            .collect();
+        match q.sort {
+            PlayerSort::GamesDesc => {
+                out.sort_by(|a, b| {
+                    b.game_count
+                        .cmp(&a.game_count)
+                        .then_with(|| a.entity.player_id.cmp(&b.entity.player_id))
+                });
+            }
+            PlayerSort::NameAsc => {
+                out.sort_by(|a, b| {
+                    a.entity
+                        .canonical_name
+                        .to_lowercase()
+                        .cmp(&b.entity.canonical_name.to_lowercase())
+                        .then_with(|| a.entity.player_id.cmp(&b.entity.player_id))
+                });
+            }
+        }
+        let total_matching = out.len();
+        let start = q.offset.min(total_matching);
+        let end = start.saturating_add(limit).min(total_matching);
+        PlayerPage {
+            items: out[start..end].to_vec(),
+            total_matching,
+        }
     }
 
     /// Bind an online handle/alias to `player_id`, rejecting silent hijacking of

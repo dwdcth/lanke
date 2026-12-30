@@ -689,6 +689,17 @@ impl ImportReport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GameResultFilter {
+    #[default]
+    All,
+    BlackWin,
+    WhiteWin,
+    Jigo,
+    Resign,
+    Counted,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GameQuery {
     pub text: String,
@@ -699,9 +710,46 @@ pub struct GameQuery {
     pub only_trashed: bool,
     pub only_commented: bool,
     pub only_ai: bool,
+    pub only_variations: bool,
+    pub only_coach: bool,
+    pub only_i18n: bool,
+    pub result_filter: GameResultFilter,
+    pub date_min: Option<u32>,
+    pub date_max: Option<u32>,
     pub board_size: Option<u8>,
+    pub sort_asc: bool,
     pub offset: usize,
     pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GamePage {
+    pub items: Vec<GameListItem>,
+    pub total_matching: usize,
+    pub total_capped: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerSort {
+    #[default]
+    GamesDesc,
+    NameAsc,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlayerQuery {
+    pub text: String,
+    pub region: String,
+    pub min_games: u32,
+    pub sort: PlayerSort,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlayerPage {
+    pub items: Vec<PlayerListEntry>,
+    pub total_matching: usize,
 }
 
 #[derive(Debug, Clone)]
