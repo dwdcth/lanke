@@ -59,6 +59,8 @@ pub struct RecordsDraft {
     pub selected_player_recent_row: Option<usize>,
     pub player_search_dirty_since: Option<std::time::Instant>,
     pub show_db_manager: bool,
+    pub shelf_filter: String,
+    pub shelf_sort_by_name: bool,
 }
 
 impl RecordsDraft {
@@ -90,6 +92,7 @@ impl RecordsDraft {
         self.selected_player_recent_row = None;
         self.player_search_dirty_since = None;
         self.show_db_manager = false;
+        self.shelf_filter.clear();
         self.tab = 0;
     }
 }
@@ -1184,6 +1187,25 @@ fn records_tab_body(
                                 clear_player_filter = true;
                             }
                         }
+                        if let Some(cid) = ctrl.records.db_filter_collection {
+                            let cname = ctrl
+                                .records
+                                .db_collections
+                                .iter()
+                                .find(|c| c.id == cid)
+                                .map(|c| resolve_collection_display(&c.name, c.kind, lang).title)
+                                .unwrap_or_else(|| format!("#{cid}"));
+                            if ui
+                                .button(format!("{cname} ×"))
+                                .small()
+                                .variant(ButtonVariant::Primary)
+                                .tooltip(tr_ui(lang, "records:db_filter_collection_clear"))
+                                .clicked()
+                            {
+                                ctrl.records.db_filter_collection = None;
+                                filter_changed = true;
+                            }
+                        }
                         if ui
                             .button(tr_ui(lang, "records:db_filter_commented"))
                             .small()
@@ -1924,6 +1946,162 @@ fn db_meta_editor(
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShelfGroup {
+    Pro,
+    Ai,
+    Study,
+    Personal,
+}
+
+impl ShelfGroup {
+    const ALL: [ShelfGroup; 4] = [
+        ShelfGroup::Pro,
+        ShelfGroup::Ai,
+        ShelfGroup::Study,
+        ShelfGroup::Personal,
+    ];
+
+    fn header_key(self) -> &'static str {
+        match self {
+            ShelfGroup::Pro => "shelf:group_pro",
+            ShelfGroup::Ai => "shelf:group_ai",
+            ShelfGroup::Study => "shelf:group_study",
+            ShelfGroup::Personal => "shelf:group_personal",
+        }
+    }
+
+    fn accent_rgb(self) -> u32 {
+        match self {
+            ShelfGroup::Pro => 0x2563EB,
+            ShelfGroup::Ai => 0x7C3AED,
+            ShelfGroup::Study => 0x059669,
+            ShelfGroup::Personal => 0xD97706,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CollectionDisplay {
+    title: String,
+    subtitle: String,
+    group: ShelfGroup,
+    icon: IconName,
+    accent_rgb: u32,
+}
+
+fn format_thousands(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len <= 3 {
+        return s;
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn is_builtin_coll_name(trimmed: &str, key: &str) -> bool {
+    kata_core::Lang::ALL
+        .iter()
+        .any(|&l| tr_ui(l, key).eq_ignore_ascii_case(trimmed))
+}
+
+fn resolve_collection_display(
+    raw_name: &str,
+    kind: kata_db::CollectionKind,
+    lang: kata_core::Lang,
+) -> CollectionDisplay {
+    let trimmed = raw_name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    let builtin_pack: Option<(&str, ShelfGroup, IconName)> = match lower.as_str() {
+        "cwi_games" => Some(("cwi_games", ShelfGroup::Pro, IconName::Award)),
+        "yenw_pro_ai" => Some(("yenw_pro_ai", ShelfGroup::Pro, IconName::Sparkle)),
+        "lucidtree_pro_23k" => Some(("lucidtree_pro_23k", ShelfGroup::Pro, IconName::Award)),
+        "qipu_pro_and_classic" => Some(("qipu_pro_and_classic", ShelfGroup::Pro, IconName::FileText)),
+        "foxwq_pro_10k" => Some(("foxwq_pro_10k", ShelfGroup::Pro, IconName::Globe)),
+        "alphago_all" => Some(("alphago_all", ShelfGroup::Ai, IconName::Cpu)),
+        "alphago_teach_book" => Some(("alphago_teach_book", ShelfGroup::Ai, IconName::Sparkle)),
+        "katago_rating_latest" => Some(("katago_rating_latest", ShelfGroup::Ai, IconName::Cpu)),
+        "qipu_joseki_classic" => Some(("qipu_joseki_classic", ShelfGroup::Study, IconName::Bookmark)),
+        "open_joseki_bundle" => Some(("open_joseki_bundle", ShelfGroup::Study, IconName::Bookmark)),
+        "open_classroom_sgf" => Some(("open_classroom_sgf", ShelfGroup::Study, IconName::FileText)),
+        "qipu_classroom_annotated" => {
+            Some(("qipu_classroom_annotated", ShelfGroup::Study, IconName::FileText))
+        }
+        "gogameguru_weekly_420" => {
+            Some(("gogameguru_weekly_420", ShelfGroup::Study, IconName::Sparkle))
+        }
+        "pd_kanzufu_and_xxqj" => {
+            Some(("pd_kanzufu_and_xxqj", ShelfGroup::Study, IconName::Bookmark))
+        }
+        "schancel_goproblems_6k" => {
+            Some(("schancel_goproblems_6k", ShelfGroup::Study, IconName::Bookmark))
+        }
+        "wildfox_cn_sgf_utf8" => Some(("wildfox_cn_sgf_utf8", ShelfGroup::Study, IconName::Globe)),
+        "qipu_dojo_curated" => Some(("qipu_dojo_curated", ShelfGroup::Study, IconName::Award)),
+        _ => None,
+    };
+    if let Some((slug, group, icon)) = builtin_pack {
+        return CollectionDisplay {
+            title: tr_ui(lang, &format!("shelf:pack:{slug}:title")),
+            subtitle: tr_ui(lang, &format!("shelf:pack:{slug}:desc")),
+            group,
+            icon,
+            accent_rgb: group.accent_rgb(),
+        };
+    }
+
+    if is_builtin_coll_name(trimmed, "records:db_coll_fox") {
+        return CollectionDisplay {
+            title: tr_ui(lang, "records:db_coll_fox"),
+            subtitle: tr_ui(lang, "shelf:desc_fox"),
+            group: ShelfGroup::Personal,
+            icon: IconName::Globe,
+            accent_rgb: ShelfGroup::Personal.accent_rgb(),
+        };
+    }
+    if is_builtin_coll_name(trimmed, "records:db_coll_local") {
+        return CollectionDisplay {
+            title: tr_ui(lang, "records:db_coll_local"),
+            subtitle: tr_ui(lang, "shelf:desc_local"),
+            group: ShelfGroup::Personal,
+            icon: IconName::Save,
+            accent_rgb: ShelfGroup::Personal.accent_rgb(),
+        };
+    }
+    if is_builtin_coll_name(trimmed, "records:db_coll_migrated") {
+        return CollectionDisplay {
+            title: tr_ui(lang, "records:db_coll_migrated"),
+            subtitle: tr_ui(lang, "shelf:desc_migrated"),
+            group: ShelfGroup::Personal,
+            icon: IconName::Archive,
+            accent_rgb: ShelfGroup::Personal.accent_rgb(),
+        };
+    }
+
+    let (kind_key, icon) = match kind {
+        kata_db::CollectionKind::UserFolder => ("shelf:kind_user_folder", IconName::FolderOpen),
+        kata_db::CollectionKind::Book => ("shelf:kind_book", IconName::FileText),
+        kata_db::CollectionKind::Folder => ("shelf:kind_folder", IconName::FolderOpen),
+        kata_db::CollectionKind::Tag => ("shelf:kind_tag", IconName::Bookmark),
+    };
+    CollectionDisplay {
+        title: raw_name.to_string(),
+        subtitle: tr_ui(lang, kind_key),
+        group: ShelfGroup::Personal,
+        icon,
+        accent_rgb: ShelfGroup::Personal.accent_rgb(),
+    }
+}
+
 fn db_collections_tab(
     ui: &mut Ui<'_>,
     ctrl: &mut AppController,
@@ -1931,12 +2109,107 @@ fn db_collections_tab(
     lang: kata_core::Lang,
 ) {
     let t = ui.theme();
+    let is_dark = ctrl.config.ui_state.dark_mode;
     let colls = &ctrl.records.db_collections;
     if colls.is_empty() {
         ui.container(
             Style::column()
                 .w_fill()
-                .h(180)
+                .min_h(220.0)
+                .items_center()
+                .justify_center()
+                .gap(10)
+                .bg(t.muted)
+                .border(1, t.border)
+                .rounded(t.radius_lg),
+        )
+        .children(|ui| {
+            ui.container(
+                Style::row()
+                    .size(44, 44)
+                    .items_center()
+                    .justify_center()
+                    .bg(t.accent.alpha(0.12))
+                    .rounded(999),
+            )
+            .children(|ui| {
+                ui.icon(IconName::FolderOpen).text_color(t.accent);
+            });
+            ui.text(tr_ui(lang, "records:empty")).text_sm().muted();
+        });
+        return;
+    }
+
+    let total_shelves = colls.len();
+    let total_games: u64 = colls.iter().map(|c| c.game_count).sum();
+    let active_coll = ctrl.records.db_filter_collection;
+    let mut clear_active = false;
+
+    // Top summary, filter input, and sort control bar.
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.text(tr_format(
+            lang,
+            "shelf:summary",
+            &[
+                ("shelves", FmtArg::Int(total_shelves as i64)),
+                ("games", FmtArg::Text(format_thousands(total_games))),
+            ],
+        ))
+        .text_sm()
+        .mono()
+        .tabular_nums(true)
+        .muted();
+        ui.spacer();
+        ui.text_input(&mut state.modals.records.shelf_filter)
+            .w(170.0)
+            .placeholder(tr_ui(lang, "shelf:filter_placeholder"));
+        let mut sort_idx = usize::from(state.modals.records.shelf_sort_by_name);
+        if ui.segmented(&mut sort_idx).small().children(|g| {
+            g.item(0, tr_ui(lang, "shelf:sort_count"));
+            g.item(1, tr_ui(lang, "shelf:sort_name"));
+        }) {
+            state.modals.records.shelf_sort_by_name = sort_idx == 1;
+        }
+        if active_coll.is_some()
+            && ui
+                .button(tr_ui(lang, "shelf:clear_filter"))
+                .small()
+                .ghost()
+                .clicked()
+        {
+            clear_active = true;
+        }
+    });
+
+    if clear_active {
+        ctrl.records.db_filter_collection = None;
+        ctrl.records.db_page = 0;
+        ctrl.dispatch(UserAction::RefreshDb);
+        return;
+    }
+
+    let q = state.modals.records.shelf_filter.trim().to_lowercase();
+    let sort_by_name = state.modals.records.shelf_sort_by_name;
+    let mut entries: Vec<(u32, String, u64, CollectionDisplay)> = colls
+        .iter()
+        .filter_map(|c| {
+            let disp = resolve_collection_display(&c.name, c.kind, lang);
+            if !q.is_empty()
+                && !disp.title.to_lowercase().contains(&q)
+                && !disp.subtitle.to_lowercase().contains(&q)
+                && !c.name.to_lowercase().contains(&q)
+            {
+                return None;
+            }
+            Some((c.id, c.name.clone(), c.game_count, disp))
+        })
+        .collect();
+
+    if entries.is_empty() {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .min_h(160.0)
                 .items_center()
                 .justify_center()
                 .gap(6)
@@ -1945,24 +2218,154 @@ fn db_collections_tab(
                 .rounded(t.radius),
         )
         .children(|ui| {
-            ui.text(tr_ui(lang, "records:empty")).text_sm().muted();
+            ui.text(tr_ui(lang, "shelf:empty_filter"))
+                .text_sm()
+                .muted();
         });
         return;
     }
+
     let mut picked: Option<u32> = None;
-    let active_coll = ctrl.records.db_filter_collection;
-    ui.flow().w_fill().gap(8).children(|ui| {
-        for c in colls {
-            ui.key(format!("coll-{}", c.id), |ui| {
-                let lbl = format!("{} ({})", c.name, c.game_count);
-                let active = active_coll == Some(c.id);
-                let btn = ui.button(lbl).icon(IconName::FolderOpen).small();
-                if (if active { btn.primary() } else { btn }).clicked() {
-                    picked = Some(c.id);
+    for group in ShelfGroup::ALL {
+        let mut group_items: Vec<&(u32, String, u64, CollectionDisplay)> = entries
+            .iter()
+            .filter(|(_, _, _, d)| d.group == group)
+            .collect();
+        if group_items.is_empty() {
+            continue;
+        }
+        if sort_by_name {
+            group_items.sort_by(|a, b| a.3.title.cmp(&b.3.title).then_with(|| b.2.cmp(&a.2)));
+        } else {
+            group_items.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.3.title.cmp(&b.3.title)));
+        }
+        let g_games: u64 = group_items.iter().map(|it| it.2).sum();
+        let group_color = cpui::Color::hex(group.accent_rgb());
+
+        ui.column().w_fill().gap(5).children(|ui| {
+            // Section header: 3px accent bar + title + muted summary count.
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.container(Style::row().w(3).h(13).bg(group_color).rounded(2))
+                    .children(|_| {});
+                ui.text(tr_ui(lang, group.header_key()))
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(t.foreground);
+                ui.text(tr_format(
+                    lang,
+                    "shelf:group_meta",
+                    &[
+                        ("shelves", FmtArg::Int(group_items.len() as i64)),
+                        ("games", FmtArg::Text(format_thousands(g_games))),
+                    ],
+                ))
+                .text_size(11.5)
+                .mono()
+                .tabular_nums(true)
+                .muted();
+            });
+
+            // Equal-width 2-column card grid (never put `.selectable()` inside clickable cards).
+            ui.grid_cols(2).gap(8).w_fill().children(|ui| {
+                for (cid, raw_name, count, disp) in group_items {
+                    ui.key(format!("coll-{cid}"), |ui| {
+                        let active = active_coll == Some(*cid);
+                        let cat_col = cpui::Color::hex(disp.accent_rgb);
+                        let card_bg = if active {
+                            cat_col.alpha(if is_dark { 0.20 } else { 0.10 })
+                        } else {
+                            t.surface
+                        };
+                        let hover_bg = cat_col.alpha(if is_dark { 0.12 } else { 0.05 });
+                        let border_col = if active { cat_col } else { t.border };
+                        let border_w = if active { 1.5 } else { 1.0 };
+                        let pill_bg = if active { cat_col } else { t.muted };
+                        let pill_fg = if active {
+                            cpui::Color::hex(0xFFFFFF)
+                        } else {
+                            t.muted_foreground
+                        };
+                        let count_text = tr_format(
+                            lang,
+                            "shelf:games_unit",
+                            &[("n", FmtArg::Text(format_thousands(*count)))],
+                        );
+                        let card = ui
+                            .container(
+                                Style::column()
+                                    .w_fill()
+                                    .px(11)
+                                    .py(7)
+                                    .gap(2)
+                                    .bg(card_bg)
+                                    .border(border_w, border_col)
+                                    .rounded(t.radius),
+                            )
+                            .hover(|s| s.border(1, cat_col.alpha(0.75)).bg(hover_bg))
+                            .active(|s| s.bg(t.muted));
+                        let (_, resp) = card.children_with_response(|ui| {
+                            ui.row().w_fill().gap(9).items_center().children(|ui| {
+                                ui.container(
+                                    Style::row()
+                                        .size(30, 30)
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(cat_col.alpha(0.14))
+                                        .rounded(7),
+                                )
+                                .children(|ui| {
+                                    ui.icon(disp.icon).text_color(cat_col);
+                                });
+                                ui.column().w_fill().gap(2).children(|ui| {
+                                    ui.text(disp.title.clone())
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(t.foreground)
+                                        .truncate();
+                                    ui.text(disp.subtitle.clone())
+                                        .text_size(11.0)
+                                        .muted()
+                                        .truncate();
+                                });
+                                ui.container(
+                                    Style::row()
+                                        .px(8)
+                                        .py(3)
+                                        .bg(pill_bg)
+                                        .rounded(999),
+                                )
+                                .children(|ui| {
+                                    ui.text(count_text.clone())
+                                        .text_size(11.0)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .font_semibold()
+                                        .text_color(pill_fg);
+                                });
+                            });
+                        });
+                        let tooltip_text = if disp.title != *raw_name {
+                            format!(
+                                "{}\n{}\n{} · {raw_name}",
+                                disp.title, disp.subtitle, count_text
+                            )
+                        } else {
+                            format!("{}\n{}\n{}", disp.title, disp.subtitle, count_text)
+                        };
+                        ui.tooltip(&resp, tooltip_text);
+                        if resp.hovered() {
+                            ui.set_cursor(cpui::CursorIcon::Pointer);
+                        }
+                        if resp.clicked() {
+                            picked = Some(*cid);
+                        }
+                    });
                 }
             });
-        }
-    });
+        });
+    }
+    entries.clear();
+
     if let Some(cid) = picked {
         ctrl.records.db_filter_collection = Some(cid);
         ctrl.records.db_page = 0;
@@ -3448,4 +3851,58 @@ fn fox_records_tab(
         .selectable()
         .text_size(11.0)
         .muted();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kata_core::Lang;
+    use kata_db::CollectionKind;
+
+    #[test]
+    fn collection_display_localizes_slugs_and_personal_shelves_without_clobbering_custom() {
+        let slugs = [
+            "alphago_all",
+            "alphago_teach_book",
+            "cwi_games",
+            "foxwq_pro_10k",
+            "katago_rating_latest",
+            "lucidtree_pro_23k",
+            "open_classroom_sgf",
+            "open_joseki_bundle",
+            "qipu_classroom_annotated",
+            "qipu_joseki_classic",
+            "qipu_pro_and_classic",
+            "yenw_pro_ai",
+        ];
+        for slug in slugs {
+            let zh = resolve_collection_display(slug, CollectionKind::Book, Lang::ZhCn);
+            let tw = resolve_collection_display(slug, CollectionKind::Book, Lang::ZhTw);
+            let en = resolve_collection_display(slug, CollectionKind::Book, Lang::En);
+            let jp = resolve_collection_display(slug, CollectionKind::Book, Lang::Jp);
+            assert_ne!(zh.title, slug, "zh-CN must localize {slug}");
+            assert_ne!(en.title, slug, "en must localize {slug}");
+            assert!(!tw.title.is_empty() && !jp.title.is_empty());
+            assert!(!zh.subtitle.is_empty() && !en.subtitle.is_empty());
+        }
+
+        // Stored Chinese built-in personal shelf names dynamically translate to active locale.
+        let fox_en = resolve_collection_display("野狐围棋", CollectionKind::Book, Lang::En);
+        assert_eq!(fox_en.title, "FoxWQ");
+        assert_eq!(fox_en.group, ShelfGroup::Personal);
+        let mig_en =
+            resolve_collection_display("本地棋谱迁移", CollectionKind::Folder, Lang::En);
+        assert_eq!(mig_en.title, tr_ui(Lang::En, "records:db_coll_migrated"));
+        let mig_jp =
+            resolve_collection_display("本地棋谱迁移", CollectionKind::Folder, Lang::Jp);
+        assert_eq!(mig_jp.title, tr_ui(Lang::Jp, "records:db_coll_migrated"));
+
+        // Custom user shelf names stay verbatim.
+        let custom =
+            resolve_collection_display("我的2026赛事精选", CollectionKind::UserFolder, Lang::En);
+        assert_eq!(custom.title, "我的2026赛事精选");
+        assert_eq!(custom.subtitle, tr_ui(Lang::En, "shelf:kind_user_folder"));
+        assert_eq!(format_thousands(94585), "94,585");
+        assert_eq!(format_thousands(118), "118");
+    }
 }

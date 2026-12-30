@@ -3187,3 +3187,69 @@ fn test_players_tab_double_click_keeps_stable_table_id() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn visual_51_records_bookshelf() {
+    use kata_db::{CollectionKind, CollectionMeta};
+
+    let sample_collections = || {
+        vec![
+            CollectionMeta { id: 1, name: "alphago_all".into(), kind: CollectionKind::Book, parent_id: None, game_count: 118 },
+            CollectionMeta { id: 2, name: "alphago_teach_book".into(), kind: CollectionKind::Book, parent_id: None, game_count: 1 },
+            CollectionMeta { id: 3, name: "cwi_games".into(), kind: CollectionKind::Book, parent_id: None, game_count: 94585 },
+            CollectionMeta { id: 4, name: "foxwq_pro_10k".into(), kind: CollectionKind::Book, parent_id: None, game_count: 10332 },
+            CollectionMeta { id: 5, name: "katago_rating_latest".into(), kind: CollectionKind::Book, parent_id: None, game_count: 2162 },
+            CollectionMeta { id: 6, name: "lucidtree_pro_23k".into(), kind: CollectionKind::Book, parent_id: None, game_count: 23329 },
+            CollectionMeta { id: 7, name: "open_classroom_sgf".into(), kind: CollectionKind::Book, parent_id: None, game_count: 160 },
+            CollectionMeta { id: 8, name: "open_joseki_bundle".into(), kind: CollectionKind::Book, parent_id: None, game_count: 7 },
+            CollectionMeta { id: 9, name: "qipu_classroom_annotated".into(), kind: CollectionKind::Book, parent_id: None, game_count: 113 },
+            CollectionMeta { id: 10, name: "qipu_joseki_classic".into(), kind: CollectionKind::Book, parent_id: None, game_count: 507 },
+            CollectionMeta { id: 11, name: "qipu_pro_and_classic".into(), kind: CollectionKind::Book, parent_id: None, game_count: 16814 },
+            CollectionMeta { id: 12, name: "yenw_pro_ai".into(), kind: CollectionKind::Book, parent_id: None, game_count: 73522 },
+            CollectionMeta { id: 13, name: "本地棋谱迁移".into(), kind: CollectionKind::Folder, parent_id: None, game_count: 4 },
+            CollectionMeta { id: 14, name: "野狐围棋".into(), kind: CollectionKind::Book, parent_id: None, game_count: 1 },
+        ]
+    };
+
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    for (filename, lang_code, dark, active_id) in [
+        ("51_records_bookshelf_zh_light.png", "zh-CN", false, Some(3)),
+        ("51b_records_bookshelf_zh_dark.png", "zh-CN", true, Some(1)),
+        ("51c_records_bookshelf_en_light.png", "en", false, Some(14)),
+    ] {
+        let mut ctrl = build_midgame_controller();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "lanke-vis51-{}-{lang_code}-{dark}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        ctrl.records.dir_override = Some(tmp_dir.clone());
+        ctrl.config.general.lang = lang_code.to_string();
+        ctrl.config.ui_state.dark_mode = dark;
+        let mut app = studio_app(ctrl, dark);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(dark, 0x0D9488));
+        app.ui.modals.request(ModalId::Records);
+        for _ in 0..2 {
+            ctx.frame(&mut target, &mut app);
+        }
+        // Populate realistic collection counts AFTER the modal-open RefreshDb runs.
+        app.controller.records.db_collections = sample_collections();
+        app.controller.records.db_filter_collection = active_id;
+        app.controller.records.db_stats.total_games = 154_849;
+        app.controller.records.db_stats.total_players = 9_857;
+        app.ui.modals.records.tab = 3;
+        for _ in 0..10 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first), "{filename} must not be blank");
+        write_png(&out_dir.join(filename), 1280, 800, &pixels);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}
