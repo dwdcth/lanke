@@ -19,7 +19,7 @@ const STEP_X: f32 = 30.0;
 const STEP_Y: f32 = 28.0;
 const PAD: f32 = 20.0;
 
-type MoveTreeCacheKey = (u64, NodeId, u64, u64, usize);
+type MoveTreeCacheKey = (u64, NodeId, u64, u64, usize, bool);
 type MoveTreeCache = (MoveTreeCacheKey, std::sync::Arc<MoveTreeViewModel>);
 
 /// UI-local state for the tree strip.
@@ -47,6 +47,7 @@ impl MoveTreeState {
             ctrl.tree_analysis_rev,
             ctrl.tree_view_rev,
             ctrl.game.tree.nodes.len(),
+            ctrl.guess.active,
         );
         if let Some((cached_key, vm)) = &self.cached_vm
             && *cached_key == key
@@ -431,6 +432,19 @@ pub fn paint_tree_scaled(
                 Color::hex(0xF59E0B),
             );
             p.circle((nx, ny), 3.0, 0.8, Color::hex(0x1E293B).alpha(0.65));
+        }
+        // Persistent bookmark diamond at bottom-left.
+        if node.is_bookmarked {
+            let bx = dot.x - s * 0.72;
+            let by = dot.y + s * 0.72;
+            let mut path = cpui::Path::new();
+            path.move_to(bx, by - 4.0)
+                .line_to(bx + 3.5, by)
+                .line_to(bx, by + 4.0)
+                .line_to(bx - 3.5, by)
+                .close();
+            p.fill_path(&path, cpui::FillRule::NonZero, Color::hex(0xFACC15));
+            p.stroke_path(&path, cpui::StrokeStyle::new(0.8), Color::hex(0x713F12));
         }
     }
 }

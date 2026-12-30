@@ -489,7 +489,20 @@ fn analysis_options_menu(
         {
             ctrl.dispatch(UserAction::RequestCrossCheck(sec_prof_id));
         }
-        let mut item = ui.menu_item(tr_key(lang, "analysis:reset")).icon(IconName::RotateCcw);
+        let item = ui
+            .menu_item(tr_ui(lang, "guess:start"))
+            .icon(IconName::Sparkle)
+            .checked(ctrl.guess.active);
+        if item.clicked() {
+            if ctrl.guess.active {
+                ctrl.dispatch(UserAction::StopGuessMode);
+            } else {
+                ctrl.dispatch(UserAction::StartGuessMode(ctrl.guess.side));
+            }
+        }
+        let mut item = ui
+            .menu_item(tr_key(lang, "analysis:reset"))
+            .icon(IconName::RotateCcw);
         if let Some(s) = sc(SA::ResetAnalysis) { item = item.shortcut(s); }
         if item.clicked() {
             ctrl.dispatch(UserAction::AnalyzeExtra(ExtraAnalysisKind::ResetCurrent));

@@ -3399,3 +3399,70 @@ fn visual_53_stage1_features() {
         write_png(&out_dir.join("53d_report_mistakes_zh.png"), 1280, 800, &pixels);
     }
 }
+
+#[test]
+fn visual_54_stage2_replay() {
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 54a: Slim scrubber + auto-replay controls + Notes tab with JumpNote & bookmark chips (ZH light).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.dispatch(crate::actions::UserAction::JumpToMoveNumber(12));
+        ctrl.dispatch(crate::actions::UserAction::ToggleBookmark);
+        ctrl.dispatch(crate::actions::UserAction::JumpToMoveNumber(24));
+        ctrl.dispatch(crate::actions::UserAction::ToggleBookmark);
+        ctrl.dispatch(crate::actions::UserAction::JumpToMoveNumber(18));
+        ctrl.dispatch(crate::actions::UserAction::ToggleAutoReplay);
+        let mut app = studio_app(ctrl, false);
+        app.ui.set_info_tab_index(4);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("54a_replay_scrubber_bookmarks_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+
+    // 54b & 54c: Guess-Next-Move active HUD + warm ring + hint region + spoiler-free graph/tree.
+    for (filename, lang_code, dark) in [
+        ("54b_guess_mode_hud_zh.png", "zh-CN", false),
+        ("54c_guess_mode_hud_en_dark.png", "en", true),
+    ] {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = lang_code.into();
+        ctrl.config.ui_state.dark_mode = dark;
+        ctrl.dispatch(crate::actions::UserAction::JumpToMoveNumber(16));
+        ctrl.dispatch(crate::actions::UserAction::StartGuessMode(
+            crate::controller::GuessSide::Both,
+        ));
+        // Produce a realistic streak + warm feedback marker + hint region.
+        ctrl.guess.attempts = 8;
+        ctrl.guess.hits = 6;
+        ctrl.guess.streak = 3;
+        ctrl.guess.last_guess = Some((
+            kata_core::Coord::new(5, 5),
+            crate::controller::GuessFeedbackKind::Warm,
+        ));
+        ctrl.dispatch(crate::actions::UserAction::GuessHintRegion);
+        let mut app = studio_app(ctrl, dark);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(dark, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(&out_dir.join(filename), 1280, 800, &pixels);
+    }
+}

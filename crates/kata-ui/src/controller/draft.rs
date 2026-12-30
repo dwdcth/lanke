@@ -128,6 +128,7 @@ impl AppController {
         };
         if let Some(nid) = target {
             if self.game.set_current_node(nid).is_ok() {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;

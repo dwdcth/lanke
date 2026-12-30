@@ -442,6 +442,12 @@ pub fn declare(
                 coord,
                 right_click: false,
             });
+        } else if ctrl.guess.active {
+            if !occupied {
+                interaction.stone_click = None;
+                interaction.stone_click_node = None;
+                ctrl.dispatch(UserAction::SubmitGuessMove(coord));
+            }
         } else if ctrl.assessment.board_exam_active {
             if !occupied {
                 interaction.stone_click = None;
@@ -476,17 +482,20 @@ pub fn declare(
                 interaction.pv_anchor = None;
                 interaction.pv_hide_from = None;
                 interaction.pv_hide_coords.clear();
-                // Any plain click kills a running preview (on_touch_down);
-                // double-tap navigates without restarting it.
+                // Double-tap jumps to the move node that placed that stone (no spoiler in Guess Mode).
                 ctrl.stop_pv_animation();
-                ctrl.dispatch(UserAction::Undo(1));
+                if !ctrl.guess.active {
+                    ctrl.dispatch(UserAction::JumpToStoneMove(coord));
+                }
             } else {
                 interaction.stone_click = Some(coord);
                 interaction.stone_click_node = Some(ctrl.game.current);
-                preview_parent_pv(ctrl, interaction, coord);
-                let info = ctrl.stone_info_status(coord);
-                if !info.is_empty() {
-                    ctrl.set_status_pub(info);
+                if !ctrl.guess.active {
+                    preview_parent_pv(ctrl, interaction, coord);
+                    let info = ctrl.stone_info_status(coord);
+                    if !info.is_empty() {
+                        ctrl.set_status_pub(info);
+                    }
                 }
             }
         } else {
@@ -739,6 +748,7 @@ pub fn paint(
     overlays::hover_ghost(vm, &geometry, rect, cell, frame, clip);
     overlays::progressive_hint(vm, &geometry, rect, cell, frame, clip);
     overlays::joseki_markers(vm, &geometry, rect, cell, frame, clip);
+    overlays::guess_feedback(vm, &geometry, rect, cell, frame, clip);
 
     // ROI dashed rectangle + live drag preview.
     if let Some(roi) = vm.roi

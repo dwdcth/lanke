@@ -163,6 +163,8 @@ pub struct BoardViewModel {
     pub hint_candidates: Vec<(Coord, String)>,
     // --- Joseki Explore / Drill on-board markers ---
     pub joseki_marks: Vec<(Coord, String, kata_core::JosekiCategory)>,
+    // --- Stage 2 guess-next-move warm/cold feedback marker ---
+    pub guess_marker: Option<(Coord, crate::controller::GuessFeedbackKind)>,
 }
 
 /// Upstream `badukpan.format_loss` (badukpan.py:882-890).
@@ -381,6 +383,7 @@ impl BoardViewModel {
                 hint_focus_box: None,
                 hint_candidates: Vec::new(),
                 joseki_marks: Vec::new(),
+                guess_marker: None,
             };
         }
 
@@ -543,7 +546,8 @@ impl BoardViewModel {
         // M8-17) get a strength-scaled square mark in the owner's color and
         // are drawn at reduced opacity (M8-18). Live stones keep their exact
         // ownership for the alpha ramp.
-        let dead_marks = if !loss_active {
+        let guess_active = ctrl.guess.active;
+        let dead_marks = if !loss_active && !guess_active {
             ownership
                 .iter()
                 .filter_map(|cell| {
@@ -588,7 +592,7 @@ impl BoardViewModel {
         // Children ghost stones. M8-26: each analyzed child carries the PV
         // previewed on hover — the child move prefixed by its own best
         // continuation (badukpan.py:1033-1036).
-        let ghosts = if overlays.show_children {
+        let ghosts = if overlays.show_children && !guess_active {
             game.tree
                 .ordered_children(node_id)
                 .into_iter()
@@ -612,7 +616,7 @@ impl BoardViewModel {
         // moves' own player tags. M8-28: capped at `general.anim_pv_moves`
         // (0 disables the preview entirely, like upstream). M8-31: pass moves
         // are kept (`coord == None`) and painted as off-board badges.
-        let pv_preview = if ctrl.assessment.board_exam_active {
+        let pv_preview = if ctrl.assessment.board_exam_active || guess_active {
             Vec::new()
         } else {
             ctrl.animating_pv
@@ -634,7 +638,11 @@ impl BoardViewModel {
 
         // Hints are suppressed while the policy heatmap is up (badukpan.py:909)
         // or during an active Joseki drill (so the top candidate does not spoil the answer).
-        let candidates = if overlays.hints && !overlays.policy && ctrl.joseki.drill.is_none() {
+        let candidates = if overlays.hints
+            && !overlays.policy
+            && ctrl.joseki.drill.is_none()
+            && !guess_active
+        {
             candidate_views(ctrl, 10)
         } else {
             Vec::new()
@@ -689,17 +697,28 @@ impl BoardViewModel {
             rotation: ctrl.rotation,
             show_coords: ctrl.show_coords,
             show_move_numbers: ctrl.show_move_numbers,
-            show_children: overlays.show_children,
-            show_eval_dots: overlays.eval,
-            show_hints: overlays.hints && !overlays.policy,
-            show_policy: overlays.policy,
-            show_ownership: overlays.ownership,
-            stones,
+            show_children: overlays.show_children && !guess_active,
+            show_eval_dots: overlays.eval && !guess_active,
+            show_hints: overlays.hints && !overlays.policy && !guess_active,
+            show_policy: overlays.policy && !guess_active,
+            show_ownership: overlays.ownership && !guess_active,
+            stones: if guess_active {
+                stones
+                    .into_iter()
+                    .map(|mut s| {
+                        s.eval_class = None;
+                        s.ownership = None;
+                        s
+                    })
+                    .collect()
+            } else {
+                stones
+            },
             last_move,
             marks,
             candidates,
-            policy,
-            ownership,
+            policy: if guess_active { Vec::new() } else { policy },
+            ownership: if guess_active { Vec::new() } else { ownership },
             ghosts,
             pv_preview,
             roi: game.region_of_interest,
@@ -713,12 +732,26 @@ impl BoardViewModel {
             dead_marks,
             last_move_is_pass,
             ownership_style,
-            teaching_loss,
-            loss_marks,
+            teaching_loss: if guess_active {
+                Vec::new()
+            } else {
+                teaching_loss
+            },
+            loss_marks: if guess_active {
+                Vec::new()
+            } else {
+                loss_marks
+            },
             colourblind,
-            pass_policy,
-            hint_focus_box: (ctrl.hint.node_id == Some(node_id)).then_some(ctrl.hint.focus_box).flatten(),
-            hint_candidates: if ctrl.hint.node_id == Some(node_id) {
+            pass_policy: if guess_active { None } else { pass_policy },
+            hint_focus_box: if guess_active {
+                ctrl.guess.show_hint_region.then_some(ctrl.guess.hint_box).flatten()
+            } else {
+                (ctrl.hint.node_id == Some(node_id))
+                    .then_some(ctrl.hint.focus_box)
+                    .flatten()
+            },
+            hint_candidates: if !guess_active && ctrl.hint.node_id == Some(node_id) {
                 ctrl.hint
                     .candidates
                     .iter()
@@ -780,6 +813,11 @@ impl BoardViewModel {
                 marks
             } else {
                 Vec::new()
+            },
+            guess_marker: if guess_active {
+                ctrl.guess.last_guess
+            } else {
+                None
             },
         }
     }
@@ -889,10 +927,12 @@ impl GraphViewModel {
     pub fn build(ctrl: &AppController) -> Self {
         let game = &ctrl.game;
         let mut path = game.tree.nodes_from_root(game.current);
-        let mut cur = game.current;
-        while let Some(&first) = game.tree.ordered_children(cur).first() {
-            path.push(first);
-            cur = first;
+        if !ctrl.guess.active {
+            let mut cur = game.current;
+            while let Some(&first) = game.tree.ordered_children(cur).first() {
+                path.push(first);
+                cur = first;
+            }
         }
         let points = path
             .iter()
@@ -945,6 +985,7 @@ pub struct TreeNodeView {
     pub shortcut_target: bool,
     pub child_count: usize,
     pub has_note: bool,
+    pub is_bookmarked: bool,
     /// True when the node carries an SGF `IT` ("interesting") mark without `TE`/`DO`/`BM`.
     pub manual_interesting: bool,
     /// Optional move annotation (`!!` / `!` / `?!` / `?` / `??`), preferring
@@ -1045,13 +1086,21 @@ impl MoveTreeViewModel {
                 .filter(|a| a.annotation != kata_ai::MoveAnnotation::Normal)
                 .map(|a| (a.node_id, a.annotation))
                 .collect();
-        let mut nodes = Vec::with_capacity(tree.nodes.len());
+        let guess_active = ctrl.guess.active;
+        let mut nodes = Vec::with_capacity(if guess_active {
+            current_path.len()
+        } else {
+            tree.nodes.len()
+        });
         let mut next_free_row: usize = 0;
         // Iterative DFS: (node, row, is-mainline). The first (main) child
         // keeps the parent's row; variations fan out into fresh rows below
         // everything allocated so far.
         let mut stack = vec![(tree.root, 0usize, true)];
         while let Some((nid, row, mainline_here)) = stack.pop() {
+            if guess_active && !current_path.contains(&nid) {
+                continue;
+            }
             let node = tree.node(nid);
             if row >= next_free_row {
                 next_free_row = row + 1;
@@ -1084,6 +1133,9 @@ impl MoveTreeViewModel {
                     || node
                         .get_property("N")
                         .is_some_and(|s| !s.trim().is_empty()),
+                is_bookmarked: node
+                    .get_property(crate::controller::SGF_BOOKMARK_PROP)
+                    .is_some_and(|v| !v.is_empty()),
                 manual_interesting: manual_move_annotation(node).is_none()
                     && node.get_property("IT").is_some(),
                 annotation: manual_move_annotation(node)

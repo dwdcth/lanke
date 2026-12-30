@@ -81,6 +81,11 @@ pub enum ShortcutAction {
     UndoDeleteBranch,
     ToggleCollapseBranch,
     DeleteBranch,
+    ToggleAutoReplay,
+    ToggleBookmark,
+    NextBookmark,
+    NextNote,
+    PrevNote,
     // Analysis & overlays
     ToggleMode,
     TogglePonder,
@@ -166,6 +171,11 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec { action: ShortcutAction::UndoDeleteBranch, id: "undo_delete_branch", category: ShortcutCategory::Navigation, label_key: "sc:undo_delete_branch", default_binding: "mod-shift-z" },
     ShortcutSpec { action: ShortcutAction::ToggleCollapseBranch, id: "collapse_branch", category: ShortcutCategory::Navigation, label_key: "sc:collapse_branch", default_binding: "c" },
     ShortcutSpec { action: ShortcutAction::DeleteBranch, id: "delete_branch", category: ShortcutCategory::Navigation, label_key: "sc:delete_branch", default_binding: "mod-delete" },
+    ShortcutSpec { action: ShortcutAction::ToggleAutoReplay, id: "toggle_auto_replay", category: ShortcutCategory::Navigation, label_key: "sc:toggle_auto_replay", default_binding: "u" },
+    ShortcutSpec { action: ShortcutAction::ToggleBookmark, id: "toggle_bookmark", category: ShortcutCategory::Navigation, label_key: "sc:toggle_bookmark", default_binding: "mod-b" },
+    ShortcutSpec { action: ShortcutAction::NextBookmark, id: "next_bookmark", category: ShortcutCategory::Navigation, label_key: "sc:next_bookmark", default_binding: "y" },
+    ShortcutSpec { action: ShortcutAction::NextNote, id: "next_note", category: ShortcutCategory::Navigation, label_key: "sc:next_note", default_binding: "j" },
+    ShortcutSpec { action: ShortcutAction::PrevNote, id: "prev_note", category: ShortcutCategory::Navigation, label_key: "sc:prev_note", default_binding: "mod-j" },
     // --- Analysis & overlays ---
     ShortcutSpec { action: ShortcutAction::ToggleMode, id: "toggle_mode", category: ShortcutCategory::Analysis, label_key: "sc:toggle_mode", default_binding: "tab" },
     ShortcutSpec { action: ShortcutAction::TogglePonder, id: "toggle_ponder", category: ShortcutCategory::Analysis, label_key: "sc:toggle_ponder", default_binding: "space" },
@@ -574,6 +584,21 @@ pub fn handle(
     if triggered(ui, &cfg, ShortcutAction::UndoDeleteBranch) {
         ctrl.dispatch(UserAction::UndoDeleteBranch);
     }
+    if triggered(ui, &cfg, ShortcutAction::ToggleAutoReplay) {
+        ctrl.dispatch(UserAction::ToggleAutoReplay);
+    }
+    if triggered(ui, &cfg, ShortcutAction::ToggleBookmark) {
+        ctrl.dispatch(UserAction::ToggleBookmark);
+    }
+    if triggered(ui, &cfg, ShortcutAction::NextBookmark) {
+        ctrl.dispatch(UserAction::JumpBookmark(1));
+    }
+    if triggered(ui, &cfg, ShortcutAction::NextNote) {
+        ctrl.dispatch(UserAction::JumpNote(1));
+    }
+    if triggered(ui, &cfg, ShortcutAction::PrevNote) {
+        ctrl.dispatch(UserAction::JumpNote(-1));
+    }
     if ui.key_pressed(Key::PageUp) {
         ctrl.dispatch(UserAction::MakeMainline(ctrl.game.current));
     }
@@ -663,6 +688,15 @@ pub fn handle(
         }
     }
     if ui.key_pressed(Key::Escape) {
+        if state.move_jump_editing {
+            state.move_jump_editing = false;
+            let _ = ui.take_key(Key::Escape);
+            return;
+        }
+        if ctrl.replay.playing {
+            ctrl.stop_auto_replay();
+            return;
+        }
         if ctrl.pv_locked && ctrl.animating_pv.is_some() {
             ctrl.stop_pv_animation();
             return;

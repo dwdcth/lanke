@@ -1369,6 +1369,12 @@ fn stats_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, shared_info: Option<&I
             if open
                 && let Some(info) = shared_info
             {
+                if ctrl.guess.active {
+                    ui.text(tr_ui(lang, "guess:spoiler_hidden"))
+                        .text_sm()
+                        .muted();
+                    return;
+                }
                 let ((lost_b, lost_w), (gain_b, gain_w)) = points_lost_summary(ctrl);
                 let cur_persp = info.winrate_perspective_current;
                 let next = info.next_player;
@@ -1639,12 +1645,13 @@ fn info_tab(
             .text_sm()
             .font_semibold();
             ui.row().gap(4).items_center().children(|ui| {
-                if ui
-                    .button(tr_ui(lang, "coach:explain_btn_short"))
-                    .icon(IconName::Sparkle)
-                    .small()
-                    .ghost()
-                    .clicked()
+                if !ctrl.guess.active
+                    && ui
+                        .button(tr_ui(lang, "coach:explain_btn_short"))
+                        .icon(IconName::Sparkle)
+                        .small()
+                        .ghost()
+                        .clicked()
                 {
                     ctrl.dispatch(UserAction::ExplainCurrentMove);
                     state.modals.request(crate::views::modals::ModalId::CoachPanel);
@@ -1660,6 +1667,12 @@ fn info_tab(
                 }
             });
         });
+        if ctrl.guess.active {
+            ui.text(tr_ui(lang, "guess:spoiler_hidden"))
+                .text_sm()
+                .muted();
+            return;
+        }
         // M8-37: single click on an occupied stone surfaces that stone's
         // info here (upstream badukpan.py:196-219 fills the info panel).
         if let Some(coord) = state.board.stone_click {
@@ -1865,6 +1878,12 @@ fn candidates_tab(
     info: &InfoViewModel,
 ) {
     let lang = ctrl.config.general.parsed_lang();
+    if ctrl.guess.active {
+        ui.text(tr_ui(lang, "guess:spoiler_hidden"))
+            .text_sm()
+            .muted();
+        return;
+    }
     if info.candidates.is_empty() {
         ui.text(tr_ui(lang, "no_analysis_yet")).text_sm().muted();
         return;
@@ -2733,6 +2752,12 @@ fn mini_eval_board_card(
 fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
+    if ctrl.guess.active {
+        ui.text(tr_ui(lang, "guess:spoiler_hidden"))
+            .text_sm()
+            .muted();
+        return;
+    }
     ui.column().w_fill().gap(6).children(|ui| {
         ui.flow().gap(4).children(|ui| {
             if ui
@@ -3057,7 +3082,79 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let view_mode = ctrl.records.translation_view_mode;
     let is_translating = ctrl.records.translating;
 
+    let bookmarks = ctrl.bookmarked_nodes();
+    let is_bookmarked = ctrl.is_node_bookmarked(ctrl.game.current);
+    let has_notes_nav = !bookmarks.is_empty();
+
     ui.column().w_fill().gap(4).children(|ui| {
+        // Stage 2: note jump & persistent bookmark toolbar (available outside edit mode).
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            if ui
+                .button(tr_ui(lang, "edit:prev_note"))
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::JumpNote(-1));
+            }
+            if ui
+                .button(tr_ui(lang, "edit:next_note"))
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::JumpNote(1));
+            }
+            ui.spacer();
+            let mut bm_btn = ui
+                .button(tr_ui(lang, "bookmark:toggle"))
+                .icon(IconName::Bookmark)
+                .small();
+            bm_btn = if is_bookmarked {
+                bm_btn.variant(cpui::ButtonVariant::Secondary)
+            } else {
+                bm_btn.ghost()
+            };
+            if bm_btn.clicked() {
+                ctrl.dispatch(UserAction::ToggleBookmark);
+            }
+            if has_notes_nav && !ctrl.guess.active {
+                if ui
+                    .button("‹")
+                    .small()
+                    .ghost()
+                    .tooltip(tr_ui(lang, "bookmark:prev"))
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::JumpBookmark(-1));
+                }
+                if ui
+                    .button("›")
+                    .small()
+                    .ghost()
+                    .tooltip(tr_ui(lang, "bookmark:next"))
+                    .clicked()
+                {
+                    ctrl.dispatch(UserAction::JumpBookmark(1));
+                }
+            }
+        });
+        if !bookmarks.is_empty() && !ctrl.guess.active {
+            ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                for (nid, depth, lbl) in &bookmarks {
+                    let active = *nid == ctrl.game.current;
+                    let mut chip = ui.button(format!("#{depth} {lbl}")).small();
+                    chip = if active {
+                        chip.primary()
+                    } else {
+                        chip.variant(cpui::ButtonVariant::Secondary)
+                    };
+                    if chip.clicked() {
+                        ctrl.dispatch(UserAction::JumpToNode(*nid));
+                    }
+                }
+            });
+        }
         // Translation toolbar: on-demand LLM translate / cancel + Original/Translated/Bilingual toggle + export.
         ui.row().w_fill().gap(4).items_center().children(|ui| {
             if is_translating {

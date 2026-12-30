@@ -57,6 +57,9 @@ pub struct AppUiState {
     pub cached_annotations: Option<AnnotationCache>,
     /// Memoized SGF preview string keyed by `(game_gen, tree_gen, tree_analysis_rev)`.
     pub sgf_preview_cache: Option<((u64, u64, u64), Arc<str>)>,
+    /// Stage 2 inline move-number jump editor state on the playback bar.
+    pub move_jump_editing: bool,
+    pub move_jump_draft: String,
 }
 
 #[derive(Default)]
@@ -121,6 +124,8 @@ impl AppUiState {
             dojo_hint_problem: None,
             cached_annotations: None,
             sgf_preview_cache: None,
+            move_jump_editing: false,
+            move_jump_draft: String::new(),
         }
     }
 
@@ -905,6 +910,9 @@ impl KataApp {
         };
         self.was_clock_running = clock_running;
         let sound = self.controller.tick_timers(clock_dt);
+        if self.controller.take_replay_stepped() && self.controller.config.general.stone_sound {
+            self.sound.play_stone();
+        }
         match sound {
             ClockSound::Countdown if self.controller.config.timer.sound => {
                 // M10-03: softer beep while more than one byo-yomi period
@@ -933,7 +941,10 @@ impl KataApp {
         let contribute_active = self.controller.contribute_status().is_some();
         let search_debouncing = self.ui.modals.records.search_dirty_since.is_some()
             || self.ui.modals.records.player_search_dirty_since.is_some();
-        if timer_active || pv_active || search_debouncing {
+        let replay_active = self.controller.replay.playing
+            && !self.controller.ui_modal_open
+            && !self.controller.guess.active;
+        if timer_active || pv_active || replay_active || search_debouncing {
             ui.request_repaint_after(Duration::from_millis(80));
         } else if contribute_active
             || !self.controller.contribute.active_games.is_empty()

@@ -1227,3 +1227,147 @@ fn stage1_pv_lock_candidate_filters_roi_zoom_and_crosscheck_epoch() {
     assert!(ctrl.cross_check.pending_job.is_none());
     assert!(ctrl.cross_check.epoch > ep1);
 }
+
+#[test]
+fn stage2_auto_replay_jump_guess_and_bookmarks() {
+    let (mut ctrl, _engine, _pump) = controller_with_engine(StrategyBehavior::Ready(1, 1));
+    // Build a 6-move line with a comment on move 2 and a side branch at move 3.
+    let sgf = "(;GM[1]FF[4]SZ[9];B[cc];W[gg]C[Key shape];B[gc](;W[cg];B[ee];W[ce])(;W[dc]))";
+    ctrl.load_sgf_content(sgf).expect("load sgf");
+    ctrl.dispatch(UserAction::JumpToNode(NodeId(0)));
+
+    // 1. Auto-replay steps and honors pause_on_comment & pause_on_branch.
+    ctrl.dispatch(UserAction::SetAutoReplayInterval(0.5));
+    ctrl.dispatch(UserAction::ToggleAutoReplayPauseOnComment);
+    ctrl.dispatch(UserAction::ToggleAutoReplay);
+    assert!(ctrl.replay.playing);
+    let _ = ctrl.tick_timers(0.55);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 1);
+    assert!(ctrl.take_replay_stepped());
+    assert!(ctrl.replay.playing);
+    let _ = ctrl.tick_timers(0.55);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
+    assert!(!ctrl.replay.playing, "must pause on commented node");
+
+    ctrl.dispatch(UserAction::ToggleAutoReplayPauseOnBranch);
+    ctrl.dispatch(UserAction::ToggleAutoReplay);
+    let _ = ctrl.tick_timers(0.55);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 3);
+    assert!(!ctrl.replay.playing, "must pause on branching node");
+
+    // Manual undo & redo stop auto-replay.
+    ctrl.dispatch(UserAction::ToggleAutoReplay);
+    assert!(ctrl.replay.playing);
+    ctrl.dispatch(UserAction::Undo(1));
+    assert!(!ctrl.replay.playing);
+    ctrl.dispatch(UserAction::ToggleAutoReplay);
+    assert!(ctrl.replay.playing);
+    ctrl.dispatch(UserAction::Redo(1));
+    assert!(!ctrl.replay.playing);
+
+    // 2. Move number jump + double-click stone jump.
+    ctrl.dispatch(UserAction::JumpToMoveNumber(5));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+    let move1_coord = Coord::new(2, 6); // SGF `cc` on 9x9
+    ctrl.dispatch(UserAction::JumpToStoneMove(move1_coord));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 1);
+    // Double-clicking the stone placed at the current node undoes 1 move.
+    ctrl.dispatch(UserAction::JumpToStoneMove(move1_coord));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 0);
+
+    // 3. JumpToMoveNumber clamps past end, and auto-replay stops at end of line.
+    ctrl.dispatch(UserAction::JumpToMoveNumber(99));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 6);
+    // Auto-replay from end rewinds to root first.
+    ctrl.dispatch(UserAction::ToggleAutoReplayPauseOnComment);
+    ctrl.dispatch(UserAction::ToggleAutoReplayPauseOnBranch);
+    ctrl.dispatch(UserAction::ToggleAutoReplay);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 0);
+    for _ in 0..8 {
+        let _ = ctrl.tick_timers(0.55);
+    }
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 6);
+    assert!(!ctrl.replay.playing);
+
+    // 4. Guess-next-move mode: auto-rewind, spoiler suppression, warm/cold, hit & Black-only skip.
+    ctrl.dispatch(UserAction::StartGuessMode(crate::controller::GuessSide::Black));
+    assert!(ctrl.guess.active);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 0);
+    let bvm = crate::view_model::BoardViewModel::build(&ctrl);
+    assert!(bvm.candidates.is_empty());
+    assert!(bvm.ghosts.is_empty());
+    assert!(bvm.pv_preview.is_empty());
+    let gvm = crate::view_model::GraphViewModel::build(&ctrl);
+    assert_eq!(gvm.points.len(), 1, "graph must not leak future moves");
+    let tvm = crate::view_model::MoveTreeViewModel::build(&ctrl);
+    assert_eq!(tvm.nodes.len(), 1, "movetree must not leak future moves");
+
+    // Spoiler-leak vectors must be blocked by central dispatch guard while Guess Mode is active.
+    let before_guess_node = ctrl.game.current;
+    ctrl.dispatch(UserAction::RequestAiMove);
+    ctrl.dispatch(UserAction::Pass);
+    ctrl.dispatch(UserAction::RequestProgressiveHint);
+    ctrl.dispatch(UserAction::ExplainTopPicks);
+    assert_eq!(ctrl.game.current, before_guess_node);
+    assert!(ctrl.hint.candidates.is_empty());
+
+    // Miss distance classification vs move 1 (`cc` = (2, 6)).
+    ctrl.dispatch(UserAction::SubmitGuessMove(Coord::new(2, 5)));
+    assert_eq!(
+        ctrl.guess.last_guess.map(|(_, k)| k),
+        Some(crate::controller::GuessFeedbackKind::VeryWarm)
+    );
+    ctrl.dispatch(UserAction::SubmitGuessMove(Coord::new(4, 6)));
+    assert_eq!(
+        ctrl.guess.last_guess.map(|(_, k)| k),
+        Some(crate::controller::GuessFeedbackKind::Warm)
+    );
+    ctrl.dispatch(UserAction::SubmitGuessMove(Coord::new(6, 6)));
+    assert_eq!(
+        ctrl.guess.last_guess.map(|(_, k)| k),
+        Some(crate::controller::GuessFeedbackKind::Cool)
+    );
+    ctrl.dispatch(UserAction::SubmitGuessMove(Coord::new(8, 0)));
+    assert_eq!(
+        ctrl.guess.last_guess.map(|(_, k)| k),
+        Some(crate::controller::GuessFeedbackKind::Cold)
+    );
+    ctrl.dispatch(UserAction::GuessHintRegion);
+    assert!(ctrl.guess.show_hint_region && ctrl.guess.hint_box.is_some());
+
+    // Exact hit advances past White reply automatically when GuessSide::Black!
+    ctrl.dispatch(UserAction::SubmitGuessMove(move1_coord));
+    assert_eq!(ctrl.guess.hits, 1);
+    assert_eq!(ctrl.guess.streak, 1);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
+    assert!(!ctrl.guess.show_hint_region);
+
+    ctrl.dispatch(UserAction::GuessRevealNext);
+    assert_eq!(ctrl.guess.streak, 0);
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 4);
+    ctrl.dispatch(UserAction::StopGuessMode);
+    assert!(!ctrl.guess.active);
+
+    // 5. Bookmarks round-trip through SGF `KTBM` and non-edit JumpNote works.
+    ctrl.dispatch(UserAction::JumpToMoveNumber(2));
+    ctrl.dispatch(UserAction::ToggleBookmark);
+    assert!(ctrl.is_node_bookmarked(ctrl.game.current));
+    ctrl.dispatch(UserAction::JumpToMoveNumber(5));
+    ctrl.dispatch(UserAction::ToggleBookmark);
+    assert_eq!(ctrl.bookmarked_nodes().len(), 2);
+
+    let saved = ctrl.sgf_string();
+    assert!(saved.contains("KTBM[1]"), "SGF must persist KTBM[1]");
+    ctrl.load_sgf_content(&saved).expect("reload sgf");
+    assert_eq!(ctrl.bookmarked_nodes().len(), 2);
+    ctrl.dispatch(UserAction::JumpToMoveNumber(0));
+    ctrl.dispatch(UserAction::JumpBookmark(1));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
+    ctrl.dispatch(UserAction::JumpBookmark(1));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+    ctrl.dispatch(UserAction::JumpBookmark(-1));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
+    ctrl.dispatch(UserAction::JumpToMoveNumber(0));
+    ctrl.dispatch(UserAction::JumpNote(1));
+    assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 2);
+}

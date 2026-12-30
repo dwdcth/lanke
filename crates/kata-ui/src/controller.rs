@@ -26,6 +26,7 @@ mod joseki;
 mod ogs;
 mod rating;
 mod records;
+mod replay;
 
 pub use assessment::{AssessmentBoardItem, AssessmentControllerState, AssessmentScanState};
 pub use coach::{
@@ -43,6 +44,7 @@ pub use hint::HintControllerState;
 pub use joseki::JosekiControllerState;
 pub use ogs::{OGS_LOCK_MESSAGE, OgsActiveGame, OgsControllerState};
 pub use rating::{BattleCardSnapshot, RatingControllerState};
+pub use replay::{GuessFeedbackKind, GuessSide, GuessState, ReplayState, SGF_BOOKMARK_PROP};
 pub use records::{
     DbImportJobKind, DbLocationOpMode, PendingDbImportJob, PendingDbLocationJob, PendingDbSource,
     PendingTranslationJob, RecordsControllerState, is_cloud_sync_path,
@@ -206,6 +208,10 @@ pub struct AppController {
     pub zoom_to_roi: bool,
     /// One-shot secondary-engine cross-check state (LizzieYzy lightweight double-engine).
     pub cross_check: CrossCheckState,
+    /// Stage 2 auto-replay state.
+    pub replay: ReplayState,
+    /// Stage 2 guess-next-move ("猜棋打谱") state.
+    pub guess: GuessState,
     pub selecting_roi: bool,
     pub show_coords: bool,
     pub show_move_numbers: bool,
@@ -318,6 +324,8 @@ impl AppController {
             pv_locked: false,
             zoom_to_roi: false,
             cross_check: CrossCheckState::default(),
+            replay: ReplayState::default(),
+            guess: GuessState::default(),
             selecting_roi: false,
             show_coords: true,
             show_move_numbers,
@@ -683,6 +691,8 @@ impl AppController {
             && !self.game.is_in_draft()
             && !self.edit.active
             && !self.assessment.board_exam_active
+            && !self.guess.active
+            && !self.replay.playing
             && self.setup_position.is_none()
     }
 
@@ -737,6 +747,7 @@ impl AppController {
                 self.pv_step(true);
             }
         }
+        self.tick_auto_replay(dt);
         if !self.is_play_clock_running() {
             return ClockSound::None;
         }

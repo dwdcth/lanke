@@ -79,8 +79,16 @@ impl AppController {
             );
             return;
         }
+        if self.guess.active && blocked_during_guess_mode(&action) {
+            self.set_status_bi(
+                "猜棋模式中已禁用此操作以免剧透",
+                "Disabled during Guess Mode to avoid spoilers",
+            );
+            return;
+        }
         match action {
             UserAction::PlayIntersection(coord) => {
+                self.stop_auto_replay();
                 if self.assessment.board_exam_active {
                     self.submit_assessment_move(coord);
                 } else if self.dojo.board_mode && self.dojo.active_problem.is_some() {
@@ -94,6 +102,7 @@ impl AppController {
                 }
             }
             UserAction::Pass => {
+                self.stop_auto_replay();
                 if self.mode == AppMode::Play
                     && !self.game.tree.ordered_children(self.game.current).is_empty()
                 {
@@ -143,6 +152,7 @@ impl AppController {
                 }
             }
             UserAction::Resign => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 let player = self.game.next_player();
                 self.game.resign(player);
@@ -177,6 +187,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::Undo(n) => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -188,6 +199,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::Redo(n) => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -197,6 +209,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::SwitchBranch(dir) => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -217,6 +230,7 @@ impl AppController {
                 self.stop_all_analysis();
             }
             UserAction::UndoToBranch => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -226,6 +240,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::UndoToMainBranch => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -241,6 +256,7 @@ impl AppController {
                         format!("Cannot jump to node: {e}"),
                     );
                 } else {
+                    self.stop_auto_replay();
                     self.clear_pending_ai();
                     self.stop_pv_animation();
                     self.teaching_loss_grid = None;
@@ -250,6 +266,7 @@ impl AppController {
                 }
             }
             UserAction::PrevMistake => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -261,6 +278,7 @@ impl AppController {
                 self.bump_board();
             }
             UserAction::NextMistake => {
+                self.stop_auto_replay();
                 self.clear_pending_ai();
                 self.stop_pv_animation();
                 self.teaching_loss_grid = None;
@@ -640,7 +658,10 @@ impl AppController {
                     );
                 }
             }
-            UserAction::ToggleDraftMode => self.toggle_draft_mode(),
+            UserAction::ToggleDraftMode => {
+                self.stop_auto_replay();
+                self.toggle_draft_mode();
+            }
             UserAction::UndoDeleteBranch => self.undo_delete_branch(),
             UserAction::PrevBlunder => self.jump_blunder(false),
             UserAction::NextBlunder => self.jump_blunder(true),
@@ -756,7 +777,12 @@ impl AppController {
                 self.set_status_bi("棋手名称已更新", "Player name updated");
                 self.bump_board();
             }
-            UserAction::SetDojoBoardMode(enabled) => self.set_dojo_board_mode(enabled),
+            UserAction::SetDojoBoardMode(enabled) => {
+                if enabled {
+                    self.stop_auto_replay();
+                }
+                self.set_dojo_board_mode(enabled);
+            }
             UserAction::ImportDojoSgf { paths, topic } => self.import_dojo_sgf(&paths, topic),
             UserAction::SetDojoDir(dir) => self.set_dojo_dir(dir),
             UserAction::LoadBuiltinClassicPack(pack_id) => self.load_builtin_classic_pack(&pack_id),
@@ -780,7 +806,12 @@ impl AppController {
                 let next = !self.edit.active;
                 self.set_edit_mode(next);
             }
-            UserAction::SetEditMode(active) => self.set_edit_mode(active),
+            UserAction::SetEditMode(active) => {
+                if active {
+                    self.stop_auto_replay();
+                }
+                self.set_edit_mode(active);
+            }
             UserAction::SetEditTool(tool) => {
                 self.edit.tool = tool;
                 match tool {
@@ -813,6 +844,28 @@ impl AppController {
             UserAction::EditTransformBoard(t) => self.edit_transform_board(t),
             UserAction::EditTruncateToSetup => self.edit_truncate_to_setup(),
             UserAction::JumpNote(delta) => self.jump_note(delta),
+            UserAction::ToggleAutoReplay => self.toggle_auto_replay(),
+            UserAction::StopAutoReplay => self.stop_auto_replay(),
+            UserAction::SetAutoReplayInterval(secs) => {
+                self.replay.interval_secs = secs.clamp(0.2, 10.0);
+                self.replay.timer = 0.0;
+            }
+            UserAction::ToggleAutoReplayPauseOnComment => {
+                self.replay.pause_on_comment = !self.replay.pause_on_comment;
+            }
+            UserAction::ToggleAutoReplayPauseOnBranch => {
+                self.replay.pause_on_branch = !self.replay.pause_on_branch;
+            }
+            UserAction::JumpToMoveNumber(depth) => self.jump_to_move_number(depth),
+            UserAction::JumpToStoneMove(coord) => self.jump_to_stone_move(coord),
+            UserAction::StartGuessMode(side) => self.start_guess_mode(side),
+            UserAction::StopGuessMode => self.stop_guess_mode(),
+            UserAction::SetGuessSide(side) => self.set_guess_side(side),
+            UserAction::SubmitGuessMove(coord) => self.submit_guess_move(coord),
+            UserAction::GuessHintRegion => self.guess_hint_region(),
+            UserAction::GuessRevealNext => self.guess_reveal_next(),
+            UserAction::ToggleBookmark => self.toggle_current_bookmark(),
+            UserAction::JumpBookmark(delta) => self.jump_bookmark(delta),
             UserAction::SaveEditedToDojo {
                 title,
                 topic,
@@ -1533,6 +1586,8 @@ impl AppController {
         self.rotation = 0;
         self.hover_coord = None;
         self.zoom_to_roi = false;
+        self.stop_auto_replay();
+        self.guess = crate::controller::GuessState::default();
         self.stop_pv_animation();
         self.cross_check.epoch = self.cross_check.epoch.wrapping_add(1);
         self.cross_check.running = false;
@@ -2108,6 +2163,38 @@ fn engine_config_hot_update(old: &kata_core::EngineConfig, new: &kata_core::Engi
         && old.config == new.config
         && old.allow_recovery == new.allow_recovery
         && old.extra == new.extra
+}
+
+fn blocked_during_guess_mode(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::PlayIntersection(_)
+            | UserAction::Pass
+            | UserAction::Resign
+            | UserAction::RequestAiMove
+            | UserAction::SelfplayToEnd
+            | UserAction::TogglePonder
+            | UserAction::AnalyzeExtra(_)
+            | UserAction::ReAnalyzeGame { .. }
+            | UserAction::TogglePvLock
+            | UserAction::PlayLockedPv
+            | UserAction::PlayPvSequence(_)
+            | UserAction::RequestCrossCheck(_)
+            | UserAction::RequestTerminalScore
+            | UserAction::RequestProgressiveHint
+            | UserAction::ExplainCurrentMove
+            | UserAction::ExplainTopPicks
+            | UserAction::ExplainGameSummary
+            | UserAction::ExplainDraftComparison
+            | UserAction::ExplainContextSmart
+            | UserAction::ExplainJosekiContext
+            | UserAction::RequestBatchCoach
+            | UserAction::ToggleDraftMode
+            | UserAction::ToggleInsertMode
+            | UserAction::ToggleEditMode
+            | UserAction::SetEditMode(true)
+            | UserAction::SetDojoBoardMode(true)
+    )
 }
 
 fn blocked_during_dojo_board(action: &UserAction) -> bool {

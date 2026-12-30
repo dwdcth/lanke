@@ -956,6 +956,56 @@ pub(crate) fn joseki_markers(
     }
 }
 
+/// Stage 2 guess-next-move warm/cold concentric feedback ring.
+pub(crate) fn guess_feedback(
+    vm: &BoardViewModel,
+    geometry: &BoardGeometry,
+    rect: Rect,
+    cell: f32,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+) {
+    let Some((coord, kind)) = vm.guess_marker else {
+        return;
+    };
+    if !geometry.contains_coord(coord) {
+        return;
+    }
+    let color = match kind {
+        crate::controller::GuessFeedbackKind::Exact => Color::hex(0x10B981),
+        crate::controller::GuessFeedbackKind::VeryWarm => Color::hex(0xEF4444),
+        crate::controller::GuessFeedbackKind::Warm => Color::hex(0xF59E0B),
+        crate::controller::GuessFeedbackKind::Cool => Color::hex(0x0EA5E9),
+        crate::controller::GuessFeedbackKind::Cold => Color::hex(0x64748B),
+    };
+    let (x, y) = geometry.coord_to_pixel(coord);
+    let (cx, cy) = (rect.x + x, rect.y + y);
+    let r_outer = cell * 0.40;
+    let r_inner = cell * 0.22;
+    frame.rounded(
+        Rect::new(cx - r_outer, cy - r_outer, r_outer * 2.0, r_outer * 2.0),
+        r_outer,
+        color.alpha(0.24),
+    );
+    frame.stroke(
+        &[Stroke::Circle(cx, cy, r_outer)],
+        2.4,
+        color.alpha(0.95),
+        clip,
+    );
+    frame.stroke(
+        &[Stroke::Circle(cx, cy, r_inner)],
+        1.8,
+        Color::hex(0xFFFFFF).alpha(0.92),
+        clip,
+    );
+    frame.rounded(
+        Rect::new(cx - cell * 0.09, cy - cell * 0.09, cell * 0.18, cell * 0.18),
+        cell * 0.09,
+        color,
+    );
+}
+
 // ---------------------------------------------------------------------
 // Blended-territory raster cache plumbing
 // ---------------------------------------------------------------------

@@ -288,7 +288,7 @@ mod tests {
         use std::collections::BTreeSet;
         let en_table = store::bundled_table(Lang::En);
         let en_keys: BTreeSet<&str> = en_table.keys().map(String::as_str).collect();
-        assert_eq!(en_keys.len(), 1566);
+        assert_eq!(en_keys.len(), 1591);
         for lang in Lang::ALL {
             let table = store::bundled_table(lang);
             let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
