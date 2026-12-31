@@ -502,6 +502,7 @@ fn analysis_options_menu(
                 tr_ui(lang, "top_move:menu_cycle").replace("{val}", &display_summary),
             )
             .icon(IconName::Diagram)
+            .tooltip(tr_ui(lang, "top_move:menu_cycle_tip"))
             .clicked()
         {
             ctrl.dispatch(UserAction::CycleTopMoveDisplayPreset);

@@ -17,7 +17,7 @@ pub enum EngineBackend {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TopMoveDisplay {
     #[serde(rename = "top_move_score")]
     Score,
@@ -1908,5 +1908,21 @@ mod tests {
         assert_eq!(legacy.top_moves_show, TopMoveDisplay::DeltaScore);
         assert_eq!(legacy.top_moves_show_secondary, TopMoveDisplay::Visits);
         assert_eq!(legacy.top_moves_show_tertiary, TopMoveDisplay::Nothing);
+
+        // Arbitrary custom orders are preserved verbatim across setters and JSON round-trips.
+        for custom in [
+            vec![
+                TopMoveDisplay::Visits,
+                TopMoveDisplay::Score,
+                TopMoveDisplay::Winrate,
+            ],
+            vec![TopMoveDisplay::DeltaScore, TopMoveDisplay::Winrate],
+        ] {
+            trainer.set_top_move_displays(&custom);
+            assert_eq!(trainer.active_top_move_displays(), custom);
+            let json = serde_json::to_string(&trainer).unwrap();
+            let reloaded: TrainerConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(reloaded.active_top_move_displays(), custom);
+        }
     }
 }

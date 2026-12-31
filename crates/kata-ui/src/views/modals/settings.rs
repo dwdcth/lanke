@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use cpui::Ui;
+use cpui::{
+    Color as CpuiColor, FillRule, Font, IconName, Painter, Path, Rect, StrokeStyle, Style, Ui,
+};
 use kata_ai::{ParamKind, ParamSpec};
 use kata_core::{Color, Lang, TopMoveDisplay};
 use kata_engine::download::{
@@ -1785,7 +1787,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .children(|ui| {
             let draft = &mut state.modals.settings.teacher;
             ui.column().gap(10).w_fill().children(|ui| {
-                ui.scroll().w_fill().h(410.0).gap(8).children(|ui| {
+                ui.scroll().w_fill().h(480.0).pr(10).gap(6).children(|ui| {
                     ui.text(tr_ui(lang, "eval_thresholds_hdr")).selectable()
                         .text_sm()
                         .font_semibold();
@@ -1833,49 +1835,71 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     ui.switch(&mut show_ai, tr_ui(lang, "eval_show_ai"));
                     draft.eval_show_ai = show_ai;
                     let displays = [
-                        (TopMoveDisplay::Winrate, tr_key(lang, "top_move_winrate")),
-                        (TopMoveDisplay::Score, tr_key(lang, "top_move_score")),
-                        (TopMoveDisplay::DeltaScore, tr_key(lang, "top_move_delta_score")),
-                        (TopMoveDisplay::DeltaWinrate, tr_key(lang, "top_move_delta_winrate")),
-                        (TopMoveDisplay::Visits, tr_key(lang, "top_move_visits")),
+                        (TopMoveDisplay::Winrate, top_move_display_label(lang, TopMoveDisplay::Winrate)),
+                        (TopMoveDisplay::Score, top_move_display_label(lang, TopMoveDisplay::Score)),
+                        (
+                            TopMoveDisplay::DeltaScore,
+                            top_move_display_label(lang, TopMoveDisplay::DeltaScore),
+                        ),
+                        (
+                            TopMoveDisplay::DeltaWinrate,
+                            top_move_display_label(lang, TopMoveDisplay::DeltaWinrate),
+                        ),
+                        (TopMoveDisplay::Visits, top_move_display_label(lang, TopMoveDisplay::Visits)),
                     ];
-                    ui.column().w_fill().gap(4).children(|ui| {
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        let section_tip = tr_ui(lang, "top_move:section_tip");
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(tr_ui(lang, "top_move:label"))
                                 .selectable()
                                 .text_sm()
-                                .font_medium();
+                                .font_medium()
+                                .tooltip(section_tip.as_str());
                             ui.text(
                                 tr_ui(lang, "top_move:max3_hint")
                                     .replace("{count}", &draft.top_move_displays.len().to_string()),
                             )
                             .selectable()
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .tooltip(section_tip.as_str());
                         });
                         ui.flow().w_fill().gap(10).children(|ui| {
                             let at_limit = draft.top_move_displays.len() >= 3;
                             for (metric, label) in &displays {
-                                let was_checked = draft.top_move_displays.contains(metric);
-                                let mut checked = was_checked;
-                                ui.checkbox(&mut checked, label.as_str())
-                                    .disabled(!was_checked && at_limit);
-                                if checked != was_checked {
-                                    let mut next = Vec::with_capacity(3);
-                                    for m in kata_core::TrainerConfig::TOP_MOVE_METRIC_ORDER {
-                                        let keep = if m == *metric {
-                                            checked
+                                ui.key(*metric, |ui| {
+                                    let was_checked = draft.top_move_displays.contains(metric);
+                                    let disabled = !was_checked && at_limit;
+                                    let mut checked = was_checked;
+                                    let mut tip = top_move_display_tip(lang, *metric);
+                                    if disabled {
+                                        tip.push_str(&tr_ui(lang, "top_move:tip_limit_suffix"));
+                                    }
+                                    let (_, wrap_resp) = ui
+                                        .container(Style::row().items_center())
+                                        .children_with_response(|ui| {
+                                            ui.checkbox(&mut checked, label.as_str())
+                                                .disabled(disabled)
+                                                .tooltip(tip.as_str());
+                                        });
+                                    if disabled {
+                                        ui.tooltip(&wrap_resp, tip.as_str());
+                                    }
+                                    if checked != was_checked {
+                                        if checked {
+                                            if !draft.top_move_displays.contains(metric)
+                                                && draft.top_move_displays.len() < 3
+                                            {
+                                                draft.top_move_displays.push(*metric);
+                                            }
                                         } else {
-                                            draft.top_move_displays.contains(&m)
-                                        };
-                                        if keep && next.len() < 3 {
-                                            next.push(m);
+                                            draft.top_move_displays.retain(|m| m != metric);
                                         }
                                     }
-                                    draft.top_move_displays = next;
-                                }
+                                });
                             }
                         });
+                        render_top_move_order_panel(ui, lang, &mut draft.top_move_displays);
                     });
                     ui.row().gap(12).w_fill().items_center().children(|ui| {
                         let mut save_analysis = draft.save_analysis;
@@ -1954,6 +1978,250 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 });
             });
         });
+}
+
+fn top_move_display_label(lang: Lang, metric: TopMoveDisplay) -> String {
+    match metric {
+        TopMoveDisplay::Winrate => tr_key(lang, "top_move_winrate"),
+        TopMoveDisplay::Score => tr_key(lang, "top_move_score"),
+        TopMoveDisplay::DeltaScore => tr_key(lang, "top_move_delta_score"),
+        TopMoveDisplay::DeltaWinrate => tr_key(lang, "top_move_delta_winrate"),
+        TopMoveDisplay::Visits => tr_key(lang, "top_move_visits"),
+        TopMoveDisplay::Nothing => tr_key(lang, "top_move_nothing"),
+    }
+}
+
+fn top_move_display_tip(lang: Lang, metric: TopMoveDisplay) -> String {
+    match metric {
+        TopMoveDisplay::Winrate => tr_ui(lang, "top_move:tip_winrate"),
+        TopMoveDisplay::Score => tr_ui(lang, "top_move:tip_score"),
+        TopMoveDisplay::DeltaScore => tr_ui(lang, "top_move:tip_delta_score"),
+        TopMoveDisplay::DeltaWinrate => tr_ui(lang, "top_move:tip_delta_winrate"),
+        TopMoveDisplay::Visits => tr_ui(lang, "top_move:tip_visits"),
+        TopMoveDisplay::Nothing => tr_ui(lang, "top_move:section_tip"),
+    }
+}
+
+fn top_move_sample_text(metric: TopMoveDisplay) -> &'static str {
+    match metric {
+        TopMoveDisplay::Winrate => "62.5%",
+        TopMoveDisplay::Score => "+1.8",
+        TopMoveDisplay::DeltaScore => "-0.2",
+        TopMoveDisplay::DeltaWinrate => "-0.4%",
+        TopMoveDisplay::Visits => "380",
+        TopMoveDisplay::Nothing => "",
+    }
+}
+
+pub(crate) fn render_top_move_order_panel(
+    ui: &mut Ui<'_>,
+    lang: Lang,
+    displays: &mut Vec<TopMoveDisplay>,
+) {
+    let t = ui.theme();
+    let card_style = Style::row()
+        .w_fill()
+        .gap(10)
+        .p(8)
+        .items_center()
+        .bg(t.muted)
+        .border(1, t.border)
+        .rounded(t.radius);
+    let accent = t.accent;
+    let accent_soft = t.accent.alpha(0.14);
+    let surface = t.surface;
+    let border = t.border;
+    let muted_fg = t.muted_foreground;
+    let radius_sm = t.radius_sm;
+    let remove_label = tr_ui(lang, "top_move:remove");
+    let preview_label = tr_ui(lang, "top_move:preview");
+    let empty_hint = tr_ui(lang, "top_move:empty_hint");
+
+    ui.container(card_style).children(|ui| {
+        ui.column().w_fill().gap(4).children(|ui| {
+            if displays.is_empty() {
+                let (_, empty_resp) = ui
+                    .container(
+                        Style::row()
+                            .w_fill()
+                            .min_h(64)
+                            .items_center()
+                            .justify_center(),
+                    )
+                    .children_with_response(|ui| {
+                        ui.text(empty_hint).text_sm().muted();
+                    });
+                ui.tooltip(&empty_resp, tr_ui(lang, "top_move:section_tip"));
+            } else {
+                let order_snapshot: Vec<TopMoveDisplay> = displays.clone();
+                let mut pending_remove: Option<TopMoveDisplay> = None;
+                ui.reorderable(displays.as_mut_slice(), |m| *m)
+                    .w_fill()
+                    .gap(4)
+                    .show(|ui, metric, resp| {
+                        let slot = order_snapshot
+                            .iter()
+                            .position(|m| m == metric)
+                            .map(|i| i + 1)
+                            .unwrap_or(1);
+                        let label = top_move_display_label(lang, *metric);
+                        let border_col = if resp.hovered() || resp.pressed() {
+                            accent
+                        } else {
+                            border
+                        };
+                        let row_style = Style::row()
+                            .w_fill()
+                            .h(30)
+                            .px(8)
+                            .gap(6)
+                            .items_center()
+                            .bg(surface)
+                            .border(1, border_col)
+                            .rounded(radius_sm);
+                        ui.container(row_style).children(|ui| {
+                            ui.icon(IconName::GripVertical)
+                                .size(14)
+                                .text_color(muted_fg);
+                            ui.container(
+                                Style::row()
+                                    .w(18)
+                                    .h(18)
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(accent_soft)
+                                    .rounded(9.0),
+                            )
+                            .children(|ui| {
+                                ui.text(format!("{slot}"))
+                                    .text_size(11.0)
+                                    .font_bold()
+                                    .text_color(accent);
+                            });
+                            ui.text(label.as_str())
+                                .text_sm()
+                                .font_medium()
+                                .truncate();
+                            ui.spacer();
+                            if ui
+                                .button(remove_label.as_str())
+                                .icon(IconName::Close)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .tooltip(remove_label.as_str())
+                                .clicked()
+                            {
+                                pending_remove = Some(*metric);
+                            }
+                        });
+                        if !ui.is_dragging() {
+                            let row_tip = tr_ui(lang, "top_move:drag_row_tip")
+                                .replace("{slot}", &slot.to_string())
+                                .replace("{name}", &label);
+                            ui.tooltip(resp, row_tip);
+                        }
+                    });
+                if let Some(rm) = pending_remove {
+                    displays.retain(|m| *m != rm);
+                }
+            }
+        });
+        let preview_items: Vec<TopMoveDisplay> = displays.clone();
+        let preview_tip = if displays.is_empty() {
+            tr_ui(lang, "top_move:preview_tip_empty")
+        } else {
+            let order = displays
+                .iter()
+                .map(|&m| top_move_display_label(lang, m))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            tr_ui(lang, "top_move:preview_tip").replace("{order}", &order)
+        };
+        let (_, preview_resp) = ui
+            .container(Style::column().w(76.0).items_center().gap(3))
+            .children_with_response(|ui| {
+                ui.canvas(64.0, 64.0)
+                    .pointer_events_none()
+                    .paint(move |p| paint_top_move_preview(p, &preview_items));
+                ui.text(preview_label).text_size(11.0).muted();
+            });
+        ui.tooltip(&preview_resp, preview_tip);
+    });
+}
+
+fn fit_preview_line(
+    p: &Painter<'_>,
+    mut font: Font,
+    text: &str,
+    radius: f32,
+    dy: f32,
+) -> (Font, f32) {
+    let max_w = 2.0 * (radius * radius - dy * dy).max(0.0).sqrt() * 0.92;
+    let w = p.measure(font, text);
+    if max_w > 0.0 && w > max_w {
+        font.size = (font.size * (max_w / w)).max(6.2);
+        (font, p.measure(font, text))
+    } else {
+        (font, w)
+    }
+}
+
+fn paint_top_move_preview(p: &mut Painter<'_>, displays: &[TopMoveDisplay]) {
+    let cx = 32.0;
+    let cy = 32.0;
+    let r = 24.0;
+    // Warm wood square + thin intersection cross so the preview mirrors the board.
+    p.rounded(
+        Rect::new(0.0, 0.0, 64.0, 64.0),
+        8.0,
+        CpuiColor::hex(0xC8A165).alpha(0.28),
+    );
+    let grid = CpuiColor::hex(0x5A3F20).alpha(0.35);
+    p.line((0.0, cy), (64.0, cy), 1.0, grid);
+    p.line((cx, 0.0), (cx, 64.0), 1.0, grid);
+
+    let green = CpuiColor::hex(0x16A34A);
+    let mut disc = Path::new();
+    disc.arc((cx, cy), r, 0.0, std::f32::consts::TAU);
+    p.fill_path(&disc, FillRule::NonZero, green.alpha(0.86));
+
+    let mut outer = Path::new();
+    outer.arc((cx, cy), r + 2.2, 0.0, std::f32::consts::TAU);
+    let dashes = [3.5, 2.5];
+    p.stroke_path(&outer, StrokeStyle::new(1.5).dash(&dashes, 0.0), green);
+    p.circle((cx, cy), r - 1.2, 1.0, green);
+
+    let lines: Vec<&str> = displays
+        .iter()
+        .map(|&m| top_move_sample_text(m))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let white = CpuiColor::hex(0xFFFFFF);
+    let mut draw_line = |base: Font, text: &str, dy: f32, alpha: f32| {
+        let (font, w) = fit_preview_line(p, base, text, r, dy);
+        p.text(
+            font,
+            (cx - w / 2.0, cy + dy - font.size * 0.60),
+            text,
+            white.alpha(alpha),
+        );
+    };
+    match lines.as_slice() {
+        [] => {}
+        [l0] => {
+            draw_line(Font::ui(13.5).bold(), l0, 0.0, 1.0);
+        }
+        [l0, l1] => {
+            draw_line(Font::ui(12.5).bold(), l0, -7.0, 1.0);
+            draw_line(Font::ui(10.5), l1, 8.5, 0.88);
+        }
+        [l0, l1, l2, ..] => {
+            draw_line(Font::ui(10.8).bold(), l0, -12.0, 1.0);
+            draw_line(Font::ui(10.0), l1, 0.5, 0.92);
+            draw_line(Font::ui(9.2), l2, 12.5, 0.84);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2036,5 +2304,98 @@ mod tests {
         assert_eq!(localize_choice_label(Lang::De, "4k"), "4k");
         assert_eq!(localize_choice_label(Lang::De, "W+1.5"), "W+1.5");
         assert_eq!(localize_choice_label(Lang::En, "4k"), "4k");
+    }
+
+    struct OrderPanelApp {
+        displays: Vec<super::TopMoveDisplay>,
+    }
+
+    impl cpui::App for OrderPanelApp {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            super::render_top_move_order_panel(ui, Lang::ZhCn, &mut self.displays);
+        }
+    }
+
+    #[test]
+    fn top_move_order_panel_supports_drag_reorder_and_remove() {
+        use super::TopMoveDisplay as T;
+        let base = std::time::Instant::now();
+        let dt = |ms: u64| base + std::time::Duration::from_millis(ms);
+
+        // 1. Drag row 0 (Winrate) down past row 2 (Visits) -> [Score, Visits, Winrate].
+        {
+            let mut app = OrderPanelApp {
+                displays: vec![T::Winrate, T::Score, T::Visits],
+            };
+            let mut target = cpui::Offscreen::new(460.0, 160.0, 1.0).expect("offscreen");
+            let mut ctx = cpui::Context::new(crate::theme::build_theme(false, 0x0D9488));
+            ctx.input.time = Some(dt(0));
+            for i in 0..2u64 {
+                ctx.input.time = Some(dt(i * 16));
+                ctx.frame(&mut target, &mut app);
+            }
+
+            // Press on row 0 center (y ≈ 24).
+            ctx.input.time = Some(dt(40));
+            ctx.input.pointer = Some((140.0, 24.0));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.input.released = false;
+            ctx.frame(&mut target, &mut app);
+
+            // Drag smoothly past row 2 center (y ≈ 92) so CPUI swaps through rows 1 & 2.
+            ctx.input.pressed = false;
+            for (step, y) in [32.0, 50.0, 68.0, 86.0, 100.0].into_iter().enumerate() {
+                ctx.input.time = Some(dt(60 + step as u64 * 40));
+                ctx.input.pointer = Some((140.0, y));
+                ctx.frame(&mut target, &mut app);
+            }
+
+            // Release to drop.
+            ctx.input.time = Some(dt(300));
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.released = false;
+            ctx.input.time = Some(dt(340));
+            ctx.frame(&mut target, &mut app);
+
+            assert_eq!(app.displays, vec![T::Score, T::Visits, T::Winrate]);
+        }
+
+        // 2. Click remove [×] on row 1 (middle row) -> remaining custom order preserved.
+        {
+            let mut app = OrderPanelApp {
+                displays: vec![T::Visits, T::Score, T::Winrate],
+            };
+            let mut target = cpui::Offscreen::new(460.0, 160.0, 1.0).expect("offscreen");
+            let mut ctx = cpui::Context::new(crate::theme::build_theme(false, 0x0D9488));
+            for i in 0..2u64 {
+                ctx.input.time = Some(dt(i * 16));
+                ctx.frame(&mut target, &mut app);
+            }
+
+            // Hover, press, release on row 1's right-side close button (x ≈ 344, y ≈ 58).
+            ctx.input.time = Some(dt(40));
+            ctx.input.pointer = Some((344.0, 58.0));
+            ctx.frame(&mut target, &mut app);
+
+            ctx.input.time = Some(dt(60));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(&mut target, &mut app);
+
+            ctx.input.time = Some(dt(90));
+            ctx.input.pressed = false;
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+
+            ctx.input.released = false;
+            ctx.input.time = Some(dt(110));
+            ctx.frame(&mut target, &mut app);
+
+            assert_eq!(app.displays, vec![T::Visits, T::Winrate]);
+        }
     }
 }

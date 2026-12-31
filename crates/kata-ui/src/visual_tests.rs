@@ -3687,13 +3687,14 @@ fn visual_57_candidate_3line_and_teacher_shortcuts() {
         );
     }
 
-    // 57b: F6 Teacher Settings showing max-3 checkboxes (3 checked, 2 disabled).
+    // 57b: F6 Teacher Settings showing custom order [Score, Winrate, Visits]
+    // with native drag-to-reorder panel and live mini bubble preview.
     {
         let mut ctrl = build_midgame_controller();
         ctrl.config.general.lang = "zh-CN".into();
         ctrl.config
             .trainer
-            .set_top_move_displays(&[T::Winrate, T::Score, T::Visits]);
+            .set_top_move_displays(&[T::Score, T::Winrate, T::Visits]);
         let mut app = studio_app(ctrl, false);
         app.ui.modals.request(ModalId::Teacher);
         let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
@@ -3709,6 +3710,23 @@ fn visual_57_candidate_3line_and_teacher_shortcuts() {
             1280,
             800,
             &pixels,
+        );
+
+        // 57d: Scroll down inside the Teacher dialog so the full drag-reorder
+        // list + live mini candidate bubble preview are clearly visible.
+        ctx.input.pointer = Some((640.0, 420.0));
+        ctx.input.scroll = 260.0;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.scroll = 0.0;
+        for _ in 0..2 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels_scrolled = target.snapshot().pixels.to_vec();
+        write_png(
+            &out_dir.join("57d_teacher_reorder_scrolled_zh.png"),
+            1280,
+            800,
+            &pixels_scrolled,
         );
     }
 
