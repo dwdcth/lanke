@@ -45,7 +45,7 @@ env:
   KATRAIN_KATAGO_VER: "v1.21.0"
   KATAGO_MODEL_TAG: "v1.17.1"
   KATAGO_MODEL_FILE: "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz"
-  KATAGO_CFG_REV: "1"
+  KATAGO_CFG_REV: "2"
 
 jobs:
   cross-build:
@@ -152,7 +152,7 @@ jobs:
           cp "$linux_exe" "$BUNDLE_DIR/linux-x64/katago"
           chmod 755 "$BUNDLE_DIR/linux-x64/katago"
 
-          # Windows x64 OpenCL (+ all sibling DLLs if any)
+          # Windows x64 OpenCL (+ all sibling DLLs) AND bundled Eigen AVX2 CPU fallback
           curl -fL --retry 3 --retry-delay 5 \
             -o "$tmp_dl/katago-win.zip" \
             "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-opencl-windows-x64.zip"
@@ -163,6 +163,16 @@ jobs:
           win_root="$(dirname "$win_exe")"
           cp "$win_exe" "$BUNDLE_DIR/windows-x64/katago.exe"
           find "$win_root" -maxdepth 1 -type f -iname '*.dll' -exec cp {} "$BUNDLE_DIR/windows-x64/" \;
+
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$tmp_dl/katago-win-eigen.zip" \
+            "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-eigenavx2-windows-x64.zip"
+          mkdir -p "$tmp_dl/win-eigen-unpack"
+          unzip -q "$tmp_dl/katago-win-eigen.zip" -d "$tmp_dl/win-eigen-unpack"
+          win_eigen_exe="$(find "$tmp_dl/win-eigen-unpack" -type f -iname 'katago.exe' | head -n 1)"
+          [ -n "$win_eigen_exe" ] || { echo "Error: katago.exe not found in windows eigenavx2 zip" >&2; exit 1; }
+          cp "$win_eigen_exe" "$BUNDLE_DIR/windows-x64/katago-eigen.exe"
+          test -f "$BUNDLE_DIR/windows-x64/katago.exe" && test -f "$BUNDLE_DIR/windows-x64/katago-eigen.exe"
 
           # macOS arm64 & x86_64 Metal + CoreML (sanderland/katrain standalone binaries)
           kt_ver="${KATRAIN_KATAGO_VER#v}"

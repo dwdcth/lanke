@@ -48,10 +48,12 @@ pub use fox::{
     sleep_interruptible, validate_fox_chessid, validate_fox_uid,
 };
 pub use local::{
-    DiscoveredAsset, LocalProcessTransport, bundled_engine_dirs, discover_local_binaries,
-    discover_local_models, find_bundled_config, find_bundled_config_in, find_bundled_human_model,
+    DiscoveredAsset, LocalProcessTransport, bundled_engine_dirs, bundled_katago_exe_names,
+    discover_local_binaries, discover_local_models, find_bundled_config, find_bundled_config_in,
+    find_bundled_eigen_katago, find_bundled_eigen_katago_in, find_bundled_human_model,
     find_bundled_human_model_in, find_bundled_model, find_bundled_model_in,
     resolve_default_config, resolve_default_human_model, resolve_default_model,
+    suppress_windows_error_dialogs, windows_has_opencl_dll,
 };
 pub use mock::MockEngine;
 #[cfg(feature = "ogs")]

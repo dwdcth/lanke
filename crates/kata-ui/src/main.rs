@@ -54,6 +54,7 @@ fn parse_cli(args: impl Iterator<Item = String>) -> Cli {
 }
 
 fn main() -> Result<(), cpui::Error> {
+    kata_engine::suppress_windows_error_dialogs();
     let cli = parse_cli(std::env::args().skip(1));
     // A bad --config falls back to the user config instead of refusing to
     // start (upstream logs and continues). The load error is surfaced in the

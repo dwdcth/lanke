@@ -289,6 +289,8 @@ pub struct AppController {
     pub edit: EditControllerState,
     pub engine_log: EngineLogState,
     pub fox: FoxControllerState,
+    /// True once an automatic OpenCL -> bundled Eigen AVX2 fallback ran for the current engine config.
+    pub(crate) eigen_fallback_attempted: bool,
     // --- JSON-driven Onboarding & Rich Tooltips ---
     pub onboarding: crate::onboarding::OnboardingState,
 }
@@ -377,6 +379,7 @@ impl AppController {
             edit: EditControllerState::default(),
             engine_log: EngineLogState::default(),
             fox: FoxControllerState::default(),
+            eigen_fallback_attempted: false,
             onboarding: crate::onboarding::OnboardingState::default(),
             config,
         }

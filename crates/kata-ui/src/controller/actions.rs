@@ -1019,6 +1019,7 @@ impl AppController {
                 };
                 self.config.engine.apply_profile(&profile);
                 self.config.engine.active_profile_id = profile.id.clone();
+                self.eigen_fallback_attempted = false;
                 self.persist_config();
                 self.engine_log.push(
                     crate::controller::EngineLogCategory::Info,
@@ -2032,6 +2033,9 @@ impl AppController {
     fn update_engine_config(&mut self, config: kata_core::EngineConfig) {
         let hot_update = engine_config_hot_update(&self.config.engine, &config);
         self.config.engine = config;
+        if !hot_update {
+            self.eigen_fallback_attempted = false;
+        }
         self.persist_config();
         if hot_update {
             if let Some(engine) = &self.engine {
