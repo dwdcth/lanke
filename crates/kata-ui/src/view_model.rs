@@ -239,7 +239,11 @@ fn parse_pv(gtp: &[String], first: Color) -> Vec<Move> {
         .collect()
 }
 
-fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
+fn candidate_views(
+    ctrl: &AppController,
+    limit: usize,
+    include_bubble_lines: bool,
+) -> Vec<CandidateView> {
     let node = ctrl.game.current;
     let next = ctrl.game.next_player();
     let thresholds = &ctrl.config.trainer.eval_thresholds;
@@ -289,34 +293,49 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
             let is_best = c.info.order == 0;
             let low_visits =
                 !is_best && c.info.visits < low_visits_threshold && !child_moves.contains(&coord);
-            let lines: Vec<String> = active_displays
-                .iter()
-                .map(|&d| {
-                    top_move_text(
+            let mut slots: [String; 3] = Default::default();
+            let mut slot_len = 0usize;
+            let mut delta_score_slot = None;
+            if include_bubble_lines {
+                for &d in &active_displays {
+                    if slot_len == 3 {
+                        break;
+                    }
+                    let text = top_move_text(
                         d,
                         &c,
                         next,
                         ctrl.config.trainer.extra_precision,
                         ctrl.config.ui_state.winrate_perspective_current,
-                    )
-                })
-                .filter(|s| !s.is_empty())
-                .collect();
-            let score_delta_text = top_move_text(
-                TopMoveDisplay::DeltaScore,
-                &c,
-                next,
-                ctrl.config.trainer.extra_precision,
-                ctrl.config.ui_state.winrate_perspective_current,
-            );
+                    );
+                    if !text.is_empty() {
+                        if d == TopMoveDisplay::DeltaScore {
+                            delta_score_slot = Some(slot_len);
+                        }
+                        slots[slot_len] = text;
+                        slot_len += 1;
+                    }
+                }
+            }
+            let score_delta_text = match delta_score_slot {
+                Some(idx) => slots[idx].clone(),
+                None => top_move_text(
+                    TopMoveDisplay::DeltaScore,
+                    &c,
+                    next,
+                    ctrl.config.trainer.extra_precision,
+                    ctrl.config.ui_state.winrate_perspective_current,
+                ),
+            };
+            let [primary, secondary, tertiary] = slots;
             CandidateView {
                 coord,
                 order: c.info.order,
                 eval_class,
                 is_best,
-                primary: lines.first().cloned().unwrap_or_default(),
-                secondary: lines.get(1).cloned().unwrap_or_default(),
-                tertiary: lines.get(2).cloned().unwrap_or_default(),
+                primary,
+                secondary,
+                tertiary,
                 score_delta_text,
                 pv: parse_pv(&c.info.pv, next),
                 winrate: c.info.winrate,
@@ -667,7 +686,7 @@ impl BoardViewModel {
             && ctrl.joseki.drill.is_none()
             && !guess_active
         {
-            candidate_views(ctrl, 10)
+            candidate_views(ctrl, 10, true)
         } else {
             Vec::new()
         };
@@ -1340,7 +1359,7 @@ impl InfoViewModel {
         let analysis = &node.analysis;
         let next = game.next_player();
         let cur_persp = ctrl.config.ui_state.winrate_perspective_current;
-        let candidates = candidate_views(ctrl, 5)
+        let candidates = candidate_views(ctrl, 5, false)
             .into_iter()
             .map(|c| {
                 let pv_text =

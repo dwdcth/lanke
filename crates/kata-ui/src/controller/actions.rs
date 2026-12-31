@@ -387,7 +387,14 @@ impl AppController {
                     [T::Winrate, T::Visits] => &[T::Winrate, T::Score, T::Visits],
                     [T::Winrate, T::Score, T::Visits] => &[T::Winrate, T::DeltaScore, T::Visits],
                     [T::Winrate, T::DeltaScore, T::Visits] => &[T::DeltaScore, T::Visits],
-                    _ => &[T::Winrate, T::Visits],
+                    [T::DeltaScore, T::Visits] => &[T::Winrate, T::Visits],
+                    _ => {
+                        self.set_status_bi(
+                            "当前为自定义选点组合，请在「指导棋设置」(F6) 中调整",
+                            "Custom candidate metrics active — adjust in Teacher Settings (F6)",
+                        );
+                        return;
+                    }
                 };
                 self.config.trainer.set_top_move_displays(next);
                 self.persist_config();

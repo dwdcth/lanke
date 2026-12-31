@@ -291,9 +291,6 @@ fn spawn_stdout_reader(
                     Err(_) => break,
                 }
             }
-            if false {
-                // (placeholder removed with the old lines() iterator branch)
-            }
             if intentional.load(Ordering::Acquire) {
                 // Deliberate shutdown: do not report the kill as an engine death.
                 dead.store(true, Ordering::Release);

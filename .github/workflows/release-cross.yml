@@ -253,6 +253,7 @@ jobs:
           fi
 
       - name: Package release archives & SHA256SUMS.txt
+        id: package
         env:
           LINUX_GLIBC: ${{ github.event_name != 'workflow_dispatch' && '2.35' || inputs.linux_glibc }}
           INCLUDE_BUNDLE: ${{ github.event_name != 'workflow_dispatch' && 'true' || (inputs.include_bundle && 'true' || 'false') }}
@@ -375,11 +376,12 @@ jobs:
           mv "$stage/SHA256SUMS.txt" dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
           ls -lh dist/
+          echo "artifact_name=lanke-${ref}" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: lanke-${{ github.ref_name }}
+          name: ${{ steps.package.outputs.artifact_name }}
           path: dist/*
 
       - name: Publish GitHub Release

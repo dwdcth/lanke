@@ -1528,3 +1528,42 @@ fn multi_game_sgf_file_detaches_sgf_filename_and_preserves_index_on_error() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cycle_top_move_display_preset_preserves_custom_combinations() {
+    use kata_core::TopMoveDisplay as T;
+    let mut ctrl = AppController::new(kata_core::Config::default());
+    ctrl.config.general.lang = "zh-CN".into();
+
+    // 4-preset cycle loops cleanly.
+    ctrl.config
+        .trainer
+        .set_top_move_displays(&[T::Winrate, T::Visits]);
+    let expected = [
+        vec![T::Winrate, T::Score, T::Visits],
+        vec![T::Winrate, T::DeltaScore, T::Visits],
+        vec![T::DeltaScore, T::Visits],
+        vec![T::Winrate, T::Visits],
+    ];
+    for exp in &expected {
+        ctrl.dispatch(UserAction::CycleTopMoveDisplayPreset);
+        assert_eq!(ctrl.config.trainer.active_top_move_displays(), *exp);
+    }
+
+    // Custom combinations must NOT be overwritten; status message guides user to F6.
+    for custom in [
+        vec![T::Score, T::Winrate, T::Visits],
+        vec![T::Visits],
+        vec![],
+    ] {
+        ctrl.status_message.clear();
+        ctrl.config.trainer.set_top_move_displays(&custom);
+        ctrl.dispatch(UserAction::CycleTopMoveDisplayPreset);
+        assert_eq!(ctrl.config.trainer.active_top_move_displays(), custom);
+        assert!(
+            ctrl.status_message.contains("F6"),
+            "expected status hint guiding to F6, got {:?}",
+            ctrl.status_message
+        );
+    }
+}

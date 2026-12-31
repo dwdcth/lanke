@@ -446,6 +446,11 @@ pub fn handle(
             ctrl.dispatch(UserAction::EditUndo);
             return;
         }
+        if ui.shortcut_pressed(Shortcut::new(Key::Delete))
+            || ui.shortcut_pressed(Shortcut::new(Key::Backspace))
+        {
+            return;
+        }
         if ui.key_pressed(Key::Space) {
             ctrl.dispatch(UserAction::EditToggleManualStoneColor);
             return;
@@ -552,7 +557,8 @@ pub fn handle(
     }
 
     // --- Navigation & branches ----------------------------------------------
-    let default_undo_delete = !cfg.contains_key("undo_1")
+    let default_undo_delete = !ctrl.edit.active
+        && !cfg.contains_key("undo_1")
         && ((ui.shortcut_pressed(Shortcut::new(Key::Delete))
             && !is_shortcut_bound_in_scope(&cfg, Shortcut::new(Key::Delete), false))
             || (ui.shortcut_pressed(Shortcut::new(Key::Backspace))
@@ -995,6 +1001,26 @@ mod tests {
         assert_eq!(
             app.ctrl.game.tree.node(app.ctrl.game.current).depth,
             depth_before
+        );
+
+        // 6. Edit mode with rebound edit_undo: bare Delete/Backspace must NOT
+        // bleed through into normal Undo(1).
+        app.ctrl
+            .config
+            .shortcuts
+            .insert("edit_undo".into(), "mod-u".into());
+        app.ctrl.dispatch(UserAction::EditApplyAt {
+            coord: kata_core::Coord::new(6, 6),
+            right_click: false,
+        });
+        let edit_undo_after = app.ctrl.edit.undo_stack.len();
+        let depth_edit = app.ctrl.game.tree.node(app.ctrl.game.current).depth;
+        press(&mut app, Shortcut::new(Key::Delete));
+        press(&mut app, Shortcut::new(Key::Backspace));
+        assert_eq!(app.ctrl.edit.undo_stack.len(), edit_undo_after);
+        assert_eq!(
+            app.ctrl.game.tree.node(app.ctrl.game.current).depth,
+            depth_edit
         );
     }
 }
