@@ -3643,3 +3643,94 @@ fn visual_56_stage4_engine_gpu_tip() {
         );
     }
 }
+
+#[test]
+fn visual_57_candidate_3line_and_teacher_shortcuts() {
+    use crate::views::modals::ModalId;
+    use kata_core::TopMoveDisplay as T;
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 57a: Midgame board with 3-line candidate bubbles ([Winrate, Score, Visits])
+    // and Candidate Table showing both Winrate and DeltaScore distinctly.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.config
+            .trainer
+            .set_top_move_displays(&[T::Winrate, T::Score, T::Visits]);
+        ctrl.bump_board();
+        let mut app = studio_app(ctrl, false);
+        app.ui.set_info_tab_index(1);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("57a_board_3line_candidates_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+        // Verify CandidateLine.score keeps DeltaScore even when bubble primary is Winrate.
+        let info = crate::view_model::InfoViewModel::build(&app.controller);
+        assert!(
+            info.candidates
+                .first()
+                .is_some_and(|c| !c.score.contains('%')),
+            "candidate table score should be point loss, got {:?}",
+            info.candidates.first().map(|c| &c.score)
+        );
+    }
+
+    // 57b: F6 Teacher Settings showing max-3 checkboxes (3 checked, 2 disabled).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.config
+            .trainer
+            .set_top_move_displays(&[T::Winrate, T::Score, T::Visits]);
+        let mut app = studio_app(ctrl, false);
+        app.ui.modals.request(ModalId::Teacher);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("57b_teacher_3line_modal_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+
+    // 57c: Shortcuts sheet showing EditUndo under Navigation.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        app.ui.modals.request(ModalId::Shortcuts);
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..8 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        let first = pixels[0];
+        assert!(pixels.iter().any(|&p| p != first));
+        write_png(
+            &out_dir.join("57c_shortcuts_edit_undo_zh.png"),
+            1280,
+            800,
+            &pixels,
+        );
+    }
+}

@@ -39,6 +39,9 @@ pub struct CandidateView {
     pub is_best: bool,
     pub primary: String,
     pub secondary: String,
+    pub tertiary: String,
+    /// Point-loss string (`DeltaScore`), independent of bubble display slots.
+    pub score_delta_text: String,
     pub pv: Vec<Move>,
     pub winrate: f64,
     pub visits: u64,
@@ -208,7 +211,14 @@ fn top_move_text(
         1.0
     };
     match display {
-        TopMoveDisplay::Score => format!("{:.1}", score_sign * cand.info.score_lead),
+        TopMoveDisplay::Score => {
+            let v = score_sign * cand.info.score_lead;
+            if v.abs() < 0.05 {
+                "0.0".into()
+            } else {
+                format!("{v:+.1}")
+            }
+        }
         TopMoveDisplay::DeltaScore => format_loss(-cand.points_lost, extra_precision),
         TopMoveDisplay::Winrate => format!("{:.1}%", wr * 100.0),
         TopMoveDisplay::DeltaWinrate => format!("{:+.1}%", -cand.winrate_lost * 100.0),
@@ -255,6 +265,7 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
     let max_pt_loss = ctrl.config.ui_state.candidate_max_point_loss;
     let max_wr_loss = ctrl.config.ui_state.candidate_max_winrate_loss;
     let all_cands = ctrl.game.tree.candidate_moves(node);
+    let active_displays = ctrl.config.trainer.active_top_move_displays();
     all_cands
         .into_iter()
         .filter(|c| {
@@ -278,25 +289,35 @@ fn candidate_views(ctrl: &AppController, limit: usize) -> Vec<CandidateView> {
             let is_best = c.info.order == 0;
             let low_visits =
                 !is_best && c.info.visits < low_visits_threshold && !child_moves.contains(&coord);
+            let lines: Vec<String> = active_displays
+                .iter()
+                .map(|&d| {
+                    top_move_text(
+                        d,
+                        &c,
+                        next,
+                        ctrl.config.trainer.extra_precision,
+                        ctrl.config.ui_state.winrate_perspective_current,
+                    )
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            let score_delta_text = top_move_text(
+                TopMoveDisplay::DeltaScore,
+                &c,
+                next,
+                ctrl.config.trainer.extra_precision,
+                ctrl.config.ui_state.winrate_perspective_current,
+            );
             CandidateView {
                 coord,
                 order: c.info.order,
                 eval_class,
                 is_best,
-                primary: top_move_text(
-                    ctrl.config.trainer.top_moves_show,
-                    &c,
-                    next,
-                    ctrl.config.trainer.extra_precision,
-                    ctrl.config.ui_state.winrate_perspective_current,
-                ),
-                secondary: top_move_text(
-                    ctrl.config.trainer.top_moves_show_secondary,
-                    &c,
-                    next,
-                    ctrl.config.trainer.extra_precision,
-                    ctrl.config.ui_state.winrate_perspective_current,
-                ),
+                primary: lines.first().cloned().unwrap_or_default(),
+                secondary: lines.get(1).cloned().unwrap_or_default(),
+                tertiary: lines.get(2).cloned().unwrap_or_default(),
+                score_delta_text,
                 pv: parse_pv(&c.info.pv, next),
                 winrate: c.info.winrate,
                 visits: c.info.visits,
@@ -1341,7 +1362,7 @@ impl InfoViewModel {
                         .unwrap_or_else(|| "pass".into()),
                     coord: c.coord,
                     visits: format_visits(c.visits),
-                    score: c.primary.clone(),
+                    score: c.score_delta_text.clone(),
                     winrate: format!("{:.1}%", wr * 100.0),
                     pv: pv_text,
                     pv_moves: c.pv.clone(),

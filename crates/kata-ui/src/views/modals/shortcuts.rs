@@ -81,7 +81,7 @@ pub fn shortcuts_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     let lower = text.trim().to_ascii_lowercase();
                     let reserved_bare = matches!(
                         lower.as_str(),
-                        "escape" | "esc" | "enter" | "return" | "tab" | "backspace" | "delete"
+                        "escape" | "esc" | "enter" | "return" | "tab"
                     );
                     if reserved_bare {
                         state.modals.shortcuts.record_error = Some(crate::i18n::tr_bi(

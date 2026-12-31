@@ -111,6 +111,7 @@ pub enum UserAction {
     PlayLockedPv,
     CycleCandidateMaxCount,
     CycleCandidateLossFilter,
+    CycleTopMoveDisplayPreset,
     ToggleRoiZoom,
     RequestCrossCheck(String),
     ClearCrossCheck,

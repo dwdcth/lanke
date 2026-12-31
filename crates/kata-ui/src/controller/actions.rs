@@ -380,6 +380,19 @@ impl AppController {
                 self.persist_config();
                 self.bump_board();
             }
+            UserAction::CycleTopMoveDisplayPreset => {
+                use kata_core::TopMoveDisplay as T;
+                let cur = self.config.trainer.active_top_move_displays();
+                let next: &[T] = match cur.as_slice() {
+                    [T::Winrate, T::Visits] => &[T::Winrate, T::Score, T::Visits],
+                    [T::Winrate, T::Score, T::Visits] => &[T::Winrate, T::DeltaScore, T::Visits],
+                    [T::Winrate, T::DeltaScore, T::Visits] => &[T::DeltaScore, T::Visits],
+                    _ => &[T::Winrate, T::Visits],
+                };
+                self.config.trainer.set_top_move_displays(next);
+                self.persist_config();
+                self.bump_board();
+            }
             UserAction::ToggleRoiZoom => {
                 if self.zoom_to_roi {
                     self.zoom_to_roi = false;
@@ -2453,6 +2466,7 @@ fn allowed_during_contribute(action: &UserAction) -> bool {
             | UserAction::TogglePvLock
             | UserAction::CycleCandidateMaxCount
             | UserAction::CycleCandidateLossFilter
+            | UserAction::CycleTopMoveDisplayPreset
             | UserAction::ToggleRoiZoom
             | UserAction::ClearCrossCheck
             | UserAction::ToggleOverlay(_)

@@ -602,39 +602,66 @@ pub(crate) fn candidate_bubbles(
                 clip,
             );
         }
-        // 4. Two-line text (primary + secondary), dark on bright tiers.
+        // 4. 1–3 line text with circle-chord auto-fit, dark on bright tiers.
         if cand.low_visits {
             continue;
         }
         let ink = bubble_ink(color);
-        let font_p = Font::ui((cell * 0.34).clamp(8.0, 14.0)).bold();
-        let font_s = Font::ui((cell * 0.26).clamp(7.0, 11.0));
-        let wp = frame.measure_line(font_p, &cand.primary, TextDirection::Ltr);
-        let ws = frame.measure_line(font_s, &cand.secondary, TextDirection::Ltr);
-        if cand.secondary.is_empty() {
-            frame.text(
-                font_p,
-                (x - wp / 2.0, y + font_p.size * 0.35),
-                &cand.primary,
-                ink,
-                clip,
-            );
-        } else {
-            frame.text(
-                font_p,
-                (x - wp / 2.0, y - cell * 0.12 + font_p.size * 0.35),
-                &cand.primary,
-                ink,
-                clip,
-            );
-            frame.text(
-                font_s,
-                (x - ws / 2.0, y + cell * 0.16 + font_s.size * 0.35),
-                &cand.secondary,
-                ink.alpha(0.85),
-                clip,
-            );
+        let lines: Vec<&str> = [cand.primary.as_str(), cand.secondary.as_str(), cand.tertiary.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        let draw_line =
+            |frame: &mut Frame<'_>, base: Font, text: &str, dy: f32, line_ink: Color| {
+                let (font, width) = fit_bubble_line(frame, base, text, evalsize, dy);
+                frame.text(
+                    font,
+                    (x - width / 2.0, y + dy + font.size * 0.35),
+                    text,
+                    line_ink,
+                    clip,
+                );
+            };
+        match lines.as_slice() {
+            [] => {}
+            [l0] => {
+                let f0 = Font::ui((cell * 0.34).clamp(8.0, 14.0)).bold();
+                draw_line(frame, f0, l0, 0.0, ink);
+            }
+            [l0, l1] => {
+                let f0 = Font::ui((cell * 0.32).clamp(7.5, 13.5)).bold();
+                let f1 = Font::ui((cell * 0.25).clamp(6.8, 10.5));
+                draw_line(frame, f0, l0, -cell * 0.12, ink);
+                draw_line(frame, f1, l1, cell * 0.16, ink.alpha(0.86));
+            }
+            [l0, l1, l2, ..] => {
+                let f0 = Font::ui((cell * 0.25).clamp(6.8, 11.5)).bold();
+                let f1 = Font::ui((cell * 0.23).clamp(6.6, 10.5));
+                let f2 = Font::ui((cell * 0.21).clamp(6.2, 9.5));
+                draw_line(frame, f0, l0, -cell * 0.23, ink);
+                draw_line(frame, f1, l1, cell * 0.01, ink.alpha(0.92));
+                draw_line(frame, f2, l2, cell * 0.24, ink.alpha(0.82));
+            }
         }
+    }
+}
+
+fn fit_bubble_line(
+    frame: &mut Frame<'_>,
+    mut font: Font,
+    text: &str,
+    radius: f32,
+    dy: f32,
+) -> (Font, f32) {
+    let max_w = 2.0 * (radius * radius - dy * dy).max(0.0).sqrt() * 0.94;
+    let w = frame.measure_line(font, text, TextDirection::Ltr);
+    if max_w > 0.0 && w > max_w {
+        let scaled = (font.size * (max_w / w)).max(6.2);
+        font.size = scaled;
+        let w2 = frame.measure_line(font, text, TextDirection::Ltr);
+        (font, w2)
+    } else {
+        (font, w)
     }
 }
 

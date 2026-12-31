@@ -87,8 +87,7 @@ pub struct TeacherDraft {
     pub eval_show_ai: bool,
     pub save_analysis: bool,
     pub save_marks: bool,
-    pub top_moves_show: usize,
-    pub top_moves_show_secondary: usize,
+    pub top_move_displays: Vec<TopMoveDisplay>,
     /// M9-19: evaluation colour theme — 0 = `theme:normal`, 1 =
     /// `theme:red-green-colourblind` (the only two upstream themes,
     /// `gui/theme.py:85-101`; anything else is reset by `Config::migrate`).
@@ -117,8 +116,7 @@ impl TeacherDraft {
             eval_show_ai: trainer.eval_show_ai,
             save_analysis: trainer.save_analysis,
             save_marks: trainer.save_marks,
-            top_moves_show: 1,
-            top_moves_show_secondary: 4,
+            top_move_displays: trainer.active_top_move_displays(),
             theme_index: usize::from(trainer.theme == "theme:red-green-colourblind"),
             low_visits: trainer.low_visits,
             extra_precision: trainer.extra_precision,
@@ -402,32 +400,6 @@ impl SettingsDrafts {
 
     pub fn sync_teacher(&mut self, ctrl: &AppController) {
         self.teacher = TeacherDraft::from_trainer(&ctrl.config.trainer);
-        // Keep the top-move display selections in sync with config.
-        self.teacher.top_moves_show = top_move_index(ctrl.config.trainer.top_moves_show);
-        self.teacher.top_moves_show_secondary =
-            top_move_index(ctrl.config.trainer.top_moves_show_secondary);
-    }
-}
-
-fn top_move_index(display: TopMoveDisplay) -> usize {
-    match display {
-        TopMoveDisplay::Score => 0,
-        TopMoveDisplay::DeltaScore => 1,
-        TopMoveDisplay::Winrate => 2,
-        TopMoveDisplay::DeltaWinrate => 3,
-        TopMoveDisplay::Visits => 4,
-        TopMoveDisplay::Nothing => 5,
-    }
-}
-
-fn index_top_move(index: usize) -> TopMoveDisplay {
-    match index {
-        0 => TopMoveDisplay::Score,
-        2 => TopMoveDisplay::Winrate,
-        3 => TopMoveDisplay::DeltaWinrate,
-        4 => TopMoveDisplay::Visits,
-        5 => TopMoveDisplay::Nothing,
-        _ => TopMoveDisplay::DeltaScore,
     }
 }
 
@@ -1861,26 +1833,49 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     ui.switch(&mut show_ai, tr_ui(lang, "eval_show_ai"));
                     draft.eval_show_ai = show_ai;
                     let displays = [
-                        (0usize, tr_key(lang, "top_move_score")),
-                        (1, tr_key(lang, "top_move_delta_score")),
-                        (2, tr_key(lang, "top_move_winrate")),
-                        (3, tr_key(lang, "top_move_delta_winrate")),
-                        (4, tr_key(lang, "top_move_visits")),
-                        (5, tr_key(lang, "top_move_nothing")),
+                        (TopMoveDisplay::Winrate, tr_key(lang, "top_move_winrate")),
+                        (TopMoveDisplay::Score, tr_key(lang, "top_move_score")),
+                        (TopMoveDisplay::DeltaScore, tr_key(lang, "top_move_delta_score")),
+                        (TopMoveDisplay::DeltaWinrate, tr_key(lang, "top_move_delta_winrate")),
+                        (TopMoveDisplay::Visits, tr_key(lang, "top_move_visits")),
                     ];
-                    ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "top_move_primary")).selectable().text_sm().w(120.0);
-                        let mut primary = draft.top_moves_show;
-                        ui.select(&mut primary, &displays).w_fill();
-                        draft.top_moves_show = primary;
-                    });
-                    ui.row().gap(8).w_fill().items_center().children(|ui| {
-                        ui.text(tr_ui(lang, "top_move_secondary")).selectable()
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "top_move:label"))
+                                .selectable()
+                                .text_sm()
+                                .font_medium();
+                            ui.text(
+                                tr_ui(lang, "top_move:max3_hint")
+                                    .replace("{count}", &draft.top_move_displays.len().to_string()),
+                            )
+                            .selectable()
                             .text_sm()
-                            .w(120.0);
-                        let mut secondary = draft.top_moves_show_secondary;
-                        ui.select(&mut secondary, &displays).w_fill();
-                        draft.top_moves_show_secondary = secondary;
+                            .muted();
+                        });
+                        ui.flow().w_fill().gap(10).children(|ui| {
+                            let at_limit = draft.top_move_displays.len() >= 3;
+                            for (metric, label) in &displays {
+                                let was_checked = draft.top_move_displays.contains(metric);
+                                let mut checked = was_checked;
+                                ui.checkbox(&mut checked, label.as_str())
+                                    .disabled(!was_checked && at_limit);
+                                if checked != was_checked {
+                                    let mut next = Vec::with_capacity(3);
+                                    for m in kata_core::TrainerConfig::TOP_MOVE_METRIC_ORDER {
+                                        let keep = if m == *metric {
+                                            checked
+                                        } else {
+                                            draft.top_move_displays.contains(&m)
+                                        };
+                                        if keep && next.len() < 3 {
+                                            next.push(m);
+                                        }
+                                    }
+                                    draft.top_move_displays = next;
+                                }
+                            }
+                        });
                     });
                     ui.row().gap(12).w_fill().items_center().children(|ui| {
                         let mut save_analysis = draft.save_analysis;
@@ -1939,9 +1934,7 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                         trainer.eval_show_ai = draft.eval_show_ai;
                         trainer.save_analysis = draft.save_analysis;
                         trainer.save_marks = draft.save_marks;
-                        trainer.top_moves_show = index_top_move(draft.top_moves_show);
-                        trainer.top_moves_show_secondary =
-                            index_top_move(draft.top_moves_show_secondary);
+                        trainer.set_top_move_displays(&draft.top_move_displays);
                         // M9-19: only the two upstream theme strings are legal
                         // (`Config::migrate` resets anything else).
                         trainer.theme = if draft.theme_index == 1 {

@@ -478,6 +478,34 @@ fn analysis_options_menu(
         {
             ctrl.dispatch(UserAction::CycleCandidateLossFilter);
         }
+        let active_displays = ctrl.config.trainer.active_top_move_displays();
+        let display_summary = if active_displays.is_empty() {
+            tr_key(lang, "top_move_nothing")
+        } else {
+            active_displays
+                .iter()
+                .map(|d| match d {
+                    kata_core::TopMoveDisplay::Winrate => tr_key(lang, "top_move_winrate"),
+                    kata_core::TopMoveDisplay::Score => tr_key(lang, "top_move_score"),
+                    kata_core::TopMoveDisplay::DeltaScore => tr_key(lang, "top_move_delta_score"),
+                    kata_core::TopMoveDisplay::DeltaWinrate => {
+                        tr_key(lang, "top_move_delta_winrate")
+                    }
+                    kata_core::TopMoveDisplay::Visits => tr_key(lang, "top_move_visits"),
+                    kata_core::TopMoveDisplay::Nothing => tr_key(lang, "top_move_nothing"),
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        if ui
+            .menu_item(
+                tr_ui(lang, "top_move:menu_cycle").replace("{val}", &display_summary),
+            )
+            .icon(IconName::Diagram)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::CycleTopMoveDisplayPreset);
+        }
         if let Some(sec_prof_id) = ctrl
             .secondary_engine_profile("")
             .map(|p| p.id.clone())

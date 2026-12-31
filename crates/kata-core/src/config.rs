@@ -21,9 +21,9 @@ pub enum EngineBackend {
 pub enum TopMoveDisplay {
     #[serde(rename = "top_move_score")]
     Score,
-    #[default]
     #[serde(rename = "top_move_delta_score")]
     DeltaScore,
+    #[default]
     #[serde(rename = "top_move_winrate")]
     Winrate,
     #[serde(rename = "top_move_delta_winrate")]
@@ -827,6 +827,8 @@ pub struct TrainerConfig {
     pub top_moves_show: TopMoveDisplay,
     #[serde(default = "default_top_secondary")]
     pub top_moves_show_secondary: TopMoveDisplay,
+    #[serde(default = "default_top_tertiary")]
+    pub top_moves_show_tertiary: TopMoveDisplay,
     #[serde(default = "default_true")]
     pub eval_show_ai: bool,
     #[serde(default)]
@@ -859,6 +861,51 @@ const fn default_eval_show_last() -> usize {
 const fn default_top_secondary() -> TopMoveDisplay {
     TopMoveDisplay::Visits
 }
+const fn default_top_tertiary() -> TopMoveDisplay {
+    TopMoveDisplay::Nothing
+}
+
+impl TrainerConfig {
+    pub const TOP_MOVE_METRIC_ORDER: [TopMoveDisplay; 5] = [
+        TopMoveDisplay::Winrate,
+        TopMoveDisplay::Score,
+        TopMoveDisplay::DeltaScore,
+        TopMoveDisplay::DeltaWinrate,
+        TopMoveDisplay::Visits,
+    ];
+
+    /// Deduplicated non-`Nothing` candidate-bubble metrics in display order (0..=3).
+    pub fn active_top_move_displays(&self) -> Vec<TopMoveDisplay> {
+        let mut out = Vec::with_capacity(3);
+        for d in [
+            self.top_moves_show,
+            self.top_moves_show_secondary,
+            self.top_moves_show_tertiary,
+        ] {
+            if d != TopMoveDisplay::Nothing && !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    /// Persist up to 3 deduplicated non-`Nothing` candidate-bubble metrics,
+    /// padding unused slots with `TopMoveDisplay::Nothing`.
+    pub fn set_top_move_displays(&mut self, items: &[TopMoveDisplay]) {
+        let mut clean = Vec::with_capacity(3);
+        for &d in items {
+            if d != TopMoveDisplay::Nothing && !clean.contains(&d) {
+                clean.push(d);
+                if clean.len() == 3 {
+                    break;
+                }
+            }
+        }
+        self.top_moves_show = clean.first().copied().unwrap_or(TopMoveDisplay::Nothing);
+        self.top_moves_show_secondary = clean.get(1).copied().unwrap_or(TopMoveDisplay::Nothing);
+        self.top_moves_show_tertiary = clean.get(2).copied().unwrap_or(TopMoveDisplay::Nothing);
+    }
+}
 
 impl Default for TrainerConfig {
     fn default() -> Self {
@@ -874,8 +921,9 @@ impl Default for TrainerConfig {
             low_visits: default_low_visits(),
             eval_on_show_last: default_eval_show_last(),
             show_move_numbers: false,
-            top_moves_show: TopMoveDisplay::DeltaScore,
+            top_moves_show: TopMoveDisplay::Winrate,
             top_moves_show_secondary: TopMoveDisplay::Visits,
+            top_moves_show_tertiary: TopMoveDisplay::Nothing,
             eval_show_ai: true,
             lock_ai: false,
             extra: BTreeMap::new(),
@@ -1815,5 +1863,50 @@ mod tests {
             Config::default().contribute.config,
             "lanke/KataGo/contribute_config.cfg"
         );
+    }
+
+    #[test]
+    fn trainer_top_move_display_defaults_dedup_cap_and_compat() {
+        let mut trainer = TrainerConfig::default();
+        assert_eq!(trainer.top_moves_show, TopMoveDisplay::Winrate);
+        assert_eq!(trainer.top_moves_show_secondary, TopMoveDisplay::Visits);
+        assert_eq!(trainer.top_moves_show_tertiary, TopMoveDisplay::Nothing);
+        assert_eq!(
+            trainer.active_top_move_displays(),
+            vec![TopMoveDisplay::Winrate, TopMoveDisplay::Visits]
+        );
+
+        trainer.set_top_move_displays(&[
+            TopMoveDisplay::Winrate,
+            TopMoveDisplay::Nothing,
+            TopMoveDisplay::Score,
+            TopMoveDisplay::Winrate,
+            TopMoveDisplay::Visits,
+            TopMoveDisplay::DeltaScore,
+        ]);
+        assert_eq!(
+            trainer.active_top_move_displays(),
+            vec![
+                TopMoveDisplay::Winrate,
+                TopMoveDisplay::Score,
+                TopMoveDisplay::Visits,
+            ]
+        );
+        let json = serde_json::to_string(&trainer).unwrap();
+        let reloaded: TrainerConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            reloaded.active_top_move_displays(),
+            vec![
+                TopMoveDisplay::Winrate,
+                TopMoveDisplay::Score,
+                TopMoveDisplay::Visits,
+            ]
+        );
+
+        let legacy: TrainerConfig =
+            serde_json::from_str(r#"{"top_moves_show":"top_move_delta_score"}"#).unwrap();
+        assert_eq!(legacy.top_moves_show, TopMoveDisplay::DeltaScore);
+        assert_eq!(legacy.top_moves_show_secondary, TopMoveDisplay::Visits);
+        assert_eq!(legacy.top_moves_show_tertiary, TopMoveDisplay::Nothing);
     }
 }

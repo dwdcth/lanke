@@ -70,6 +70,7 @@ pub enum ShortcutAction {
     // Navigation & branches
     Undo1,
     Undo10,
+    EditUndo,
     Redo1,
     Redo10,
     UndoToBranch,
@@ -160,6 +161,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     // --- Navigation & branches ---
     ShortcutSpec { action: ShortcutAction::Undo1, id: "undo_1", category: ShortcutCategory::Navigation, label_key: "sc:undo_1", default_binding: "z" },
     ShortcutSpec { action: ShortcutAction::Undo10, id: "undo_10", category: ShortcutCategory::Navigation, label_key: "sc:undo_10", default_binding: "shift-z" },
+    ShortcutSpec { action: ShortcutAction::EditUndo, id: "edit_undo", category: ShortcutCategory::Navigation, label_key: "sc:edit_undo", default_binding: "mod-z" },
     ShortcutSpec { action: ShortcutAction::Redo1, id: "redo_1", category: ShortcutCategory::Navigation, label_key: "sc:redo_1", default_binding: "x" },
     ShortcutSpec { action: ShortcutAction::Redo10, id: "redo_10", category: ShortcutCategory::Navigation, label_key: "sc:redo_10", default_binding: "shift-x" },
     ShortcutSpec { action: ShortcutAction::UndoToBranch, id: "undo_to_branch", category: ShortcutCategory::Navigation, label_key: "sc:undo_to_branch", default_binding: "b" },
@@ -277,11 +279,30 @@ pub fn shortcut_label(cfg: &Config, action: ShortcutAction) -> String {
     shortcut_label_map(&cfg.shortcuts, action)
 }
 
-/// Detect conflicting bindings across `SHORTCUT_SPECS` under the given overrides map.
+fn is_edit_mode_only(action: ShortcutAction) -> bool {
+    matches!(action, ShortcutAction::EditUndo)
+}
+
+fn is_shortcut_bound_in_scope(
+    overrides: &BTreeMap<String, String>,
+    target: Shortcut,
+    edit_only: bool,
+) -> bool {
+    SHORTCUT_SPECS.iter().any(|spec| {
+        if is_edit_mode_only(spec.action) != edit_only {
+            return false;
+        }
+        resolve_shortcut_map(overrides, spec.action).is_some_and(|sc| sc == target)
+    })
+}
+
+/// Detect conflicting bindings across `SHORTCUT_SPECS` within the same mode
+/// scope (normal vs edit-mode-only) under the given overrides map.
 pub fn find_conflicts(
     overrides: &BTreeMap<String, String>,
 ) -> Vec<(ShortcutAction, ShortcutAction, String)> {
-    let mut seen: Vec<(Shortcut, ShortcutAction, String)> = Vec::new();
+    let mut seen_normal: Vec<(Shortcut, ShortcutAction, String)> = Vec::new();
+    let mut seen_edit: Vec<(Shortcut, ShortcutAction, String)> = Vec::new();
     let mut conflicts = Vec::new();
     for spec in SHORTCUT_SPECS {
         let raw = effective_binding_text_from_map(overrides, spec.action);
@@ -291,6 +312,11 @@ pub fn find_conflicts(
         }
         let Some(sc) = Shortcut::parse(trimmed) else {
             continue;
+        };
+        let seen = if is_edit_mode_only(spec.action) {
+            &mut seen_edit
+        } else {
+            &mut seen_normal
         };
         if let Some((_, other, _)) = seen.iter().find(|(s, _, _)| *s == sc) {
             conflicts.push((*other, spec.action, sc.to_string()));
@@ -321,7 +347,6 @@ fn reserved_hardcoded_shortcuts() -> Vec<(Shortcut, &'static str)> {
         (Shortcut::new('2'), "2 (Edit)"),
         (Shortcut::new('3'), "3 (Edit)"),
         (Shortcut::new('4'), "4 (Edit)"),
-        (Shortcut::command('z'), "Cmd/Ctrl+Z (Edit)"),
         (Shortcut::command('y'), "Cmd/Ctrl+Y (Edit)"),
     ]
 }
@@ -413,7 +438,11 @@ pub fn handle(
             ctrl.dispatch(UserAction::EditRedo);
             return;
         }
-        if ui.shortcut_pressed(Shortcut::command('z')) {
+        let edit_cfg = &ctrl.config.shortcuts;
+        let default_edit_undo_fallback = !edit_cfg.contains_key("edit_undo")
+            && (ui.shortcut_pressed(Shortcut::new(Key::Delete))
+                || ui.shortcut_pressed(Shortcut::new(Key::Backspace)));
+        if triggered(ui, edit_cfg, ShortcutAction::EditUndo) || default_edit_undo_fallback {
             ctrl.dispatch(UserAction::EditUndo);
             return;
         }
@@ -523,6 +552,11 @@ pub fn handle(
     }
 
     // --- Navigation & branches ----------------------------------------------
+    let default_undo_delete = !cfg.contains_key("undo_1")
+        && ((ui.shortcut_pressed(Shortcut::new(Key::Delete))
+            && !is_shortcut_bound_in_scope(&cfg, Shortcut::new(Key::Delete), false))
+            || (ui.shortcut_pressed(Shortcut::new(Key::Backspace))
+                && !is_shortcut_bound_in_scope(&cfg, Shortcut::new(Key::Backspace), false)));
     if ui.key_pressed(Key::Left) {
         if command {
             ctrl.dispatch(UserAction::JumpToNode(kata_core::NodeId(0)));
@@ -530,7 +564,7 @@ pub fn handle(
             ctrl.dispatch(UserAction::Undo(1 + usize::from(shift) * 9));
         }
         return;
-    } else if triggered(ui, &cfg, ShortcutAction::Undo1) {
+    } else if triggered(ui, &cfg, ShortcutAction::Undo1) || default_undo_delete {
         ctrl.dispatch(UserAction::Undo(1));
         return;
     } else if triggered(ui, &cfg, ShortcutAction::Undo10) {
@@ -834,12 +868,133 @@ mod tests {
         overrides.insert("open_joseki".into(), "escape".into());
         overrides.insert("open_classroom".into(), "`".into());
         overrides.insert("open_coach_panel".into(), "1".into());
-        overrides.insert("open_report".into(), "mod-z".into());
+        overrides.insert("open_report".into(), "mod-y".into());
         let hc = find_hardcoded_conflicts(&overrides);
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenDojo));
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenJoseki));
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenClassroom));
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenCoachPanel));
         assert!(hc.iter().any(|(a, _, _)| *a == ShortcutAction::OpenReport));
+    }
+
+    #[test]
+    fn delete_and_backspace_parse_and_scope_conflicts_allow_edit_undo_sharing() {
+        assert_eq!(Shortcut::parse("delete"), Some(Shortcut::new(Key::Delete)));
+        assert_eq!(
+            Shortcut::parse("backspace"),
+            Some(Shortcut::new(Key::Backspace))
+        );
+
+        let mut shared = BTreeMap::new();
+        shared.insert("undo_1".into(), "delete".into());
+        shared.insert("edit_undo".into(), "delete".into());
+        assert!(
+            find_conflicts(&shared).is_empty(),
+            "normal Undo1 and edit-mode EditUndo should share delete without conflict"
+        );
+
+        shared.insert("undo_1".into(), "backspace".into());
+        shared.insert("edit_undo".into(), "backspace".into());
+        assert!(
+            find_conflicts(&shared).is_empty(),
+            "normal Undo1 and edit-mode EditUndo should share backspace without conflict"
+        );
+
+        let mut same_scope = BTreeMap::new();
+        same_scope.insert("undo_1".into(), "delete".into());
+        same_scope.insert("redo_1".into(), "delete".into());
+        let conflicts = find_conflicts(&same_scope);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].0, ShortcutAction::Undo1);
+        assert_eq!(conflicts[0].1, ShortcutAction::Redo1);
+
+        assert!(is_shortcut_bound_in_scope(
+            &same_scope,
+            Shortcut::new(Key::Delete),
+            false
+        ));
+        assert!(!is_shortcut_bound_in_scope(
+            &same_scope,
+            Shortcut::new(Key::Delete),
+            true
+        ));
+    }
+
+    #[test]
+    fn delete_backspace_undo_respects_mode_overrides_and_unbind() {
+        use cpui::{Context, Offscreen, Theme};
+
+        struct PressApp {
+            ctrl: AppController,
+            state: AppUiState,
+        }
+        impl cpui::App for PressApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                handle(ui, &mut self.ctrl, &mut self.state, false);
+            }
+        }
+        let press = |app: &mut PressApp, sc: Shortcut| {
+            let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("offscreen");
+            let mut ctx = Context::new(Theme::light());
+            ctx.input.push_shortcut(sc);
+            ctx.frame(&mut target, app);
+        };
+
+        let mut app = PressApp {
+            ctrl: AppController::new(Config::default()),
+            state: AppUiState::default(),
+        };
+        app.ctrl
+            .dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 3)));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 1);
+
+        // 1. Normal mode: default Delete -> Undo(1).
+        press(&mut app, Shortcut::new(Key::Delete));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 0);
+
+        // 2. Normal mode: default Backspace -> Undo(1).
+        app.ctrl
+            .dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 3)));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 1);
+        press(&mut app, Shortcut::new(Key::Backspace));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 0);
+
+        // 3. Normal mode: explicit DeleteBranch = "delete" overrides Undo fallback.
+        app.ctrl
+            .dispatch(UserAction::PlayIntersection(kata_core::Coord::new(3, 3)));
+        app.ctrl
+            .config
+            .shortcuts
+            .insert("delete_branch".into(), "delete".into());
+        press(&mut app, Shortcut::new(Key::Delete));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 1);
+        assert!(app.state.modals.pending_confirm.is_some());
+        app.state.modals.pending_confirm = None;
+        app.ctrl.config.shortcuts.remove("delete_branch");
+
+        // 4. Normal mode: explicit undo_1 = "" disables Delete/Backspace fallback.
+        app.ctrl
+            .config
+            .shortcuts
+            .insert("undo_1".into(), String::new());
+        press(&mut app, Shortcut::new(Key::Delete));
+        assert_eq!(app.ctrl.game.tree.node(app.ctrl.game.current).depth, 1);
+        app.ctrl.config.shortcuts.remove("undo_1");
+
+        // 5. Edit mode: default Delete -> EditUndo.
+        app.ctrl.dispatch(UserAction::SetEditMode(true));
+        let depth_before = app.ctrl.game.tree.node(app.ctrl.game.current).depth;
+        app.ctrl.dispatch(UserAction::EditApplyAt {
+            coord: kata_core::Coord::new(5, 5),
+            right_click: false,
+        });
+        assert!(!app.ctrl.edit.undo_stack.is_empty());
+        let undo_len_before = app.ctrl.edit.undo_stack.len();
+        press(&mut app, Shortcut::new(Key::Delete));
+        assert_eq!(app.ctrl.edit.undo_stack.len(), undo_len_before - 1);
+        assert_eq!(
+            app.ctrl.game.tree.node(app.ctrl.game.current).depth,
+            depth_before
+        );
     }
 }
