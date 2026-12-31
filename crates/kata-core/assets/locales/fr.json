@@ -1584,7 +1584,7 @@
   "top_move:section_tip": "Sélectionnez jusqu'à 3 valeurs pour les bulles candidates ; faites glisser ci-dessous pour réordonner les lignes 1 à 3",
   "top_move:tip_delta_score": "Perte de points par rapport au meilleur coup IA (ex. -0.2)",
   "top_move:tip_delta_winrate": "Variation du pronostic par rapport au meilleur coup IA (ex. -0.4%)",
-  "top_move:tip_limit_suffix": " (max. 3 sélectionnés — décochez ou retirez-en un d'abord)",
+  "top_move:tip_limit_suffix": " (3 sélectionnés — cliquer remplace la ligne 3)",
   "top_move:tip_score": "Écart de score estimé pour ce coup (ex. +1.8)",
   "top_move:tip_visits": "Nombre de visites KataGo pour ce coup (ex. 380 / 1.2k)",
   "top_move:tip_winrate": "Taux de victoire estimé pour ce coup (ex. 62.5%)",

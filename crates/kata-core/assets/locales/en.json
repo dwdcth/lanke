@@ -1584,7 +1584,7 @@
   "top_move:section_tip": "Select up to 3 metrics to show inside candidate bubbles; drag items below to reorder lines 1–3",
   "top_move:tip_delta_score": "Score loss relative to the AI best move (e.g. -0.2; 0.0 is best)",
   "top_move:tip_delta_winrate": "Win-rate change relative to the AI best move (e.g. -0.4%)",
-  "top_move:tip_limit_suffix": " (max 3 selected — uncheck or remove one first)",
+  "top_move:tip_limit_suffix": " (3 selected — clicking replaces line 3)",
   "top_move:tip_score": "Estimated score lead for this move (e.g. +1.8)",
   "top_move:tip_visits": "KataGo search visit count for this move (e.g. 380 / 1.2k)",
   "top_move:tip_winrate": "Estimated win rate percentage for this move (e.g. 62.5%)",

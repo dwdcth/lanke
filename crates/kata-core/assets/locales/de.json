@@ -1584,7 +1584,7 @@
   "top_move:section_tip": "Bis zu 3 Werte für Kandidatenkreise wählen; Reihenfolge von Zeile 1–3 unten per Ziehen ändern",
   "top_move:tip_delta_score": "Punktverlust gegenüber dem besten KI-Zug (z. B. -0.2)",
   "top_move:tip_delta_winrate": "Gewinnratenänderung gegenüber dem besten KI-Zug (z. B. -0.4%)",
-  "top_move:tip_limit_suffix": " (max. 3 gewählt — zuerst einen abwählen oder entfernen)",
+  "top_move:tip_limit_suffix": " (3 gewählt — Klick ersetzt Zeile 3)",
   "top_move:tip_score": "Geschätzter Punktevorsprung für diesen Zug (z. B. +1.8)",
   "top_move:tip_visits": "KataGo-Suchbesuche für diesen Zug (z. B. 380 / 1.2k)",
   "top_move:tip_winrate": "Geschätzte Gewinnrate für diesen Zug (z. B. 62.5%)",

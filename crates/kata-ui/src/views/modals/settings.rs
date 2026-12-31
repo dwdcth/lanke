@@ -1869,32 +1869,19 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                             for (metric, label) in &displays {
                                 ui.key(*metric, |ui| {
                                     let was_checked = draft.top_move_displays.contains(metric);
-                                    let disabled = !was_checked && at_limit;
                                     let mut checked = was_checked;
                                     let mut tip = top_move_display_tip(lang, *metric);
-                                    if disabled {
+                                    if !was_checked && at_limit {
                                         tip.push_str(&tr_ui(lang, "top_move:tip_limit_suffix"));
                                     }
-                                    let (_, wrap_resp) = ui
-                                        .container(Style::row().items_center())
-                                        .children_with_response(|ui| {
-                                            ui.checkbox(&mut checked, label.as_str())
-                                                .disabled(disabled)
-                                                .tooltip(tip.as_str());
-                                        });
-                                    if disabled {
-                                        ui.tooltip(&wrap_resp, tip.as_str());
-                                    }
+                                    ui.checkbox(&mut checked, label.as_str())
+                                        .tooltip(tip.as_str());
                                     if checked != was_checked {
-                                        if checked {
-                                            if !draft.top_move_displays.contains(metric)
-                                                && draft.top_move_displays.len() < 3
-                                            {
-                                                draft.top_move_displays.push(*metric);
-                                            }
-                                        } else {
-                                            draft.top_move_displays.retain(|m| m != metric);
-                                        }
+                                        toggle_top_move_display(
+                                            &mut draft.top_move_displays,
+                                            *metric,
+                                            checked,
+                                        );
                                     }
                                 });
                             }
@@ -1978,6 +1965,23 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                 });
             });
         });
+}
+
+fn toggle_top_move_display(
+    displays: &mut Vec<TopMoveDisplay>,
+    metric: TopMoveDisplay,
+    checked: bool,
+) {
+    if checked {
+        if !displays.contains(&metric) {
+            if displays.len() >= 3 {
+                displays.truncate(2);
+            }
+            displays.push(metric);
+        }
+    } else {
+        displays.retain(|m| *m != metric);
+    }
 }
 
 fn top_move_display_label(lang: Lang, metric: TopMoveDisplay) -> String {
@@ -2397,5 +2401,31 @@ mod tests {
 
             assert_eq!(app.displays, vec![T::Visits, T::Winrate]);
         }
+    }
+
+    #[test]
+    fn toggle_top_move_display_replaces_last_when_full() {
+        use super::{TopMoveDisplay as T, toggle_top_move_display};
+        let mut displays = Vec::new();
+        toggle_top_move_display(&mut displays, T::Score, true);
+        toggle_top_move_display(&mut displays, T::Winrate, true);
+        toggle_top_move_display(&mut displays, T::Visits, true);
+        assert_eq!(displays, vec![T::Score, T::Winrate, T::Visits]);
+
+        // Checking an already-selected metric is a no-op.
+        toggle_top_move_display(&mut displays, T::Winrate, true);
+        assert_eq!(displays, vec![T::Score, T::Winrate, T::Visits]);
+
+        // Checking a 4th metric replaces slot 3 while keeping slots 1 & 2 intact.
+        toggle_top_move_display(&mut displays, T::DeltaScore, true);
+        assert_eq!(displays, vec![T::Score, T::Winrate, T::DeltaScore]);
+
+        // Checking another metric replaces the new slot 3.
+        toggle_top_move_display(&mut displays, T::DeltaWinrate, true);
+        assert_eq!(displays, vec![T::Score, T::Winrate, T::DeltaWinrate]);
+
+        // Unchecking removes only that metric and preserves relative order.
+        toggle_top_move_display(&mut displays, T::Winrate, false);
+        assert_eq!(displays, vec![T::Score, T::DeltaWinrate]);
     }
 }

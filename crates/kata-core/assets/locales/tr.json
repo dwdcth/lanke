@@ -1584,7 +1584,7 @@
   "top_move:section_tip": "Aday dairelerinde gösterilecek en fazla 3 değer seçin; 1–3. satır sırasını aşağıda sürükleyerek değiştirin",
   "top_move:tip_delta_score": "YZ en iyi hamlesine göre puan kaybı (örn. -0.2)",
   "top_move:tip_delta_winrate": "YZ en iyi hamlesine göre kazanma oranı değişimi (örn. -0.4%)",
-  "top_move:tip_limit_suffix": " (en fazla 3 seçili — önce birini kaldırın)",
+  "top_move:tip_limit_suffix": " (3 seçili — tıklamak 3. satırı değiştirir)",
   "top_move:tip_score": "Bu hamle için tahmini puan farkı (örn. +1.8)",
   "top_move:tip_visits": "Bu hamle için KataGo arama ziyaret sayısı (örn. 380 / 1.2k)",
   "top_move:tip_winrate": "Bu hamle için tahmini kazanma oranı yüzdesi (örn. 62.5%)",
