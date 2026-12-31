@@ -1,5 +1,5 @@
 //! Board overlay painting: ownership / policy heatmaps, eval discs,
-//! candidate bubbles (KaTrain top-move look), ghost children, PV preview
+//! candidate bubbles, ghost children, PV preview
 //! stones (with pass badges), hover ghost and the pass / game-end badge.
 
 use cpui::{Color, FillRule, Font, Frame, Path, Rect, Stroke, StrokeStyle, TextDirection};
@@ -399,7 +399,7 @@ pub(crate) fn policy(
 // Eval discs / dead-stone marks
 // ---------------------------------------------------------------------
 
-/// KaTrain-style centered filled eval discs (badukpan.py:308-318): color =
+/// Centered filled eval discs: color =
 /// loss tier, radius `(cell * 0.47) * (0.25 + sqrt(scale) * 0.25)`.
 pub(crate) fn eval_dots(
     vm: &BoardViewModel,
@@ -536,7 +536,7 @@ pub(crate) fn ghost_children(
     }
 }
 
-/// KaTrain candidate bubbles (badukpan.py:936-1015): an opaque board-colored
+/// Candidate move bubbles: an opaque board-colored
 /// backing disc hides the grid, the translucent colored bubble sits on top,
 /// crisp contrasting two-line text, a dashed/double ring on the engine best
 /// move, and low-visit candidates shrink to plain dots.

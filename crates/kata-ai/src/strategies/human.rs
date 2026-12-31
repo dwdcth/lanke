@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/ai.py (HumanSLStrategy)
+//! Human-like SL AI strategies.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
-//! Human-style strategies ported from `katrain/core/ai.py:1561-1726`:
+//! Human-style AI strategies:
 //! `HumanStyleStrategy` registered for both `ai:human` and `ai:pro`.
 //!
 //! The extra query requests `humanSLProfile` (+ `ignorePreRootHistory: false`)

@@ -1,12 +1,11 @@
-//! Numeric parity tests against the upstream KaTrain Python sources
-//! (`.ref/katrain/katrain/core/ai.py` + `constants.py`).
+//! Numeric parity tests for AI strategy math and calibrated rank tables.
 //!
 //! The expected values below were computed by RUNNING the upstream Python
 //! formulas directly (interp1d / interp2d / elo tables / the calibrated rank
 //! n_moves formula and the game-report accuracy `100 * 0.75 ** wt_loss`).
 //! They are frozen so any future drift in the Rust port shows up as a diff.
 //!
-//! Upstream-Source: katrain/core/ai.py, katrain/core/constants.py
+//! Reference tables verified against calibrated Elo constants.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
 use kata_ai::{

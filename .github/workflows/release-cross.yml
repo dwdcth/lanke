@@ -42,10 +42,9 @@ env:
   ZIG_VER: "0.17.0"
   ZIGBUILD_VER: "0.25.1"
   KATAGO_VER: "v1.19.0"
-  KATRAIN_KATAGO_VER: "v1.21.0"
   KATAGO_MODEL_TAG: "v1.17.1"
   KATAGO_MODEL_FILE: "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz"
-  KATAGO_CFG_REV: "3"
+  KATAGO_CFG_REV: "4"
 
 jobs:
   cross-build:
@@ -127,7 +126,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/katago-bundle-cache
-          key: katago-bundle-${{ env.KATAGO_VER }}-${{ env.KATRAIN_KATAGO_VER }}-${{ env.KATAGO_MODEL_FILE }}-cfg${{ env.KATAGO_CFG_REV }}
+          key: katago-bundle-${{ env.KATAGO_VER }}-${{ env.KATAGO_MODEL_FILE }}-cfg${{ env.KATAGO_CFG_REV }}
 
       - name: Download & prepare KataGo bundle assets (on cache miss)
         if: (github.event_name != 'workflow_dispatch' || inputs.include_bundle) && steps.katago-bundle-cache.outputs.cache-hit != 'true'
@@ -185,16 +184,16 @@ jobs:
           cp "$win_eigen_exe" "$BUNDLE_DIR/windows-x64/katago-eigen.exe"
           test -f "$BUNDLE_DIR/windows-x64/katago.exe" && test -f "$BUNDLE_DIR/windows-x64/katago-eigen.exe"
 
-          # macOS arm64 & x86_64 Metal + CoreML (sanderland/katrain standalone binaries)
-          kt_ver="${KATRAIN_KATAGO_VER#v}"
+          # macOS arm64 (Metal + CoreML) & x86_64 (OpenCL) standalone binaries hosted in this repo
           curl -fL --retry 3 --retry-delay 5 \
             -o "$BUNDLE_DIR/macos-arm64/katago" \
-            "https://github.com/sanderland/katrain/releases/download/${KATRAIN_KATAGO_VER}/KaTrain-KataGo-${kt_ver}-macos-arm64"
+            "https://github.com/dwdcth/lanke/releases/download/katago-${KATAGO_VER}-macos/katago-${KATAGO_VER}-metal-macos-arm64"
           chmod 755 "$BUNDLE_DIR/macos-arm64/katago"
           curl -fL --retry 3 --retry-delay 5 \
             -o "$BUNDLE_DIR/macos-x64/katago" \
-            "https://github.com/sanderland/katrain/releases/download/${KATRAIN_KATAGO_VER}/KaTrain-KataGo-${kt_ver}-macos-x86_64"
+            "https://github.com/dwdcth/lanke/releases/download/katago-${KATAGO_VER}-macos/katago-${KATAGO_VER}-opencl-macos-x86_64"
           chmod 755 "$BUNDLE_DIR/macos-x64/katago"
+          test -x "$BUNDLE_DIR/macos-arm64/katago" && test -x "$BUNDLE_DIR/macos-x64/katago"
 
           # Medium-strength b10c512 model (~90 MB)
           model_dst="$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}"
@@ -207,9 +206,8 @@ jobs:
           # Default analysis_config.cfg matching crates/kata-engine/src/download.rs DEFAULT_ANALYSIS_CONFIG
           cat > "$BUNDLE_DIR/common/analysis_config.cfg" <<'EOF'
           # Default KataGo analysis configuration for LanKe (烂柯棋道)
-          # Derived from KaTrain upstream analysis_config.cfg
 
-          # Report winrates as BLACK (required by LanKe / KaTrain compatibility).
+          # Report winrates as BLACK (required by LanKe).
           reportAnalysisWinratesAs = BLACK
 
           # Do not assume passing ends the game under Tromp-Taylor scoring.

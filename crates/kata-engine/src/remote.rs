@@ -1,7 +1,7 @@
-//! Upstream-Source: katrain/core/remote_engine.py
+//! Remote WebSocket KataGo engine transport.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Remote KataGo Analysis Engine transport over WebSocket
-//! (`katrain/core/remote_engine.py`).
+//! Remote WebSocket KataGo transport.
 //!
 //! One dedicated I/O thread owns the `tungstenite` WebSocket (reads and writes on a single
 //! thread — `WebSocket` is not `Sync`), polls with a 200 ms socket read timeout so it stays

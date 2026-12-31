@@ -1,9 +1,9 @@
 //! M5-52/M5-55: KataGo contribute (distributed self-play training) controller.
 //!
-//! Upstream-Source: katrain/core/contribute_engine.py:90-137, 250-304
+//! Distributed self-play game buffering and display cadence.
 //! (`advance_showing_game`, `_read_stdout_thread` game handling) plus
 //! `_do_katago_contribute` and the message-loop GUI lock
-//! (katrain/__main__.py:335-365, 404-417).
+//! (GUI lock while contributing).
 //!
 //! The subprocess itself is driven by [`kata_engine::contribute`]; this module
 //! owns the UI-facing half: buffering the streamed games, picking which one to

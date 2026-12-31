@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/ai.py (Default/Handicap/Antimirror/Jigo/ScoreLoss)
+//! Engine-driven AI strategies.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
-//! Engine-driven strategies ported from `katrain/core/ai.py`:
+//! Engine-driven AI strategies:
 //! `DefaultStrategy`, `HandicapStrategy`, `AntimirrorStrategy`,
 //! `JigoStrategy`, `ScoreLossStrategy`.
 

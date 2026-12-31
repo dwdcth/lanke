@@ -1731,7 +1731,7 @@ impl AppController {
     /// delegated to kata-core's extension-dispatching loader (encoding
     /// detection for SGF, dedicated `.ngf`/`.gib` parsers) with the
     /// configured ruleset as the default when the file carries none (upstream
-    /// `KaTrainSGF.parse_file` + `load_sgf_file`, __main__.py:585-598).
+    /// `parse_game_file` + `load_sgf_file`).
     pub fn load_sgf_file_with_options(
         &mut self,
         path: &Path,

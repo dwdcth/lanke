@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/ai.py:1104-1423 (PickBased/Rank)
+//! Pick-based and calibrated rank AI strategies.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
-//! Pick-based strategies ported from `katrain/core/ai.py:1104-1558`:
+//! Pick-based AI strategies:
 //! the shared `PickBasedStrategy` machinery plus `PickStrategy` (`ai:p:pick`)
 //! and `RankStrategy` (`ai:p:rank`). The zone-weighted flavors
 //! (influence/territory/local/tenuki) live in `locality.rs`.

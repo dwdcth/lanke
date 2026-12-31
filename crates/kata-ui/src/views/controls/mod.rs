@@ -74,7 +74,7 @@ pub(crate) fn open_external_url(url: &str) {
     }
 }
 
-/// Top bar matching the KaTrain analysis screenshot: `[≡ 文件]` dropdown +
+/// Top bar for analysis mode: `[≡ 文件]` dropdown +
 /// 5 overlay quick toggles + `[分析选项 ▾]` dropdown + right-aligned
 /// `[对弈 | 分析]` segmented switch + compact settings/theme/lang/engine badge.
 pub fn top_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -381,7 +381,7 @@ fn overlay_quick_toggles(
     crate::views::onboarding::anchor(state, "overlays", row_resp.rect());
 }
 
-/// `[⋮ 分析选项]` dropdown 1:1 with upstream KaTrain v1.21.0
+/// `[⋮ 分析选项]` dropdown.
 /// (`gui.kv:773-841`): vector icons + clean labels + right-aligned shortcuts.
 fn analysis_options_menu(
     ui: &mut Ui<'_>,

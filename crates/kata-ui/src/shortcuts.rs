@@ -1,6 +1,6 @@
 //! Customizable global keyboard shortcut registry & dispatcher.
 //!
-//! Default bindings preserve 1:1 KaTrain compatibility (`theme.py:163-230`,
+//! Default keyboard shortcut bindings.
 //! `__main__.py:700-852`) while adding convenient shortcuts for Dojo,
 //! Classroom, Joseki, Records, Rating, Battle Card, OGS, AI Go Coach, and the
 //! Shortcuts Settings sheet (`DLG_SHORTCUTS`).

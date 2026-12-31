@@ -1,4 +1,4 @@
-//! Upstream-Source: katrain/core/game.py:723-762 (selfplay setup-position move pick)
+//! Selfplay setup-position move picker.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //!
 //! Pure-function extraction of the `target_b_advantage` branch of upstream

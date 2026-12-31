@@ -143,7 +143,7 @@ fn play_capture_ko_undo_redo_navigate_and_resign() {
 fn mock_engine_analysis_ai_strategies_auto_reply_and_report() {
     let mut server = make_server(EngineMode::Mock, None);
 
-    // Start 9x9 game with White as KaTrain calibrated rank bot (5k).
+    // Start 9x9 game with White as LanKe calibrated rank bot (5k).
     let ng = call_tool(
         &mut server,
         1,
@@ -197,7 +197,7 @@ fn mock_engine_analysis_ai_strategies_auto_reply_and_report() {
         81
     );
 
-    // Ask several distinct KaTrain strategies to play moves (Default, ScoreLoss, Human).
+    // Ask several distinct LanKe strategies to play moves (Default, ScoreLoss, Human).
     for (idx, strat) in ["ai:default", "ai:scoreloss", "ai:human"]
         .iter()
         .enumerate()

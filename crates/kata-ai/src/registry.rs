@@ -57,7 +57,7 @@ impl AiRegistry {
     }
 
     /// Register all 17 built-in strategies in the frozen
-    /// `AI_STRATEGIES_RECOMMENDED_ORDER` (mirrors upstream KaTrain's
+    /// `AI_STRATEGIES_RECOMMENDED_ORDER` (recommended display order).
     /// `STRATEGY_REGISTRY` plus `ai:settle`).
     pub fn with_builtin_strategies() -> Self {
         let mut registry = Self::empty();

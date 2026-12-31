@@ -69,7 +69,7 @@ pub struct StrategyContext<'a> {
     pub settings: &'a serde_json::Value,
 }
 
-/// Pluggable AI strategy interface — new upstream KaTrain bots implement this trait and register in `AiRegistry`.
+/// Pluggable AI strategy interface — new AI bots implement this trait and register in `AiRegistry`.
 pub trait AiStrategy: Send + Sync {
     fn metadata(&self) -> StrategyMetadata;
     fn estimate_rank(&self, settings: &serde_json::Value) -> Option<f64>;

@@ -185,7 +185,7 @@ pub struct SettingsDrafts {
 }
 
 /// Auto-detect a local KataGo binary via env vars (`KATAGO_PATH`, `KATAGO_BIN`,
-/// `KATAGO`), bundle directories, `PATH`, Homebrew / MacPorts, `~/.lanke`, and legacy `~/.katrain`.
+/// `KATAGO`), bundle directories, `PATH`, Homebrew / MacPorts, and `~/.lanke`.
 fn detect_katago() -> Option<String> {
     kata_engine::local::find_katago("")
         .ok()
@@ -218,7 +218,7 @@ fn pick_matching_filename(
     None
 }
 
-/// Scan env overrides, `~/.lanke`, legacy `~/.katrain`, Homebrew share dirs, and bundle resources
+/// Scan env overrides, `~/.lanke`, Homebrew share dirs, and bundle resources
 /// for a model / config file matching `suffixes`.
 fn detect_local_engine_file(
     env_vars: &[&str],
@@ -230,7 +230,6 @@ fn detect_local_engine_file(
     }
     let mut roots: Vec<std::path::PathBuf> = kata_engine::local::bundled_engine_dirs();
     roots.push(kata_engine::local::lanke_data_dir());
-    roots.push(kata_engine::local::legacy_katrain_data_dir());
     if cfg!(target_os = "macos") {
         roots.push(std::path::PathBuf::from("/opt/homebrew/share/katago"));
         roots.push(std::path::PathBuf::from("/usr/local/share/katago"));
@@ -538,7 +537,7 @@ fn format_katago_asset_label(a: &kata_engine::download::KatagoAsset, lang: Lang)
     }
     match a.id {
         "macos-arm64-metal" => "macOS Apple Silicon (Metal + CoreML)".into(),
-        "macos-x86_64-metal" => "macOS Intel (Metal + CoreML)".into(),
+        "macos-x86_64-opencl" => "macOS Intel (OpenCL)".into(),
         "linux-x64-opencl" => "Linux x86_64 (OpenCL GPU, default)".into(),
         "linux-x64-cuda" => "Linux x86_64 (CUDA 12.8 NVIDIA)".into(),
         "linux-x64-trt" => "Linux x86_64 (TensorRT 10.9 NVIDIA)".into(),
@@ -1085,10 +1084,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 .unwrap_or(&MODEL_CATALOG[0]);
                             let selected_model_exists = kata_engine::local::lanke_data_dir()
                                 .join(selected_asset.filename)
-                                .is_file()
-                                || kata_engine::local::legacy_katrain_data_dir()
-                                    .join(selected_asset.filename)
-                                    .is_file();
+                                .is_file();
                             let model_options: Vec<(String, String)> = MODEL_CATALOG
                                 .iter()
                                 .map(|m| (m.id.to_string(), format_model_label(m, lang)))

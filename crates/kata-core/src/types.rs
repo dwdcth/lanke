@@ -72,7 +72,7 @@ impl fmt::Display for Color {
     }
 }
 
-/// 0-indexed board coordinate with origin (0, 0) at bottom-left (A1), matching KaTrain/pysgf.
+/// 0-indexed board coordinate with origin (0, 0) at bottom-left (A1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Coord {
     pub x: u8,

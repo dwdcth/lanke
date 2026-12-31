@@ -1,8 +1,8 @@
-//! Upstream-Source: katrain/core/engine.py (KataGoEngine analysis driver)
+//! KataGo analysis driver client.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Unified KataGo analysis-protocol driver over any [`EngineTransport`].
 //!
-//! Faithful port of the bookkeeping half of `.ref/katrain/katrain/core/engine.py`
+//! Query bookkeeping and analysis-event dispatch for KataGo.
 //! (`KataGoEngine`: writer thread, analysis read thread, ponder dedup, terminate/restart,
 //! new-game generation bump) and `remote_engine.py` (`_resend_outstanding`).
 //!

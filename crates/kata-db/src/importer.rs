@@ -455,7 +455,7 @@ fn import_zip_reader<R: std::io::Read + Seek>(
     Ok(report)
 }
 
-/// Losslessly migrate legacy `~/.lanke/records/` (or `~/.katrain/records/`) files + `<stem>.coach.json` sidecars
+/// Losslessly migrate legacy `~/.lanke/records/` files + `<stem>.coach.json` sidecars
 /// into `GoDatabase` without deleting or modifying original files.
 pub fn migrate_legacy_records(db: &GoDatabase, records_dir: &Path) -> DbResult<ImportReport> {
     migrate_legacy_records_into(db, records_dir, "Legacy Records")

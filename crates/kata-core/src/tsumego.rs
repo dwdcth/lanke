@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/tsumego_frame.py
+//! Tsumego frame generator.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
-//! Faithful port of KaTrain's `tsumego_frame.py` (originally from lizgoban by
+//! Based on the classic tsumego framing algorithm (originally from lizgoban by
 //! kaorahi). Builds a frame of surrounding stones around a local problem so
 //! KataGo can analyze it as a standalone life-and-death position.
 
@@ -16,7 +16,7 @@ pub struct TsumegoFrameResult {
     pub placements: Vec<Move>,
     pub next_player: Color,
     pub komi: f64,
-    /// Bounding region of the problem (upstream `katrain_region`), for the
+    /// Bounding region of the problem, for the
     /// automatic ROI after framing.
     pub analysis_region: Option<RegionOfInterest>,
 }
@@ -37,8 +37,8 @@ pub fn tsumego_frame_nodes(
     let komi = game.tree.komi;
     let black_to_play_p = game.next_player() == Color::Black;
     let size = game.tree.board_size;
-    let isize_ = size.y as i32; // rows  (katrain i = y)
-    let jsize = size.x as i32; // cols  (katrain j = x)
+    let isize_ = size.y as i32; // rows  (i = y)
+    let jsize = size.x as i32; // cols  (j = x)
     if isize_ == 0 || jsize == 0 {
         return Err(CoreError::Tsumego("empty board".to_string()));
     }

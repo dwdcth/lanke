@@ -1,4 +1,4 @@
-//! The compact KaTrain playback bar directly below the board:
+//! The compact playback bar directly below the board:
 //! thin interactive move scrubber + `[虚着] [<<失误] [|<] [<<] [<] [AI 落子] [▶/⏸] [>] [>>] [>|] [失误>>] [旋转] [认输]`
 //! plus clickable `{cur}/{total}` move-number jump editor and engine activity indicator.
 

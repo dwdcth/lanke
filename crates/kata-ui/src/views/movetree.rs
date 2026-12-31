@@ -1,4 +1,4 @@
-//! Interactive horizontal move tree (KaTrain move tree strip): scrollable
+//! Interactive horizontal move tree strip: scrollable
 //! canvas of ~24px numbered stones with orthogonal L-branch lines, collapsed
 //! shortcut folding, right-click context menu (make mainline / collapse /
 //! prune / delete) and auto-scroll to the current node.
@@ -328,7 +328,7 @@ pub fn paint_tree_scaled(
                 stone_fill.alpha(fill_alpha * 0.45),
             );
         } else {
-            // Solid filled stone disc + subtle rim border (KaTrain movetree look).
+            // Solid filled stone disc + subtle rim border.
             p.rounded(
                 Rect::new(dot.x - s, dot.y - s, s * 2.0, s * 2.0),
                 s,

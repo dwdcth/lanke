@@ -3069,7 +3069,7 @@ impl App for KataApp {
                         .min_rest(480.0)
                         .first(|ui| {
                             // Left area: the board with the playback bar directly
-                            // below it (KaTrain analysis layout).
+                            // below it (standard analysis layout).
                             ui.column().w_fill().h_fill().children(|ui| {
                                 crate::views::board::declare(
                                     ui,

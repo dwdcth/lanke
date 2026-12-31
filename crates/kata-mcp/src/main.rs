@@ -86,24 +86,9 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
     let mut config = if let Some(p) = &config_path {
         Config::load_from(p).map_err(|e| format!("failed to load config {}: {e}", p.display()))?
     } else {
-        let _ = kata_core::migrate_legacy_data_dir(
-            &Config::default_data_dir(),
-            &Config::legacy_data_dir(),
-        );
         let default_p = Config::default_config_path();
-        let legacy_p = Config::legacy_config_path();
         if default_p.is_file() {
-            Config::load_from(&default_p)
-                .or_else(|_| {
-                    if legacy_p.is_file() {
-                        Config::load_from(&legacy_p)
-                    } else {
-                        Ok(Config::default())
-                    }
-                })
-                .unwrap_or_default()
-        } else if legacy_p.is_file() {
-            Config::load_from(&legacy_p).unwrap_or_default()
+            Config::load_from(&default_p).unwrap_or_default()
         } else {
             Config::default()
         }

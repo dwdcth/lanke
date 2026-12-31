@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/ai.py:111-175 (game_report)
+//! Game report analytics.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
-//! Game report analytics, ported from `katrain/core/ai.py:111-173`
+//! Game report analytics for LanKe:
 //! (`game_report`) and adapted to the frozen `GameReport` structure.
 
 use kata_core::analysis::CandidateMove;

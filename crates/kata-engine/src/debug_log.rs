@@ -1,6 +1,6 @@
-//! Upstream-Source: katrain/core/utils.py (json_truncate_arrays) + the engine-side
+//! Engine-side debug logging and JSON array truncation.
 //! debug logging of sent queries / received results
-//! (`engine.py:378,432` `katrain/core/remote_engine.py:364,502`).
+//! (`engine.log`).
 //!
 //! Process-level opt-in switch (default OFF — tests never touch `~/.lanke`):
 //! `set_engine_log_enabled(true)` makes `append_engine_log` append single-line

@@ -157,18 +157,7 @@ impl McpGameSession {
                 let dir = config.records.dir.trim();
                 (!dir.is_empty()).then(|| PathBuf::from(dir))
             })
-            .or_else(|| {
-                dirs::home_dir().map(|h| {
-                    let lanke_root = h.join(".lanke");
-                    let primary = lanke_root.join("records");
-                    let legacy = kata_core::Config::legacy_data_dir().join("records");
-                    if !lanke_root.exists() && legacy.is_dir() {
-                        legacy
-                    } else {
-                        primary
-                    }
-                })
-            })
+            .or_else(|| dirs::home_dir().map(|h| h.join(".lanke").join("records")))
             .unwrap_or_else(|| PathBuf::from(".lanke/records"));
 
         let dojo_root = mcp_cfg
@@ -177,18 +166,7 @@ impl McpGameSession {
                 let dir = config.dojo.dir.trim();
                 (!dir.is_empty()).then(|| PathBuf::from(dir))
             })
-            .or_else(|| {
-                dirs::home_dir().map(|h| {
-                    let lanke_root = h.join(".lanke");
-                    let primary = lanke_root.join("dojo");
-                    let legacy = kata_core::Config::legacy_data_dir().join("dojo");
-                    if !lanke_root.exists() && legacy.is_dir() {
-                        legacy
-                    } else {
-                        primary
-                    }
-                })
-            })
+            .or_else(|| dirs::home_dir().map(|h| h.join(".lanke").join("dojo")))
             .unwrap_or_else(|| PathBuf::from(".lanke/dojo"));
 
         let profile_path = mcp_cfg.profile_path.or_else(|| {

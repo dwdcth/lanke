@@ -1,6 +1,6 @@
 //! Headless visual regression suite: renders the studio scenes at 1360x860
 //! through `cpui::Offscreen` and writes PNGs into `target/visual-review/`
-//! for 1:1 comparison against `.ref/katrain/screenshots/analysis.png`:
+//! Visual regression PNGs for the analysis layout:
 //!
 //! 1. `01_analysis_dark.png`   — realistic 19x19 mid-game analysis (dark)
 //! 2. `02_analysis_light.png`  — same scene in the light theme

@@ -1,7 +1,7 @@
-//! Upstream-Source: katrain/core/contribute_engine.py
+//! KataGo distributed self-play contribution engine.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! KataGo Contribute distributed-training subprocess driver
-//! (`katrain/core/contribute_engine.py`, 313 lines).
+//! Subprocess wrapper for `katago contribute`.
 //!
 //! * Spawns `katago contribute` directly as an argv array (never a shell), so
 //!   user paths with spaces are not re-parsed (`contribute_engine.py:77-87`).
@@ -46,7 +46,7 @@ use std::os::windows::process::CommandExt;
 use crate::error::EngineError;
 use crate::local::{find_katago, resolve_resource};
 
-/// Bundled upstream `katrain/KataGo/contribute_config.cfg`.
+/// Embedded default `contribute_config.cfg`.
 pub const EMBEDDED_CONTRIBUTE_CONFIG: &str = include_str!("../assets/contribute_config.cfg");
 /// `KataGoContributeEngine.DEFAULT_MAX_GAMES` (`contribute_engine.py:22`).
 pub const CONTRIBUTE_DEFAULT_MAX_GAMES: u32 = 8;
@@ -157,7 +157,7 @@ impl KataGoContributeEngine {
     ///
     /// `data_dir` is the LanKe data folder (`~/.lanke` in production);
     /// tests inject a temp directory. It backs `-base-dir <data_dir>/katago_contribute`
-    /// and `homeDataDir` (upstream hardcodes `~/.katrain/katago_contribute`,
+    /// and `homeDataDir` (`<data_dir>/katago_contribute`).
     /// `contribute_engine.py:30,74`).
     ///
     /// P0 credential hardening: username/password (and the other contribute

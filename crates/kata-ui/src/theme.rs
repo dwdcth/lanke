@@ -1,4 +1,5 @@
-//! Three-tier Light/Dark design system + Go board visual themes + KaTrain
+//! Three-tier Light/Dark design system + Go board visual themes + evaluation
+//! colors.
 //! evaluation color palette. This module is the single place where visual
 //! tokens live so a future CPUI upgrade touches only this file and
 //! `cpui_compat.rs`.
@@ -7,7 +8,7 @@ use cpui::{Color, Theme};
 use kata_core::{Color as StoneColor, Coord};
 use std::path::Path;
 
-/// KaTrain's 6 evaluation tiers: purple / red / orange / yellow / lime / green.
+/// The 6 evaluation tiers: purple / red / orange / yellow / lime / green.
 pub const EVAL_COLORS: [Color; 6] = [
     Color::hex(0x72216B), // 0: > 12 points lost
     Color::hex(0xCC0000), // 1
@@ -356,9 +357,8 @@ fn json_palette(value: &serde_json::Value) -> Option<[Color; 6]> {
     Some(palette)
 }
 
-/// M10-10: read `<dir>/theme_override.json` (upstream globs `theme*.json` in
-/// `~/.katrain`). Any read or parse failure is silently ignored — a broken
-/// override must never take the app down.
+/// M10-10: read `<dir>/theme_override.json`. Any read or parse failure is
+/// silently ignored — a broken override must never take the app down.
 pub fn load_theme_override(dir: &Path) -> Option<serde_json::Value> {
     let path = dir.join("theme_override.json");
     let text = std::fs::read_to_string(path).ok()?;
@@ -366,8 +366,7 @@ pub fn load_theme_override(dir: &Path) -> Option<serde_json::Value> {
 }
 
 /// Effective board paint config: defaults merged with the user's
-/// `~/.lanke/theme_override.json` (falling back read-only to legacy
-/// `~/.katrain/theme_override.json`), resolved once per process.
+/// `~/.lanke/theme_override.json`, resolved once per process.
 ///
 /// The home lookup is skipped under `cfg!(test)` so the in-crate test and
 /// visual-regression suites never read real user dirs (they exercise
@@ -376,17 +375,10 @@ pub fn user_paint_config() -> &'static BoardPaintConfig {
     static CFG: std::sync::OnceLock<BoardPaintConfig> = std::sync::OnceLock::new();
     CFG.get_or_init(|| {
         let mut config = BoardPaintConfig::default();
-        if !cfg!(test) {
-            let candidates = [
-                kata_engine::local::lanke_data_dir(),
-                kata_engine::local::legacy_katrain_data_dir(),
-            ];
-            for dir in candidates {
-                if let Some(overrides) = load_theme_override(&dir) {
-                    config.apply_override(&overrides);
-                    break;
-                }
-            }
+        if !cfg!(test)
+            && let Some(overrides) = load_theme_override(&kata_engine::local::lanke_data_dir())
+        {
+            config.apply_override(&overrides);
         }
         config
     })

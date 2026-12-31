@@ -1,7 +1,7 @@
-//! Upstream-Source: katrain/core/ai.py (shared strategy machinery)
+//! Shared AI strategy machinery.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Shared machinery for the built-in strategies plus the strategy families
-//! ported from `katrain/core/ai.py`.
+//! Shared helpers for built-in AI strategies.
 
 pub mod engine;
 pub mod human;

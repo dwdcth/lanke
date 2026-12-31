@@ -78,7 +78,7 @@ LanKe 首次运行时会自动从内置种子库初始化本地棋谱库；如�
 
 ## 数据与热覆盖目录
 
-默认配置与数据目录位于 `~/.lanke/`（首次启动时若存在旧版 `~/.katrain/` 数据，会自动安全迁移至 `~/.lanke/`，并继续只读兼容已有引擎/模型文件）：
+默认配置与数据目录位于 `~/.lanke/`：
 
 - 配置文件：`~/.lanke/config.json`（可通过 `--config <path>` 指定）
 - 自定义语言包覆盖：`~/.lanke/locales/zh-CN.json`（或 `en.json`、`zh-TW.json` 等，单文件上限 4 MiB）

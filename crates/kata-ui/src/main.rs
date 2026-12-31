@@ -13,7 +13,7 @@ fn is_replay_file(path: &str) -> bool {
     })
 }
 
-/// Parsed command line (M4-10, upstream `base_katrain.py:94-96`):
+/// Parsed command line (M4-10):
 /// `--config <path>` (or `--config=<path>`) selects the config file, a bare
 /// `argv` entry ending in `config.json` does the same, and any existing
 /// replay file becomes the startup game.
@@ -61,14 +61,6 @@ fn main() -> Result<(), cpui::Error> {
     // status bar, and the broken file must NOT stay the save target: exiting
     // would otherwise silently overwrite the user's recoverable config with
     // defaults.
-    let migration = if cli.config_path.is_none() {
-        Some(kata_ui::migrate_legacy_data_dir(
-            &kata_core::Config::default_data_dir(),
-            &kata_core::Config::legacy_data_dir(),
-        ))
-    } else {
-        None
-    };
     let mut config_error: Option<String> = None;
     let config = match &cli.config_path {
         Some(path) => kata_core::Config::load_from(path)
@@ -113,21 +105,6 @@ fn main() -> Result<(), cpui::Error> {
                 "config_fallback"
             ),
         );
-    } else if let Some(report) = &migration
-        && !report.is_empty()
-    {
-        if report.failed_items.is_empty() {
-            app.controller.set_status_bi(
-                "已自动将旧版 ~/.katrain 数据迁移至 ~/.lanke",
-                "Migrated legacy ~/.katrain data to ~/.lanke",
-            );
-        } else {
-            let failed = report.failed_items.join("; ");
-            app.controller.set_status_bi(
-                format!("部分旧版 ~/.katrain 数据迁移失败：{failed}"),
-                format!("Some legacy ~/.katrain data failed to migrate: {failed}"),
-            );
-        }
     }
     // Persist preferences changes + on close to the real config file (tests
     // keep the controller's config path unset for temp-dir isolation). A

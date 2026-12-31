@@ -1,4 +1,4 @@
-//! Upstream-Source: katrain/core/game.py (BaseGame rules engine)
+//! Chain-based Go rules engine.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
 use std::collections::HashSet;
@@ -9,7 +9,7 @@ use crate::types::{BoardSize, Color, Coord, Move, Ruleset};
 
 const EMPTY_CHAIN: i32 = -1;
 
-/// Chain-based Go rules engine — a faithful port of KaTrain's
+/// Chain-based Go rules engine for LanKe.
 /// `BaseGame._validate_move_and_update_chains` (`game.py:145-205`).
 #[derive(Debug, Clone)]
 pub struct BoardState {

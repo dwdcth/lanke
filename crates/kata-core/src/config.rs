@@ -1,4 +1,4 @@
-//! Upstream-Source: katrain/core/base_katrain.py + katrain/config.json
+//! Application configuration schema and migration.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ pub struct EngineConfig {
     pub active_profile_id: String,
     #[serde(default)]
     pub profiles: Vec<EngineProfile>,
-    /// Forward-compatible preservation of unknown upstream KaTrain engine keys.
+    /// Forward-compatible preservation of unknown engine keys.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -1051,7 +1051,7 @@ pub struct Config {
     /// User-customized keyboard shortcut overrides (`action_id -> "shift-d"` / `""` to unbind).
     #[serde(default)]
     pub shortcuts: BTreeMap<String, String>,
-    /// Preserve unknown top-level sections from upstream KaTrain config.json.
+    /// Preserve unknown top-level sections in config.json.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -1071,7 +1071,7 @@ pub fn is_valid_env_var_name(name: &str) -> bool {
 }
 
 impl Config {
-    /// Migrate legacy upstream KaTrain config fields:
+    /// Migrate legacy config fields:
     /// - `ui_state.play.analysis_controls` / `ui_state.analyze.analysis_controls`
     ///   (kept in `extra` by serde) populate `play_overlays`/`analyze_overlays`;
     /// - board visual themes squatting in `trainer.theme` (only the two UI
@@ -1110,10 +1110,6 @@ impl Config {
             self.general.load_sgf_rewind = false;
             self.general.load_sgf_rewind_v2 = true;
         }
-        // Migrate legacy default contribute config path.
-        if self.contribute.config.trim() == "katrain/KataGo/contribute_config.cfg" {
-            self.contribute.config = default_contribute_config();
-        }
         // Auto-migrate a raw API key accidentally persisted in `api_key_env`.
         if self.coach.api_key.trim().is_empty() {
             let env_trimmed = self.coach.api_key_env.trim();
@@ -1132,38 +1128,6 @@ impl Config {
 
     pub fn default_config_path() -> PathBuf {
         Self::default_data_dir().join("config.json")
-    }
-
-    pub fn legacy_data_dir() -> PathBuf {
-        let mut candidates = Vec::new();
-        if let Some(h) = dirs::home_dir() {
-            candidates.push(h);
-        }
-        if let Some(h) = std::env::var_os("HOME").map(PathBuf::from)
-            && !candidates.contains(&h)
-        {
-            candidates.push(h);
-        }
-        if let Some(h) = std::env::var_os("USERPROFILE").map(PathBuf::from)
-            && !candidates.contains(&h)
-        {
-            candidates.push(h);
-        }
-        for home in &candidates {
-            let dir = home.join(".katrain");
-            if dir.exists() {
-                return dir;
-            }
-        }
-        candidates
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".katrain")
-    }
-
-    pub fn legacy_config_path() -> PathBuf {
-        Self::legacy_data_dir().join("config.json")
     }
 
     pub fn load_from(path: &Path) -> Result<Self, CoreError> {
@@ -1213,7 +1177,7 @@ fn migrate_mode_overlays(
 }
 
 /// Default AI strategy settings, mirroring the `ai` section of upstream
-/// KaTrain's `config.json` (plus an empty entry for `ai:settle`).
+/// Default AI strategy settings (including an empty entry for `ai:settle`).
 fn ai_strategy_defaults() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("ai:default", serde_json::json!({})),
@@ -1335,9 +1299,9 @@ mod tests {
             "katago": "",
             "altcommand": "",
             "remote_url": "",
-            "model": "katrain/models/b10c384h6nbttflrs.bin.gz",
+            "model": "lanke/models/b10c384h6nbttflrs.bin.gz",
             "humanlike_model": "",
-            "config": "katrain/KataGo/analysis_config.cfg",
+            "config": "lanke/KataGo/analysis_config.cfg",
             "max_visits": 500,
             "fast_visits": 25,
             "max_time": 8.0,
@@ -1840,23 +1804,16 @@ mod tests {
     }
 
     #[test]
-    fn default_paths_use_lanke_and_legacy_contribute_config_migrates() {
+    fn default_paths_use_lanke() {
         let default_path = Config::default_config_path();
         assert!(
             default_path.ends_with(std::path::Path::new(".lanke").join("config.json")),
             "unexpected default config path: {}",
             default_path.display()
         );
-        let legacy_path = Config::legacy_config_path();
-        assert!(
-            legacy_path.ends_with(std::path::Path::new(".katrain").join("config.json")),
-            "unexpected legacy config path: {}",
-            legacy_path.display()
+        assert_eq!(
+            Config::default().contribute.config,
+            "lanke/KataGo/contribute_config.cfg"
         );
-
-        let mut cfg = Config::default();
-        cfg.contribute.config = "katrain/KataGo/contribute_config.cfg".into();
-        cfg.migrate();
-        assert_eq!(cfg.contribute.config, "lanke/KataGo/contribute_config.cfg");
     }
 }

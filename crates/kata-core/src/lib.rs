@@ -7,7 +7,6 @@ pub mod error;
 pub mod game;
 pub mod i18n;
 pub mod joseki;
-pub mod legacy_migration;
 pub mod rating;
 pub mod records;
 pub mod sgf;
@@ -51,7 +50,6 @@ pub use joseki::{
     JosekiDrillSession, JosekiIndex, JosekiMatch, JosekiOpeningEntry, JosekiPackMeta, apply_d4,
     canonicalize_corner, canonicalize_local_stones, inverse_d4,
 };
-pub use legacy_migration::{LegacyMigrationReport, migrate_legacy_data_dir};
 pub use rating::{
     CampaignKind, CampaignOutcome, CampaignPreset, CampaignStage, CampaignState, DEFAULT_RATING,
     DEFAULT_RD, DEFAULT_TAU, DEFAULT_VOLATILITY, GLICKO2_SCALE, Glicko2Match, Glicko2Rating,

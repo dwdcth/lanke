@@ -1,4 +1,4 @@
-//! Upstream-Source: katrain/core/game_node.py (analysis storage + KT codec)
+//! Analysis storage and compact `KT` codec.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 
 use serde::{Deserialize, Serialize};
@@ -333,7 +333,7 @@ pub fn var_to_grid<T: Clone>(array: &[T], size: BoardSize) -> Vec<Vec<T>> {
     grid
 }
 
-/// Pack f32 slice into IEEE-754 little-endian f16 bytes (compatible with KaTrain `struct.pack("Ne")`).
+/// Pack f32 slice into IEEE-754 little-endian f16 bytes (`struct.pack("Ne")`).
 pub fn pack_floats(floats: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(floats.len() * 2);
     for &f in floats {

@@ -9,7 +9,7 @@
 //! * Streams downloads to a `.part` temp file with cancellation support,
 //!   bounded size guards, and atomic rename; extracts `.zip` archives with
 //!   strict Zip Slip and symlink rejection.
-//! * Writes a built-in `analysis_config.cfg` matching KaTrain defaults without
+//! * Writes a built-in `analysis_config.cfg` matching LanKe defaults without
 //!   any network request.
 
 use std::fs::{self, File};
@@ -32,7 +32,7 @@ pub const DEFAULT_GITHUB_MIRRORS: &[&str] = &["https://gh-proxy.com", "https://g
 /// Default model ID in [`MODEL_CATALOG`].
 pub const DEFAULT_MODEL_ID: &str = "b10c384";
 
-/// Default small transformer model (same architecture bundled by KaTrain, ~37 MB).
+/// Default small transformer model (~37 MB).
 pub const DEFAULT_MODEL_FILENAME: &str = "b10c384h6nbttflrs.bin.gz";
 pub const DEFAULT_MODEL_URL: &str =
     "https://github.com/lightvector/KataGo/releases/download/v1.17.1/b10c384h6nbttflrs.bin.gz";
@@ -53,8 +53,7 @@ pub struct ModelAsset {
     pub uses_github_mirror: bool,
 }
 
-/// Verified multi-tier KataGo model catalog (aligned with upstream KaTrain
-/// `gui/popups.py` and `lightvector/KataGo` v1.17.1 release assets).
+/// Verified multi-tier KataGo model catalog (`lightvector/KataGo` v1.17.1 release assets).
 pub const MODEL_CATALOG: &[ModelAsset] = &[
     ModelAsset {
         id: "b10c384",
@@ -416,10 +415,8 @@ const CHUNK_SIZE: usize = 64 * 1024;
 /// Minimum existing model size to treat as already downloaded (1 MiB).
 const MIN_EXISTING_MODEL_BYTES: u64 = 1024 * 1024;
 
-/// Built-in default KataGo analysis config derived from KaTrain upstream
-/// (`katrain/KataGo/analysis_config.cfg`).
+/// Built-in default KataGo analysis config for LanKe.
 pub const DEFAULT_ANALYSIS_CONFIG: &str = r#"# Default KataGo analysis configuration for LanKe (烂柯棋道)
-# Derived from KaTrain upstream analysis_config.cfg
 
 # Report winrates as BLACK (required by LanKe).
 reportAnalysisWinratesAs = BLACK
@@ -458,22 +455,22 @@ pub struct KatagoAsset {
 
 /// Platform KataGo release assets (verified against upstream GitHub releases).
 ///
-/// macOS uses `sanderland/katrain` v1.21.0 standalone Metal+CoreML binaries
-/// (no Homebrew required; `lightvector/KataGo` does not ship macOS binaries).
+/// macOS uses standalone Metal+CoreML (arm64) and OpenCL (x86_64) binaries
+/// hosted in `dwdcth/lanke` (`katago-v1.19.0-macos`).
 /// Linux and Windows use `lightvector/KataGo` v1.19.0 zips.
 pub fn available_katago_assets_for(os: &str, arch: &str) -> Vec<KatagoAsset> {
     match (os, arch) {
         ("macos", "aarch64") => vec![KatagoAsset {
             id: "macos-arm64-metal",
             label: "macOS Apple Silicon (Metal + CoreML, 免 Homebrew)",
-            url: "https://github.com/sanderland/katrain/releases/download/v1.21.0/KaTrain-KataGo-1.21.0-macos-arm64",
+            url: "https://github.com/dwdcth/lanke/releases/download/katago-v1.19.0-macos/katago-v1.19.0-metal-macos-arm64",
             archive: ArchiveKind::RawExecutable,
             exe_name: "katago",
         }],
         ("macos", "x86_64") => vec![KatagoAsset {
-            id: "macos-x86_64-metal",
-            label: "macOS Intel (Metal + CoreML, 免 Homebrew)",
-            url: "https://github.com/sanderland/katrain/releases/download/v1.21.0/KaTrain-KataGo-1.21.0-macos-x86_64",
+            id: "macos-x86_64-opencl",
+            label: "macOS Intel (OpenCL, 免 Homebrew)",
+            url: "https://github.com/dwdcth/lanke/releases/download/katago-v1.19.0-macos/katago-v1.19.0-opencl-macos-x86_64",
             archive: ArchiveKind::RawExecutable,
             exe_name: "katago",
         }],

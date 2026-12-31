@@ -1,5 +1,4 @@
-//! Upstream-Source: pysgf 1.1.0 (NGF / GIB record readers; KaTrain opens
-//! them through `KaTrainSGF.parse_file`, `__main__.py:206-213`)
+//! NGF / GIB / ZGF game-record readers.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Basic Cyberoro `.ngf` and Tygem `.gib` support plus the extension-routed
 //! file entry point used by the CLI / drag-and-drop path.

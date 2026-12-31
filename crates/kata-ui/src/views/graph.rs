@@ -1,10 +1,10 @@
-//! Dual-curve score & winrate graph over the moves (KaTrain graph widget):
+//! Dual-curve score & winrate graph over the moves:
 //! `目数` blue + `胜率` green + `点损` gold (M9-38) drawn simultaneously,
 //! dynamic axis ranges rounded to 5/10-point steps (M9-37), textured
 //! gradient background with a layered grid (M10-14), vertical cursor +
 //! drag-scrub navigation and a collapsible panel header (M10-21).
 //!
-//! Upstream-Source: katrain/gui/widgets/graph.py (ScoreGraph.update_graph,
+//! Dual-curve score & winrate rendering helpers:
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372).
 
 use cpui::{Color, ColorStop, FillRule, Font, GradientShape, Path as VectorPath, Rect, Sizing, StrokeStyle, Ui};

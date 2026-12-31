@@ -1,10 +1,10 @@
-//! Upstream-Source: katrain/core/constants.py (calibrated Elo tables) + ai.py interp
+//! Calibrated Elo tables and rank interpolation.
 //! Synced-Upstream-Commit: c1dbd286c68737621d3b325fb07dd3bb5dc8d372
 //! Calibrated Elo/rank tables and interpolation helpers, ported 1:1 from
-//! `katrain/core/constants.py` (v1.21.0) and `katrain/core/ai.py`.
+//! Calibrated Elo and rank interpolation tables (v1.21.0).
 //!
 //! All numeric constants are copied verbatim from upstream — do not tweak them
-//! by hand; re-diff against `.ref/katrain/katrain/core/constants.py` instead.
+//! by hand; update from the calibrated Elo source table instead.
 
 use kata_core::Lang;
 
@@ -196,7 +196,7 @@ pub fn interp2d(xs: &[f64], ys: &[f64], grid: &[&[f64]], x: f64, y: f64) -> f64 
     m_ji * (1.0 - t) * (1.0 - s) + m_ji1 * t * (1.0 - s) + m_j1i * (1.0 - t) * s + m_j1i1 * t * s
 }
 
-/// Convert a calibrated Elo to a KaTrain "rank" value (dan-style: `1 - kyu`),
+/// Convert a calibrated Elo to a "rank" value (dan-style: `1 - kyu`),
 /// exactly like `ai_rank_estimation`'s `interp1d(CALIBRATED_RANK_ELO, elo)` step.
 pub fn elo_to_rank(elo: f64) -> f64 {
     1.0 - interp1d(CALIBRATED_RANK_ELO, elo)

@@ -1,4 +1,4 @@
-//! SGF FF[4] parsing and serialization, faithful to upstream KaTrain +
+//! SGF FF[4] parsing and serialization for LanKe +
 //! pysgf semantics.
 
 mod parser;
