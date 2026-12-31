@@ -115,7 +115,7 @@ pub(super) fn load_overrides_from_dir(dir: &Path) -> HashMap<Lang, HashMap<Strin
 }
 
 /// Load optional runtime locale override JSON files from `dir` (e.g.
-/// `~/.katrain/locales/zh-CN.json`). Missing directories or malformed files
+/// `~/.lanke/locales/zh-CN.json`). Missing directories or malformed files
 /// are safely ignored so bundled locales always remain available.
 ///
 /// Only the first call takes effect per process.

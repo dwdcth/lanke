@@ -2,7 +2,7 @@
 //!
 //! Ships a bundled default (`assets/onboarding.json`) and automatically loads
 //! an external override file (`<config_dir>/onboarding.json`, e.g.
-//! `~/.katrain/onboarding.json`) when present and valid so guides/tooltips can
+//! `~/.lanke/onboarding.json`) when present and valid so guides/tooltips can
 //! be extended without recompiling.
 
 use std::borrow::Cow;

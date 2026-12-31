@@ -1,4 +1,4 @@
-//! Phase A unit tests (all temp-dir isolated, zero `~/.katrain` touches,
+//! Phase A unit tests (all temp-dir isolated, zero `~/.lanke` touches,
 //! explicit nonexistent engine path so no local binary is ever probed).
 
 use std::path::PathBuf;

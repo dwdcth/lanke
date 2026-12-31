@@ -673,7 +673,7 @@ impl std::fmt::Debug for ContributeConfig {
 }
 
 fn default_contribute_config() -> String {
-    "katrain/KataGo/contribute_config.cfg".into()
+    "lanke/KataGo/contribute_config.cfg".into()
 }
 const fn default_contribute_maxgames() -> u32 {
     6
@@ -1110,6 +1110,10 @@ impl Config {
             self.general.load_sgf_rewind = false;
             self.general.load_sgf_rewind_v2 = true;
         }
+        // Migrate legacy default contribute config path.
+        if self.contribute.config.trim() == "katrain/KataGo/contribute_config.cfg" {
+            self.contribute.config = default_contribute_config();
+        }
         // Auto-migrate a raw API key accidentally persisted in `api_key_env`.
         if self.coach.api_key.trim().is_empty() {
             let env_trimmed = self.coach.api_key_env.trim();
@@ -1120,11 +1124,46 @@ impl Config {
         }
     }
 
-    pub fn default_config_path() -> PathBuf {
+    pub fn default_data_dir() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
+            .join(".lanke")
+    }
+
+    pub fn default_config_path() -> PathBuf {
+        Self::default_data_dir().join("config.json")
+    }
+
+    pub fn legacy_data_dir() -> PathBuf {
+        let mut candidates = Vec::new();
+        if let Some(h) = dirs::home_dir() {
+            candidates.push(h);
+        }
+        if let Some(h) = std::env::var_os("HOME").map(PathBuf::from)
+            && !candidates.contains(&h)
+        {
+            candidates.push(h);
+        }
+        if let Some(h) = std::env::var_os("USERPROFILE").map(PathBuf::from)
+            && !candidates.contains(&h)
+        {
+            candidates.push(h);
+        }
+        for home in &candidates {
+            let dir = home.join(".katrain");
+            if dir.exists() {
+                return dir;
+            }
+        }
+        candidates
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| PathBuf::from("."))
             .join(".katrain")
-            .join("config.json")
+    }
+
+    pub fn legacy_config_path() -> PathBuf {
+        Self::legacy_data_dir().join("config.json")
     }
 
     pub fn load_from(path: &Path) -> Result<Self, CoreError> {
@@ -1338,7 +1377,7 @@ mod tests {
         assert_eq!(config.contribute.movespeed, 2.0);
         assert_eq!(
             config.contribute.config,
-            "katrain/KataGo/contribute_config.cfg"
+            "lanke/KataGo/contribute_config.cfg"
         );
         assert_eq!(config.general.parsed_lang(), Lang::En);
         assert_eq!(config.game.board_size(), BoardSize::square(19));
@@ -1798,5 +1837,26 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let reloaded: Config = serde_json::from_str(&json).unwrap();
         assert!(reloaded.ui_state.dismiss_gpu_accel_tip);
+    }
+
+    #[test]
+    fn default_paths_use_lanke_and_legacy_contribute_config_migrates() {
+        let default_path = Config::default_config_path();
+        assert!(
+            default_path.ends_with(std::path::Path::new(".lanke").join("config.json")),
+            "unexpected default config path: {}",
+            default_path.display()
+        );
+        let legacy_path = Config::legacy_config_path();
+        assert!(
+            legacy_path.ends_with(std::path::Path::new(".katrain").join("config.json")),
+            "unexpected legacy config path: {}",
+            legacy_path.display()
+        );
+
+        let mut cfg = Config::default();
+        cfg.contribute.config = "katrain/KataGo/contribute_config.cfg".into();
+        cfg.migrate();
+        assert_eq!(cfg.contribute.config, "lanke/KataGo/contribute_config.cfg");
     }
 }

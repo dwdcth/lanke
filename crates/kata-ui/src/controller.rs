@@ -257,7 +257,7 @@ pub struct AppController {
     pub setup_position: Option<SetupPositionState>,
     /// M5-52: KataGo contribute (distributed training) controller state.
     pub(crate) contribute: contribute::ContributeControllerState,
-    /// M5-45: data dir backing the contribute engine (`~/.katrain` in
+    /// M5-45: data dir backing the contribute engine (`~/.lanke` in
     /// production); tests inject a temp directory.
     pub contribute_data_dir: Option<std::path::PathBuf>,
     // --- Phase A (RapaceGo + Zen fusion) ---
@@ -535,7 +535,7 @@ impl AppController {
             let cfg_resolved =
                 kata_engine::local::resolve_default_config(&self.config.engine.config);
             if cfg_resolved.trim().is_empty() && !cfg!(test) && self.epoch_sink.is_some() {
-                let target_cfg = kata_engine::local::katrain_data_dir()
+                let target_cfg = kata_engine::local::lanke_data_dir()
                     .join(kata_engine::download::DEFAULT_CONFIG_FILENAME);
                 if let Err(e) = kata_engine::download::write_default_analysis_config(&target_cfg) {
                     self.engine_log.push(
@@ -666,7 +666,7 @@ impl AppController {
         self.status_message = message.into();
     }
 
-    pub(crate) fn set_status_bi(&mut self, zh: impl AsRef<str>, en: impl AsRef<str>) {
+    pub fn set_status_bi(&mut self, zh: impl AsRef<str>, en: impl AsRef<str>) {
         let lang = self.config.general.parsed_lang();
         self.status_message = crate::i18n::tr_bi(lang, zh.as_ref(), en.as_ref());
     }

@@ -185,7 +185,7 @@ pub struct SettingsDrafts {
 }
 
 /// Auto-detect a local KataGo binary via env vars (`KATAGO_PATH`, `KATAGO_BIN`,
-/// `KATAGO`), bundle directories, `PATH`, Homebrew / MacPorts, and `~/.katrain`.
+/// `KATAGO`), bundle directories, `PATH`, Homebrew / MacPorts, `~/.lanke`, and legacy `~/.katrain`.
 fn detect_katago() -> Option<String> {
     kata_engine::local::find_katago("")
         .ok()
@@ -218,9 +218,9 @@ fn pick_matching_filename(
     None
 }
 
-/// Scan env overrides, `~/.katrain`, Homebrew share dirs, and bundle resources
+/// Scan env overrides, `~/.lanke`, legacy `~/.katrain`, Homebrew share dirs, and bundle resources
 /// for a model / config file matching `suffixes`.
-fn detect_katrain_file(
+fn detect_local_engine_file(
     env_vars: &[&str],
     suffixes: &[&str],
     exclude_substrings: &[&str],
@@ -229,7 +229,8 @@ fn detect_katrain_file(
         return Some(p.display().to_string());
     }
     let mut roots: Vec<std::path::PathBuf> = kata_engine::local::bundled_engine_dirs();
-    roots.push(kata_engine::local::katrain_data_dir());
+    roots.push(kata_engine::local::lanke_data_dir());
+    roots.push(kata_engine::local::legacy_katrain_data_dir());
     if cfg!(target_os = "macos") {
         roots.push(std::path::PathBuf::from("/opt/homebrew/share/katago"));
         roots.push(std::path::PathBuf::from("/usr/local/share/katago"));
@@ -281,7 +282,7 @@ impl SettingsDrafts {
             && !draft.model_autofilled
             && engine.model.is_empty()
             && let Some(found) =
-                detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
+                detect_local_engine_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
         {
             draft.model = found;
             draft.model_autofilled = true;
@@ -293,7 +294,7 @@ impl SettingsDrafts {
         if draft.human_model.is_empty()
             && !draft.human_autofilled
             && engine.humanlike_model.is_empty()
-            && let Some(found) = detect_katrain_file(
+            && let Some(found) = detect_local_engine_file(
                 &["KATAGO_HUMAN_MODEL"],
                 &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
                 &[],
@@ -309,7 +310,7 @@ impl SettingsDrafts {
         if draft.config_path.is_empty()
             && !draft.config_autofilled
             && engine.config.is_empty()
-            && let Some(found) = detect_katrain_file(
+            && let Some(found) = detect_local_engine_file(
                 &["KATAGO_CONFIG"],
                 &["analysis.cfg", "analysis_config.cfg"],
                 &[],
@@ -1082,9 +1083,12 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             }
                             let selected_asset = model_asset_by_id(&dl.selected_model_id)
                                 .unwrap_or(&MODEL_CATALOG[0]);
-                            let selected_model_exists = kata_engine::local::katrain_data_dir()
+                            let selected_model_exists = kata_engine::local::lanke_data_dir()
                                 .join(selected_asset.filename)
-                                .is_file();
+                                .is_file()
+                                || kata_engine::local::legacy_katrain_data_dir()
+                                    .join(selected_asset.filename)
+                                    .is_file();
                             let model_options: Vec<(String, String)> = MODEL_CATALOG
                                 .iter()
                                 .map(|m| (m.id.to_string(), format_model_label(m, lang)))
@@ -1459,13 +1463,13 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     d.katago_autofilled = true;
                 }
                 if let Some(found) =
-                    detect_katrain_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
+                    detect_local_engine_file(&["KATAGO_MODEL"], &["bin.gz", "txt.gz"], &["human"])
                     && d.model.trim().is_empty()
                 {
                     d.model = found;
                     d.model_autofilled = true;
                 }
-                if let Some(found) = detect_katrain_file(
+                if let Some(found) = detect_local_engine_file(
                     &["KATAGO_HUMAN_MODEL"],
                     &["humanv0.bin.gz", "humanlike.bin.gz", "human_SL.bin"],
                     &[],
@@ -1474,7 +1478,7 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     d.human_model = found;
                     d.human_autofilled = true;
                 }
-                if let Some(found) = detect_katrain_file(
+                if let Some(found) = detect_local_engine_file(
                     &["KATAGO_CONFIG"],
                     &["analysis.cfg", "analysis_config.cfg"],
                     &[],

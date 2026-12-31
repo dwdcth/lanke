@@ -127,7 +127,7 @@ All `kata-ui` code MUST follow these verified `cpui 0.4.3` rules:
 5. **Visual verification**: Implement `#[cfg(test)]` headless `cpui::Offscreen` PNG export tests rendering realistic populated board + graph + move tree + controls in both Light and Dark themes (and key modals) at `1360×860`.
 6. **Hygiene**:
    - Zero `todo!()`, `unimplemented!()`, leftover `dbg!`/`println!` diagnostics.
-   - All tests use isolated temp directories (`std::env::temp_dir()`) and NEVER touch `~/.katrain` or real user files.
+   - All tests use isolated temp directories (`std::env::temp_dir()`) and NEVER touch `~/.lanke` or `~/.katrain` or real user files.
    - Keep individual source files modular and clean (prefer < 600–800 lines per file; split large views/strategies into focused submodules).
 
 ---

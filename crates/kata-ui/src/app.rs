@@ -900,7 +900,7 @@ impl KataApp {
         }
         if std::mem::take(&mut self.ui.file.save_request) {
             // M9-27/M3-12: prefill the original filename, falling back to the
-            // generated `KaTrain_{B} vs {W} … .sgf` suggestion for fresh games.
+            // generated `LanKe_{B} vs {W} … .sgf` suggestion for fresh games.
             let file_name = self
                 .controller
                 .game
@@ -1048,7 +1048,7 @@ impl KataApp {
             kata_engine::download::recommended_katago_asset().is_some_and(|r| r.id != id)
         });
         let overwrite_binary = dl.force_overwrite_binary || diff_from_rec;
-        let target_dir = kata_engine::local::katrain_data_dir();
+        let target_dir = kata_engine::local::lanke_data_dir();
         dl.running = true;
         dl.cancel_flag = Some(Arc::clone(&cancel));
         dl.last_error = None;
@@ -1582,7 +1582,7 @@ impl KataApp {
             self.controller.joseki.last_error = Some(format!("未知定式资源包: {pack_id}"));
             return;
         };
-        let dest_dir = kata_engine::local::katrain_data_dir().join("joseki");
+        let dest_dir = kata_engine::local::lanke_data_dir().join("joseki");
         let spawned = std::thread::Builder::new()
             .name("joseki-pack-dl".into())
             .spawn(move || {

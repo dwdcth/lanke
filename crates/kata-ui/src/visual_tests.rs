@@ -19,7 +19,7 @@
 //! 13. `13_modal_new_game_setup.png` — new game dialog in Setup mode
 //! 14. `14_zen_mode.png`       — zen level 2 (board only, centered)
 //!
-//! No engine, no `~/.katrain` access — the analysis data is hand-built
+//! No engine, no `~/.lanke` access — the analysis data is hand-built
 //! through the frozen `GameTree`/`AnalysisData` APIs.
 
 use std::fs::File;
@@ -700,7 +700,7 @@ fn visual_12_modal_contribute() {
         c.savepath = "./dist_sgf/".to_string();
         c.movespeed = 1.5;
         c.katago = "/opt/katago/katago".to_string();
-        c.config = "katrain/KataGo/contribute_config.cfg".to_string();
+        c.config = "lanke/KataGo/contribute_config.cfg".to_string();
     }
     let root = std::env::temp_dir().join(format!("kata-vis-contrib-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
@@ -818,7 +818,7 @@ fn visual_15_coach_tab() {
 }
 
 /// Phase A: RecordLibrary right-side `ui.sheet` with sample records in a
-/// temp dir (zero `~/.katrain` touches) and review/coach badges.
+/// temp dir (zero `~/.lanke` touches) and review/coach badges.
 #[test]
 fn visual_16_sheet_records() {
     let nanos = std::time::SystemTime::now()

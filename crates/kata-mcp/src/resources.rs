@@ -29,8 +29,8 @@ pub fn list_resources() -> Vec<ResourceDefinition> {
         },
         ResourceDefinition {
             uri: "kata://ai/strategies",
-            name: "KaTrain AI Strategies Catalog",
-            description: "All 17 registered KaTrain AI strategies with estimated ranks and parameter schemas.",
+            name: "LanKe AI Strategies Catalog",
+            description: "All 17 registered LanKe AI strategies with estimated ranks and parameter schemas.",
             mime_type: "application/json",
         },
         ResourceDefinition {

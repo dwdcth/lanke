@@ -27,8 +27,8 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                     "komi": { "type": "number", "description": "Komi points for White (default: 7.5; 0.5 for handicap >= 2 unless set explicitly)." },
                     "handicap": { "type": "integer", "minimum": 0, "maximum": 9, "description": "Number of Black handicap stones (default: 0)." },
                     "ruleset": { "type": "string", "description": "Ruleset: chinese (default), japanese, korean, aga, tromp-taylor, new zealand, stone_scoring." },
-                    "black_ai": { "type": "string", "description": "Optional KaTrain AI strategy key for Black (e.g. 'ai:default', 'ai:p:rank')." },
-                    "white_ai": { "type": "string", "description": "Optional KaTrain AI strategy key for White." }
+                    "black_ai": { "type": "string", "description": "Optional LanKe AI strategy key for Black (e.g. 'ai:default', 'ai:p:rank')." },
+                    "white_ai": { "type": "string", "description": "Optional LanKe AI strategy key for White." }
                 }
             }),
         },
@@ -59,7 +59,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ai_move",
-            description: "Ask any of the 17 KaTrain AI strategies (e.g. 'ai:default', 'ai:p:rank', 'ai:human', 'ai:pro', 'ai:simple', 'ai:scoreloss', 'ai:jigo') to choose and optionally play a move.",
+            description: "Ask any of the 17 LanKe AI strategies (e.g. 'ai:default', 'ai:p:rank', 'ai:human', 'ai:pro', 'ai:simple', 'ai:scoreloss', 'ai:jigo') to choose and optionally play a move.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -146,7 +146,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "load_sgf",
-            description: "Load a Go game from raw SGF text or a local .sgf file path (automatically decoding embedded KaTrain KT analysis chunks).",
+            description: "Load a Go game from raw SGF text or a local .sgf file path (automatically decoding embedded KT analysis chunks).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -159,12 +159,12 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "export_sgf",
-            description: "Serialize the game tree to SGF FF[4] (optionally including embedded KaTrain KT analysis and MA/SQ top-move marks, and optionally writing to disk).",
+            description: "Serialize the game tree to SGF FF[4] (optionally including embedded KT analysis and MA/SQ top-move marks, and optionally writing to disk).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "game_id": { "type": "string" },
-                    "save_analysis": { "type": "boolean", "description": "Embed KaTrain KT analysis payloads (default: false)." },
+                    "save_analysis": { "type": "boolean", "description": "Embed KT analysis payloads (default: false)." },
                     "save_marks": { "type": "boolean", "description": "Embed MA/SQ candidate marks (default: false)." },
                     "output_path": { "type": "string", "description": "Optional file path to save the exported SGF." }
                 }
@@ -172,7 +172,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "game_report",
-            description: "Generate KaTrain's post-game report: Black & White accuracy %, mean/weighted/max point loss, AI Top1/Top5 match rate, complexity, estimated rank, and mistake buckets.",
+            description: "Generate LanKe's post-game report: Black & White accuracy %, mean/weighted/max point loss, AI Top1/Top5 match rate, complexity, estimated rank, and mistake buckets.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -183,7 +183,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "list_ai_strategies",
-            description: "List all 17 KaTrain AI strategies registered in AiRegistry along with category, estimated rank, and parameter schemas.",
+            description: "List all 17 LanKe AI strategies registered in AiRegistry along with category, estimated rank, and parameter schemas.",
             input_schema: json!({
                 "type": "object",
                 "properties": {}
@@ -809,7 +809,7 @@ fn tool_list_ai_strategies(session: &McpGameSession) -> Result<Value, McpError> 
             })
         })
         .collect();
-    let summary = format!("{} KaTrain AI strategies available.", strategies.len());
+    let summary = format!("{} LanKe AI strategies available.", strategies.len());
     Ok(tool_result_json(
         &summary,
         &json!({ "strategies": strategies }),

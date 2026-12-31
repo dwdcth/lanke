@@ -169,7 +169,7 @@ impl AppController {
         if !configured.is_empty() {
             return DojoLibrary::new(PathBuf::from(configured));
         }
-        DojoLibrary::new(kata_engine::local::katrain_data_dir().join("dojo"))
+        DojoLibrary::new(kata_engine::local::lanke_data_dir().join("dojo"))
     }
 
     pub(crate) fn refresh_dojo(&mut self) {

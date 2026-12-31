@@ -1,4 +1,4 @@
-//! Phase B unit tests (all temp-dir isolated, zero `~/.katrain` touches,
+//! Phase B unit tests (all temp-dir isolated, zero `~/.lanke` touches,
 //! explicit nonexistent engine path).
 
 use std::path::PathBuf;

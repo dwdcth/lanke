@@ -365,31 +365,28 @@ pub fn load_theme_override(dir: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// The user's home `.katrain` directory (`$HOME/.katrain`, falling back to
-/// `$USERPROFILE\.katrain` on Windows). Kept in-crate because `dirs` is not a
-/// kata-ui dependency.
-fn katrain_home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
-        .map(|home| home.join(".katrain"))
-}
-
-/// Effective board paint config: upstream defaults merged with the user's
-/// `~/.katrain/theme_override.json`, resolved once per process.
+/// Effective board paint config: defaults merged with the user's
+/// `~/.lanke/theme_override.json` (falling back read-only to legacy
+/// `~/.katrain/theme_override.json`), resolved once per process.
 ///
 /// The home lookup is skipped under `cfg!(test)` so the in-crate test and
-/// visual-regression suites never read the real `~/.katrain` (they exercise
+/// visual-regression suites never read real user dirs (they exercise
 /// [`BoardPaintConfig::apply_override`] with temp dirs instead).
 pub fn user_paint_config() -> &'static BoardPaintConfig {
     static CFG: std::sync::OnceLock<BoardPaintConfig> = std::sync::OnceLock::new();
     CFG.get_or_init(|| {
         let mut config = BoardPaintConfig::default();
-        if !cfg!(test)
-            && let Some(home) = katrain_home_dir()
-            && let Some(overrides) = load_theme_override(&home)
-        {
-            config.apply_override(&overrides);
+        if !cfg!(test) {
+            let candidates = [
+                kata_engine::local::lanke_data_dir(),
+                kata_engine::local::legacy_katrain_data_dir(),
+            ];
+            for dir in candidates {
+                if let Some(overrides) = load_theme_override(&dir) {
+                    config.apply_override(&overrides);
+                    break;
+                }
+            }
         }
         config
     })
@@ -459,7 +456,7 @@ pub fn build_theme(dark: bool, seed_rgb: u32) -> Theme {
 }
 
 // ---------------------------------------------------------------------
-// Tests (temp dirs only — never the real ~/.katrain)
+// Tests (temp dirs only — never the real ~/.lanke)
 // ---------------------------------------------------------------------
 
 #[cfg(test)]

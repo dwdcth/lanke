@@ -1,7 +1,7 @@
 //! Frozen public-surface check for the contribute module (Wave 1 Track 1C):
 //! the exact names Track 1D compiles against must resolve from OUTSIDE the
 //! crate through the root re-exports. No processes, no network, no
-//! `~/.katrain` writes (the engine constructor fails on exe resolution before
+//! `~/.lanke` writes (the engine constructor fails on exe resolution before
 //! any file is touched).
 
 use kata_core::ContributeConfig;

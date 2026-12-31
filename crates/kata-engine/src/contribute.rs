@@ -155,7 +155,7 @@ impl KataGoContributeEngine {
     /// Build the engine WITHOUT spawning (`new` only assembles the argv; the
     /// upstream constructor's trailing `self.start()` stays explicit here).
     ///
-    /// `data_dir` is the KaTrain data folder (`~/.katrain` in production);
+    /// `data_dir` is the LanKe data folder (`~/.lanke` in production);
     /// tests inject a temp directory. It backs `-base-dir <data_dir>/katago_contribute`
     /// and `homeDataDir` (upstream hardcodes `~/.katrain/katago_contribute`,
     /// `contribute_engine.py:30,74`).
@@ -1055,11 +1055,11 @@ mod tests {
             "/opt/katago/katago",
             "contribute",
             "-config",
-            "/home/u/.katrain/contribute_config.cfg",
+            "/home/u/.lanke/contribute_config.cfg",
             "-base-dir",
-            "/home/u/.katrain/katago_contribute",
+            "/home/u/.lanke/katago_contribute",
             "-override-config",
-            "username=someone,password=sup3r-s3cret,maxSimultaneousGames=8,includeOwnership=false,logGamesAsJson=true,homeDataDir=/home/u/.katrain",
+            "username=someone,password=sup3r-s3cret,maxSimultaneousGames=8,includeOwnership=false,logGamesAsJson=true,homeDataDir=/home/u/.lanke",
         ]
         .iter()
         .map(|s| s.to_string())

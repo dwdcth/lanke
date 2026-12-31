@@ -47,16 +47,6 @@ impl ContributeControllerState {
     }
 }
 
-/// The KaTrain data folder (`~/.katrain` in production). kata-ui does not
-/// depend on `dirs`, so resolve the home directory from the environment.
-fn katrain_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".katrain")
-}
-
 fn parse_player_code(code: &str) -> Option<Color> {
     match code.trim() {
         "B" | "b" => Some(Color::Black),
@@ -101,7 +91,7 @@ impl AppController {
         let data_dir = self
             .contribute_data_dir
             .clone()
-            .unwrap_or_else(katrain_data_dir);
+            .unwrap_or_else(kata_engine::local::lanke_data_dir);
         match KataGoContributeEngine::new(&cc, &data_dir, sink) {
             Ok(mut engine) => {
                 // `_do_katago_contribute` (__main__.py:404-417): analysis

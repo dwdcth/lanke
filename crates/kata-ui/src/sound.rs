@@ -4,7 +4,7 @@
 //! upstream KaTrain are embedded directly in the binary (~216 KB total), while
 //! the countdown beep and time-exceeded alert are synthesized on demand as
 //! small 44.1 kHz 16-bit PCM WAVs. User overrides placed in
-//! `~/.katrain/sounds/<name>` take precedence over the embedded files.
+//! `~/.lanke/sounds/<name>` (falling back to `~/.katrain/sounds/<name>`) take precedence over the embedded files.
 //!
 //! Playback runs through the OS audio command (`afplay` on macOS,
 //! `pw-play`/`paplay`/`aplay` on Linux, PowerShell `SoundPlayer` with
@@ -126,15 +126,16 @@ fn allow_stone_now() -> bool {
 }
 
 /// Resolve a sound asset to a local file path: prefer a user override under
-/// `~/.katrain/sounds/<name>`, otherwise materialize the embedded bytes into
-/// `cache_dir/<name>` when missing or size-mismatched.
+/// `~/.lanke/sounds/<name>` (or legacy `~/.katrain/sounds/<name>`), otherwise
+/// materialize the embedded bytes into `cache_dir/<name>` when missing or
+/// size-mismatched.
 fn ensure_sound_file_in(
     cache_dir: &Path,
-    user_dir: Option<&Path>,
+    user_dirs: &[&Path],
     name: &str,
     bytes: &[u8],
 ) -> Option<PathBuf> {
-    if let Some(dir) = user_dir {
+    for dir in user_dirs {
         let custom = dir.join(name);
         if custom.is_file() {
             return Some(custom);
@@ -160,8 +161,9 @@ fn play_bytes(name: &str, bytes: &[u8]) {
         return;
     }
     let cache_dir = std::env::temp_dir().join("lanke-sounds");
-    let user_dir = kata_engine::local::katrain_data_dir().join("sounds");
-    let Some(path) = ensure_sound_file_in(&cache_dir, Some(&user_dir), name, bytes) else {
+    let user_dir = kata_engine::local::lanke_data_dir().join("sounds");
+    let legacy_dir = kata_engine::local::legacy_katrain_data_dir().join("sounds");
+    let Some(path) = ensure_sound_file_in(&cache_dir, &[&user_dir, &legacy_dir], name, bytes) else {
         ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
         return;
     };
@@ -314,17 +316,26 @@ mod tests {
         ));
         let cache = root.join("cache");
         let user = root.join("user");
+        let legacy = root.join("legacy");
         std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
 
-        let p1 = ensure_sound_file_in(&cache, Some(&user), "stone1.wav", STONE_WAVS[0].1)
+        let p1 = ensure_sound_file_in(&cache, &[&user, &legacy], "stone1.wav", STONE_WAVS[0].1)
             .expect("materialize embedded");
         assert_eq!(p1, cache.join("stone1.wav"));
         assert_eq!(std::fs::read(&p1).unwrap().len(), STONE_WAVS[0].1.len());
 
+        let legacy_path = legacy.join("stone1.wav");
+        std::fs::write(&legacy_path, b"legacy").unwrap();
+        let p_legacy =
+            ensure_sound_file_in(&cache, &[&user, &legacy], "stone1.wav", STONE_WAVS[0].1)
+                .expect("prefer legacy fallback");
+        assert_eq!(p_legacy, legacy_path);
+
         let override_path = user.join("stone1.wav");
         std::fs::write(&override_path, b"custom").unwrap();
-        let p2 = ensure_sound_file_in(&cache, Some(&user), "stone1.wav", STONE_WAVS[0].1)
-            .expect("prefer override");
+        let p2 = ensure_sound_file_in(&cache, &[&user, &legacy], "stone1.wav", STONE_WAVS[0].1)
+            .expect("prefer primary override");
         assert_eq!(p2, override_path);
 
         let _ = std::fs::remove_dir_all(root);

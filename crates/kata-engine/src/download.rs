@@ -205,7 +205,7 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
     },
     ResourcePackEntry {
         id: "kata-rs-starter-joseki",
-        label: "kata_rs 内置基础定式起步树",
+        label: "烂柯棋道内置基础定式起步树",
         kind: "joseki-builtin",
         url: "",
         download_urls: &[],
@@ -216,7 +216,7 @@ pub const RESOURCE_PACK_CATALOG: &[ResourcePackEntry] = &[
     },
     ResourcePackEntry {
         id: "kata-rs-starter-tsumego",
-        label: "kata_rs 内置入门死活/手筋/官子题（6 题）",
+        label: "烂柯棋道内置入门死活/手筋/官子题（6 题）",
         kind: "dojo-builtin",
         url: "",
         download_urls: &[],
@@ -269,7 +269,7 @@ pub fn download_resource_pack_from_urls(
     for url in urls {
         let resp = match agent
             .get(url)
-            .header("User-Agent", concat!("KaTrain-RS/", env!("CARGO_PKG_VERSION")))
+            .header("User-Agent", concat!("LanKe/", env!("CARGO_PKG_VERSION")))
             .call()
         {
             Ok(r) => r,
@@ -421,7 +421,7 @@ const MIN_EXISTING_MODEL_BYTES: u64 = 1024 * 1024;
 pub const DEFAULT_ANALYSIS_CONFIG: &str = r#"# Default KataGo analysis configuration for LanKe (烂柯棋道)
 # Derived from KaTrain upstream analysis_config.cfg
 
-# Report winrates as BLACK (required by LanKe / KaTrain compatibility).
+# Report winrates as BLACK (required by LanKe).
 reportAnalysisWinratesAs = BLACK
 
 # Do not assume passing ends the game under Tromp-Taylor scoring.

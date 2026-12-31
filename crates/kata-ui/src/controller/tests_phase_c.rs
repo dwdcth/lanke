@@ -1,4 +1,4 @@
-//! Phase C unit tests (temp-dir isolated, zero `~/.katrain` touches):
+//! Phase C unit tests (temp-dir isolated, zero `~/.lanke` touches):
 //! Glicko-2 profile & campaigns, self-play presets, pure-CPU Battle Card PNG
 //! export, and kernel OGS anti-cheat hard lock with `MockEngine`.
 

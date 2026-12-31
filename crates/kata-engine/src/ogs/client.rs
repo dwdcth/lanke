@@ -183,7 +183,7 @@ impl OgsClient {
         let resp = self
             .agent
             .post(&url)
-            .header("User-Agent", concat!("KaTrain-RS/", env!("CARGO_PKG_VERSION")))
+            .header("User-Agent", concat!("LanKe/", env!("CARGO_PKG_VERSION")))
             .header("Content-Type", "application/x-www-form-urlencoded")
             .send(form_body)
             .map_err(|e| {
@@ -284,7 +284,7 @@ impl OgsClient {
             let mut req = self
                 .agent
                 .get(&url)
-                .header("User-Agent", concat!("KaTrain-RS/", env!("CARGO_PKG_VERSION")));
+                .header("User-Agent", concat!("LanKe/", env!("CARGO_PKG_VERSION")));
             if let Some(tok) = &token {
                 req = req.header("Authorization", &format!("Bearer {tok}"));
             }

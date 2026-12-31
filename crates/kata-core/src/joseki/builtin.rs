@@ -1,15 +1,15 @@
 //! Original CC0 starter joseki dictionary covering classic corner openings
-//! and modern AI patterns, authored directly for `kata_rs` in traditional
+//! and modern AI patterns, authored directly for LanKe (烂柯棋道) in traditional
 //! Chinese Go terminology.
 
 pub const BUILTIN_JOSEKI_META_NAME: &str = "基础定式起步树（CC0 原创）";
 pub const BUILTIN_JOSEKI_META_LICENSE: &str = "CC0-1.0（公有领域原创基础定式）";
-pub const BUILTIN_JOSEKI_META_SOURCE: &str = "kata_rs builtin starter";
+pub const BUILTIN_JOSEKI_META_SOURCE: &str = "LanKe builtin starter";
 
 /// 19×19 SGF anchored in the top-right corner (`pd` = Q16 = star, `qd` = R16,
 /// `qc` = R17 = 3-3, `od` = P16, etc.). Every branch is canonicalized by D4
 /// symmetry so it automatically matches all four corners and color swaps.
-pub const BUILTIN_JOSEKI_SGF: &str = r#"(;GM[1]FF[4]SZ[19]AP[kata_rs]GN[基础定式起步树]
+pub const BUILTIN_JOSEKI_SGF: &str = r#"(;GM[1]FF[4]SZ[19]AP[LanKe]GN[基础定式起步树]
 C[CC0 原创基础定式起步树：涵盖星位、小目、三三、高目与目外常用定式。]
 (;B[pd]C[星位占角：均衡兼顾实地与外势。]
   (;W[qc]C[【AI新型】 星位点三三：现代 AI 最常选的直取角地手法。]

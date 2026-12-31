@@ -1660,7 +1660,7 @@ impl Game {
     /// filler / zero-width space of the internal marker and any control
     /// characters), capped at 64 UTF-8 bytes per player name with empty
     /// names falling back to "Black"/"White", then
-    /// `KaTrain_{B} vs {W} {game_id}.sgf` (the game id is control-scrubbed
+    /// `LanKe_{B} vs {W} {game_id}.sgf` (the game id is control-scrubbed
     /// through the same path).
     ///
     /// Differences vs upstream, deliberate: the generated type names are not
@@ -1697,7 +1697,7 @@ impl Game {
         let black = clean(self.player_info(crate::types::Color::Black), "Black");
         let white = clean(self.player_info(crate::types::Color::White), "White");
         let game_id: String = self.game_id.chars().filter(|c| !c.is_control()).collect();
-        format!("KaTrain_{black} vs {white} {game_id}.sgf")
+        format!("LanKe_{black} vs {white} {game_id}.sgf")
     }
 
     pub fn write_sgf(

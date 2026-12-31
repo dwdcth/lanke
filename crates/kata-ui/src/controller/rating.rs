@@ -49,7 +49,7 @@ pub struct BattleCardSnapshot {
 #[derive(Debug)]
 pub struct RatingControllerState {
     pub profile: PlayerProfile,
-    /// Test / CLI override so tests never touch `~/.katrain`.
+    /// Test / CLI override so tests never touch `~/.lanke`.
     pub profile_path_override: Option<PathBuf>,
     pub active_campaign_id: Option<String>,
     pub selected_campaign_id: String,

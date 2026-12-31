@@ -62,7 +62,7 @@ pub struct McpConfig {
     pub rng_seed: Option<u64>,
     /// Optional root directory of the local record library (`records_*` tools).
     /// Resolution order when `None`: `config.records.dir` (if non-empty), then
-    /// `~/.katrain/records`.
+    /// `~/.lanke/records`.
     pub records_root: Option<PathBuf>,
     /// Optional root directory for the Tsumego/Tesuji Dojo library (`dojo_*` tools).
     pub dojo_root: Option<PathBuf>,
@@ -157,8 +157,19 @@ impl McpGameSession {
                 let dir = config.records.dir.trim();
                 (!dir.is_empty()).then(|| PathBuf::from(dir))
             })
-            .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("records")))
-            .unwrap_or_else(|| PathBuf::from(".katrain/records"));
+            .or_else(|| {
+                dirs::home_dir().map(|h| {
+                    let lanke_root = h.join(".lanke");
+                    let primary = lanke_root.join("records");
+                    let legacy = kata_core::Config::legacy_data_dir().join("records");
+                    if !lanke_root.exists() && legacy.is_dir() {
+                        legacy
+                    } else {
+                        primary
+                    }
+                })
+            })
+            .unwrap_or_else(|| PathBuf::from(".lanke/records"));
 
         let dojo_root = mcp_cfg
             .dojo_root
@@ -166,8 +177,19 @@ impl McpGameSession {
                 let dir = config.dojo.dir.trim();
                 (!dir.is_empty()).then(|| PathBuf::from(dir))
             })
-            .or_else(|| dirs::home_dir().map(|h| h.join(".katrain").join("dojo")))
-            .unwrap_or_else(|| PathBuf::from(".katrain/dojo"));
+            .or_else(|| {
+                dirs::home_dir().map(|h| {
+                    let lanke_root = h.join(".lanke");
+                    let primary = lanke_root.join("dojo");
+                    let legacy = kata_core::Config::legacy_data_dir().join("dojo");
+                    if !lanke_root.exists() && legacy.is_dir() {
+                        legacy
+                    } else {
+                        primary
+                    }
+                })
+            })
+            .unwrap_or_else(|| PathBuf::from(".lanke/dojo"));
 
         let profile_path = mcp_cfg.profile_path.or_else(|| {
             let p = config.rating.rating_file.trim();
@@ -435,7 +457,7 @@ impl McpGameSession {
         Ok(final_resp)
     }
 
-    /// Run a KaTrain AI strategy on the current node of `game_id` and return
+    /// Run a LanKe AI strategy on the current node of `game_id` and return
     /// `(Move, thoughts, estimated_rank)`. If `play_move` is true, plays it.
     pub fn choose_ai_move(
         &mut self,
@@ -777,7 +799,7 @@ fn atomic_write_text(path: &Path, content: &str) -> Result<(), McpError> {
 ///
 /// Inspects the actual `GameTree` position at `node_id` and produces valid,
 /// unoccupied legal candidate moves, policy/human_policy arrays, and ownership
-/// maps so every MCP tool and all 17 KaTrain AI strategies work offline!
+/// maps so every MCP tool and all 17 LanKe AI strategies work offline!
 pub struct HeuristicMockEngine {
     on_event: Arc<dyn Fn(EngineEvent) + Send + Sync>,
     counter: AtomicU64,

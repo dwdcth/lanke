@@ -388,7 +388,7 @@ impl Default for RecordsControllerState {
 }
 
 impl AppController {
-    /// Resolve the active records root without touching `~/.katrain` when
+    /// Resolve the active records root without touching `~/.lanke` when
     /// tests inject `dir_override`.
     pub fn records_library(&self) -> RecordLibrary {
         if let Some(dir) = &self.records.dir_override {
@@ -398,14 +398,14 @@ impl AppController {
         if !configured.is_empty() {
             return RecordLibrary::new(PathBuf::from(configured));
         }
-        RecordLibrary::new(kata_engine::local::katrain_data_dir().join("records"))
+        RecordLibrary::new(kata_engine::local::lanke_data_dir().join("records"))
     }
 
     pub fn default_records_db_dir(&self) -> PathBuf {
         if let Some(dir) = &self.records.dir_override {
             return dir.join("lanke_db");
         }
-        kata_engine::local::katrain_data_dir().join("db")
+        kata_engine::local::lanke_data_dir().join("db")
     }
 
     pub fn is_using_default_db_dir(&self) -> bool {

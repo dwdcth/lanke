@@ -1,4 +1,4 @@
-//! Phase E unit tests (temp-dir isolated, zero `~/.katrain` touches, zero real network):
+//! Phase E unit tests (temp-dir isolated, zero `~/.lanke` touches, zero real network):
 //! 1. Edit mode placements, marks (`TR/CR/SQ/MA/LB` + auto-increment), right-click eraser, PL, SGF roundtrip
 //! 2. Edit mode freezes play clocks, respects OGS lock, and enforces mutual exclusion with Draft/Dojo
 //! 3. `UpdateGameMetadata` updates all 10 fields and clears analysis ONLY when komi changes

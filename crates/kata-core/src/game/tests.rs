@@ -647,7 +647,7 @@ fn generate_filename_player_names_and_sanitization() {
     assert_eq!(
         name,
         format!(
-            "KaTrain_playerhuman (gamenormal) vs playerhuman (gamenormal) {}.sgf",
+            "LanKe_playerhuman (gamenormal) vs playerhuman (gamenormal) {}.sgf",
             game.game_id
         )
     );
@@ -668,7 +668,7 @@ fn generate_filename_player_names_and_sanitization() {
     assert_eq!(
         name,
         format!(
-            "KaTrain_Alice best vs playerai (aidefault) {}.sgf",
+            "LanKe_Alice best vs playerai (aidefault) {}.sgf",
             game.game_id
         )
     );
@@ -907,7 +907,7 @@ fn generate_filename_control_chars_length_cap_and_fallbacks() {
     game.player_info_mut(Color::Black).name = "黑".repeat(40);
     let name = game.generate_filename();
     let black = name
-        .strip_prefix("KaTrain_")
+        .strip_prefix("LanKe_")
         .and_then(|rest| rest.split(" vs ").next())
         .unwrap();
     assert!(black.len() <= 64, "{} bytes", black.len());

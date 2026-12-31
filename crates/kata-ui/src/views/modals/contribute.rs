@@ -49,7 +49,7 @@ impl Default for ContributeDraft {
             savepath: "./dist_sgf/".into(),
             movespeed: 2.0,
             katago: String::new(),
-            config: "katrain/KataGo/contribute_config.cfg".into(),
+            config: "lanke/KataGo/contribute_config.cfg".into(),
             error: String::new(),
         }
     }

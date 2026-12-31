@@ -84,7 +84,7 @@ impl LocalProcessTransport {
             argv.push("-override-config".to_string());
             argv.push(format!(
                 "homeDataDir={}",
-                katrain_data_dir().to_string_lossy()
+                lanke_data_dir().to_string_lossy()
             ));
             (argv, false, Some(human_configured))
         };
@@ -515,13 +515,17 @@ pub(crate) fn weight_version_hint(err: crate::diagnostics::WeightVersionError) -
     }
 }
 
-/// KaTrain data folder (`~/.katrain`).
-pub fn katrain_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".katrain")
+/// LanKe data folder (`~/.lanke`).
+pub fn lanke_data_dir() -> PathBuf {
+    kata_core::Config::default_data_dir()
+}
+
+/// Legacy KaTrain data folder (`~/.katrain`), kept strictly for one-time
+/// migration and read-only asset fallback. Probes `dirs::home_dir()`, `HOME`,
+/// and `USERPROFILE` so Windows installs that honored `HOME` in v1.x still
+/// find legacy assets.
+pub fn legacy_katrain_data_dir() -> PathBuf {
+    kata_core::Config::legacy_data_dir()
 }
 
 /// Environment variables checked when auto-detecting the KataGo binary.
@@ -567,7 +571,7 @@ pub fn env_file_override(env_vars: &[&str]) -> Option<PathBuf> {
 pub fn resource_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(exe_dir) = current_exe_dir() {
-        // When launched from `Foo.app/Contents/MacOS/kata-rs`, also probe
+        // When launched from `Foo.app/Contents/MacOS/lanke`, also probe
         // `Foo.app/Contents/Resources/`.
         if exe_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
             && let Some(contents) = exe_dir.parent()
@@ -700,7 +704,7 @@ pub fn find_bundled_config() -> Option<PathBuf> {
     find_bundled_config_in(&bundled_engine_dirs())
 }
 
-/// Resolve playing model path: explicit -> `KATAGO_MODEL` -> bundled -> `~/.katrain`.
+/// Resolve playing model path: explicit -> `KATAGO_MODEL` -> bundled -> `~/.lanke` -> `~/.katrain`.
 /// Strictly read-only.
 pub fn resolve_default_model(explicit: &str) -> String {
     if !explicit.trim().is_empty() {
@@ -712,13 +716,13 @@ pub fn resolve_default_model(explicit: &str) -> String {
     if let Some(p) = find_bundled_model() {
         return p.to_string_lossy().into_owned();
     }
-    if let Some(p) = find_bundled_model_in(&[katrain_data_dir()]) {
+    if let Some(p) = find_bundled_model_in(&[lanke_data_dir(), legacy_katrain_data_dir()]) {
         return p.to_string_lossy().into_owned();
     }
     String::new()
 }
 
-/// Resolve Human SL model path: explicit -> `KATAGO_HUMAN_MODEL` -> bundled -> `~/.katrain`.
+/// Resolve Human SL model path: explicit -> `KATAGO_HUMAN_MODEL` -> bundled -> `~/.lanke` -> `~/.katrain`.
 /// Strictly read-only.
 pub fn resolve_default_human_model(explicit: &str) -> String {
     if !explicit.trim().is_empty() {
@@ -730,13 +734,13 @@ pub fn resolve_default_human_model(explicit: &str) -> String {
     if let Some(p) = find_bundled_human_model() {
         return p.to_string_lossy().into_owned();
     }
-    if let Some(p) = find_bundled_human_model_in(&[katrain_data_dir()]) {
+    if let Some(p) = find_bundled_human_model_in(&[lanke_data_dir(), legacy_katrain_data_dir()]) {
         return p.to_string_lossy().into_owned();
     }
     String::new()
 }
 
-/// Resolve analysis config path: explicit -> `KATAGO_CONFIG` -> bundled -> `~/.katrain`.
+/// Resolve analysis config path: explicit -> `KATAGO_CONFIG` -> bundled -> `~/.lanke` -> `~/.katrain`.
 /// Strictly read-only.
 pub fn resolve_default_config(explicit: &str) -> String {
     if !explicit.trim().is_empty() {
@@ -748,7 +752,7 @@ pub fn resolve_default_config(explicit: &str) -> String {
     if let Some(p) = find_bundled_config() {
         return p.to_string_lossy().into_owned();
     }
-    if let Some(p) = find_bundled_config_in(&[katrain_data_dir()]) {
+    if let Some(p) = find_bundled_config_in(&[lanke_data_dir(), legacy_katrain_data_dir()]) {
         return p.to_string_lossy().into_owned();
     }
     String::new()
@@ -1007,48 +1011,48 @@ pub fn bundled_katago_exe_names(os: &str, opencl_available: bool) -> &'static [&
         ("windows", true) => &[
             "katago.exe",
             "KataGo/katago.exe",
-            "katrain/KataGo/katago.exe",
+            "lanke/KataGo/katago.exe",
             "katago-eigen.exe",
             "KataGo/katago-eigen.exe",
-            "katrain/KataGo/katago-eigen.exe",
+            "lanke/KataGo/katago-eigen.exe",
         ],
         ("windows", false) => &[
             "katago-eigen.exe",
             "KataGo/katago-eigen.exe",
-            "katrain/KataGo/katago-eigen.exe",
+            "lanke/KataGo/katago-eigen.exe",
             "katago.exe",
             "KataGo/katago.exe",
-            "katrain/KataGo/katago.exe",
+            "lanke/KataGo/katago.exe",
         ],
         ("linux", true) => &[
             "katago",
             "KataGo/katago",
-            "katrain/KataGo/katago",
+            "lanke/KataGo/katago",
             "katago-eigen",
             "KataGo/katago-eigen",
-            "katrain/KataGo/katago-eigen",
+            "lanke/KataGo/katago-eigen",
         ],
         ("linux", false) => &[
             "katago-eigen",
             "KataGo/katago-eigen",
-            "katrain/KataGo/katago-eigen",
+            "lanke/KataGo/katago-eigen",
             "katago",
             "KataGo/katago",
-            "katrain/KataGo/katago",
+            "lanke/KataGo/katago",
         ],
         ("macos", _) => &[
             "katago",
             "KataGo/katago",
-            "katrain/KataGo/katago",
+            "lanke/KataGo/katago",
             "katago-osx",
         ],
         _ => &[
             "katago",
             "KataGo/katago",
-            "katrain/KataGo/katago",
+            "lanke/KataGo/katago",
             "katago-eigen",
             "KataGo/katago-eigen",
-            "katrain/KataGo/katago-eigen",
+            "lanke/KataGo/katago-eigen",
         ],
     }
 }
@@ -1139,7 +1143,7 @@ pub fn find_eigen_fallback_for_config(explicit: &str) -> Option<(PathBuf, String
 /// 1. Explicit `config.katago` (supports `~/`, full paths, or bare command names on `PATH`);
 /// 2. Environment variables (`KATAGO_PATH`, `KATAGO_BIN`, `KATAGO`);
 /// 3. Bundled relative paths (`Contents/MacOS`, `Contents/Resources`, cwd);
-/// 4. `PATH` search plus well-known Homebrew / MacPorts / `~/.local/bin` / `~/.katrain` dirs
+/// 4. `PATH` search plus well-known Homebrew / MacPorts / `~/.local/bin` / `~/.lanke` / `~/.katrain` dirs
 ///    (crucial on macOS when launched from Finder where `PATH` is stripped to `/usr/bin:/bin`).
 pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
     let expanded = expand_home(explicit);
@@ -1232,6 +1236,7 @@ pub fn known_search_dirs() -> Vec<PathBuf> {
     }
     if let Some(home) = dirs::home_dir() {
         dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".lanke"));
         dirs.push(home.join(".katrain"));
     }
     dirs
@@ -1389,7 +1394,7 @@ fn is_model_file(path: &Path) -> bool {
 /// `KATAGO_BIN` / `KATAGO` environment variables (same list as
 /// [`KATAGO_ENV_VARS`] used by [`find_katago`]), then the shared search
 /// directories from [`known_search_dirs`] (PATH entries, Homebrew/MacPorts,
-/// `~/.local/bin`, `~/.katrain`).
+/// `~/.local/bin`, `~/.lanke`, `~/.katrain`).
 pub fn discover_local_binaries() -> Vec<DiscoveredAsset> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for var in KATAGO_ENV_VARS {
@@ -1406,11 +1411,11 @@ pub fn discover_local_binaries() -> Vec<DiscoveredAsset> {
 }
 
 /// Locate model network files on this machine (M5-41): the `KATAGO_MODEL` /
-/// `KATAGO_HUMAN_MODEL` variables, bundled `KataGo/` directories, the KaTrain
+/// `KATAGO_HUMAN_MODEL` variables, bundled `KataGo/` directories, the LanKe
 /// data folder with its distributed-training model subdirectories
-/// (`~/.katrain/katago_contribute/kata1/models`, `~/.katrain/kata1/models`,
-/// `~/.katrain/models` — upstream `popups.py:621`), then the shared search
-/// directories.
+/// (`~/.lanke/katago_contribute/kata1/models`, `~/.lanke/kata1/models`,
+/// `~/.lanke/models`), legacy `~/.katrain/...` read-only fallback, then the
+/// shared search directories.
 pub fn discover_local_models() -> Vec<DiscoveredAsset> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for var in ["KATAGO_MODEL", "KATAGO_HUMAN_MODEL"] {
@@ -1423,11 +1428,13 @@ pub fn discover_local_models() -> Vec<DiscoveredAsset> {
     }
     roots.extend(bundled_engine_dirs());
     if let Some(home) = dirs::home_dir() {
-        let data = home.join(".katrain");
-        roots.push(data.join("katago_contribute").join("kata1").join("models"));
-        roots.push(data.join("kata1").join("models"));
-        roots.push(data.join("models"));
-        roots.push(data);
+        for folder in [".lanke", ".katrain"] {
+            let data = home.join(folder);
+            roots.push(data.join("katago_contribute").join("kata1").join("models"));
+            roots.push(data.join("kata1").join("models"));
+            roots.push(data.join("models"));
+            roots.push(data);
+        }
     }
     roots.extend(known_search_dirs());
     discover_in_roots(&roots, is_model_file)
@@ -1872,5 +1879,20 @@ mod tests {
             Some(&empty)
         ));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lanke_data_dir_and_bundled_exe_names_rebranded() {
+        assert!(lanke_data_dir().ends_with(".lanke"));
+        assert!(legacy_katrain_data_dir().ends_with(".katrain"));
+        for os in ["windows", "linux", "macos", "other"] {
+            for opencl in [true, false] {
+                let names = bundled_katago_exe_names(os, opencl);
+                assert!(
+                    names.iter().all(|n| !n.contains("katrain/")),
+                    "found legacy katrain/ exe path for ({os}, {opencl}): {names:?}"
+                );
+            }
+        }
     }
 }

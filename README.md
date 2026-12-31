@@ -22,8 +22,8 @@
   - **棋谱库与联网**：本地 SGF / NGF / GIB / ZGF 管理与回收站、野狐围棋搜谱下载、OGS 联网观战（OAuth2 PKCE）。
 - **专业棋谱编辑与易用性**
   - 3×3 九宫格工具箱：手动黑白摆子、拖曳连摆、标记（`△ ○ □ × A`）、9 项 SGF 评注（含 `IT` 有趣手）、内联笔记与 `N[...]` 跳转、50 步撤销/重做、`MN` 手数模式与底部循环切换按钮、镜像旋转/互换黑白（含 `KM`/`TB`/`TW`/`AR`/`LN`）、1024px 高清 PNG 导出（手数/坐标/标记/裁ROI 独立勾选）。
-  - **100% JSON 国际化**：内置 10 语种统一 JSON 语言包（1,045 键，简体中文默认排第一），支持 `~/.katrain/locales/<lang>.json` 运行时免编译热覆盖。
-  - **JSON 聚光灯新手引导 & 富悬停提示**：内置 11 步交互引导与 37 条悬停提示，支持 `~/.katrain/onboarding.json` 热覆盖，以及全可自定义快捷键面板。
+  - **100% JSON 国际化**：内置 10 语种统一 JSON 语言包（1,628 键，简体中文默认排第一），支持 `~/.lanke/locales/<lang>.json` 运行时免编译热覆盖。
+  - **JSON 聚光灯新手引导 & 富悬停提示**：内置 11 步交互引导与 37 条悬停提示，支持 `~/.lanke/onboarding.json` 热覆盖，以及全可自定义快捷键面板。
 - **原生 MCP 服务器（`lanke-mcp`）**
   - 通过标准 JSON-RPC 2.0（stdio）让外部 AI Agent 直接对弈、分析、读取棋谱库与道场队列。
 
@@ -78,11 +78,11 @@ LanKe 首次运行时会自动从内置种子库初始化本地棋谱库；如�
 
 ## 数据与热覆盖目录
 
-为兼容已有用户资产，默认配置与数据目录继续沿用 `~/.katrain/`：
+默认配置与数据目录位于 `~/.lanke/`（首次启动时若存在旧版 `~/.katrain/` 数据，会自动安全迁移至 `~/.lanke/`，并继续只读兼容已有引擎/模型文件）：
 
-- 配置文件：`~/.katrain/config.json`（可通过 `--config <path>` 指定）
-- 自定义语言包覆盖：`~/.katrain/locales/zh-CN.json`（或 `en.json`、`zh-TW.json` 等，单文件上限 4 MiB）
-- 自定义新手引导覆盖：`~/.katrain/onboarding.json`
+- 配置文件：`~/.lanke/config.json`（可通过 `--config <path>` 指定）
+- 自定义语言包覆盖：`~/.lanke/locales/zh-CN.json`（或 `en.json`、`zh-TW.json` 等，单文件上限 4 MiB）
+- 自定义新手引导覆盖：`~/.lanke/onboarding.json`
 
 ---
 

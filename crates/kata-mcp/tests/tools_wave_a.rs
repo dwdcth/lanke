@@ -495,7 +495,7 @@ fn edit_comment_roundtrip_through_comments_resource() {
 #[test]
 fn coach_facts_resource_matches_explain_move_payload() {
     // Isolated records root: the records-index resource must never touch the
-    // user's real ~/.katrain library.
+    // user's real ~/.lanke library.
     let root = temp_root("coachres");
     let mut session = make_session(EngineMode::Mock, Some(root.clone()));
     let _ = call(&mut session, "new_game", json!({ "board_size": 9 }));

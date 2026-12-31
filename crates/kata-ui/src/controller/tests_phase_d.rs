@@ -1,4 +1,4 @@
-//! Phase D unit tests (temp-dir isolated, zero `~/.katrain` touches):
+//! Phase D unit tests (temp-dir isolated, zero `~/.lanke` touches):
 //! 1. Full-game batch coach + dual Ask modals + `.coach.json` 8-move checkpoints
 //! 2. Records directory migration (including `.review.json` / `.coach.json` sidecars) + movetree view fields
 //! 3. Auto double-pass 2000v terminal scoring, stray-pass guard, inline player rename, OGS edit/load guards

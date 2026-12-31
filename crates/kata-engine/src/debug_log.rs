@@ -2,9 +2,9 @@
 //! debug logging of sent queries / received results
 //! (`engine.py:378,432` `katrain/core/remote_engine.py:364,502`).
 //!
-//! Process-level opt-in switch (default OFF — tests never touch `~/.katrain`):
+//! Process-level opt-in switch (default OFF — tests never touch `~/.lanke`):
 //! `set_engine_log_enabled(true)` makes `append_engine_log` append single-line
-//! entries to `~/.katrain/engine.log`. IO errors are silently ignored: the log
+//! entries to `~/.lanke/engine.log`. IO errors are silently ignored: the log
 //! is a best-effort debugging aid, never a failure path.
 //!
 //! Array truncation goes through `kata_core::json_truncate_arrays`
@@ -20,7 +20,7 @@ const TRUNCATE_LIMIT: usize = 20;
 
 static ENGINE_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Enable / disable appending to `~/.katrain/engine.log` (default off).
+/// Enable / disable appending to `~/.lanke/engine.log` (default off).
 pub fn set_engine_log_enabled(enabled: bool) {
     ENGINE_LOG_ENABLED.store(enabled, Ordering::Release);
 }
@@ -30,13 +30,13 @@ pub fn engine_log_enabled() -> bool {
     ENGINE_LOG_ENABLED.load(Ordering::Acquire)
 }
 
-/// Append one line to `~/.katrain/engine.log` when enabled; a no-op otherwise.
+/// Append one line to `~/.lanke/engine.log` when enabled; a no-op otherwise.
 /// IO errors are silently swallowed (best-effort debug aid).
 pub fn append_engine_log(line: &str) {
     if !engine_log_enabled() {
         return;
     }
-    let path = crate::local::katrain_data_dir().join("engine.log");
+    let path = crate::local::lanke_data_dir().join("engine.log");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn disabled_by_default_and_noop_writes_nothing() {
-        // never flip the switch here: tests must not touch ~/.katrain
+        // never flip the switch here: tests must not touch ~/.lanke
         assert!(!engine_log_enabled());
         // append with the switch off is a silent no-op (no panic, no file)
         append_engine_log("must not be written");
@@ -116,7 +116,7 @@ mod tests {
     fn write_log_line_appends_exact_bytes() {
         // P2: one line = exactly `line + "\n"` bytes, appended in order — the
         // single-write_all shape that keeps concurrent appenders from
-        // interleaving mid-line. Uses a temp file, never ~/.katrain.
+        // interleaving mid-line. Uses a temp file, never ~/.lanke.
         let dir = std::env::temp_dir().join(format!(
             "kata-engine-log-{}-{}",
             std::process::id(),

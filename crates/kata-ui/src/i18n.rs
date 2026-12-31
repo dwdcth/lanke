@@ -1,5 +1,5 @@
 //! 10-language UI translation helpers backed by `kata_core`'s unified JSON
-//! locale store (with optional `~/.katrain/locales/<lang>.json` overrides).
+//! locale store (with optional `~/.lanke/locales/<lang>.json` overrides).
 
 use kata_core::Lang;
 

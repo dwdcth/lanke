@@ -1,7 +1,7 @@
 //! Headless unit tests for [`AppController`] driven by a self-contained
 //! `TestEngine` (implements the frozen `AnalysisEngine` trait) and a
 //! `TestStrategy` (implements the frozen `AiStrategy` trait). No `cpui`, no
-//! real engine, no `~/.katrain` access — temp dirs only.
+//! real engine, no `~/.lanke` access — temp dirs only.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

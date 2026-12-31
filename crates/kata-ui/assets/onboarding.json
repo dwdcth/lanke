@@ -306,15 +306,15 @@
       "badge_zh": "新手引导",
       "title_zh": "欢迎使用 烂柯棋道",
       "body_zh": "只需约 1 分钟，带你快速认识主界面核心按钮、棋谱编辑工具箱、复盘工具与悬停提示。你随时可以点击「跳过引导」或按 Esc 退出。",
-      "tip_zh": "提示：之后任意时刻都可以从左上角「菜单 → 新手引导」或右上角「引擎 → 新手引导」重新打开；将配置文件 ~/.katrain/onboarding.json 放于本地即可免改代码自定义文案和步骤。",
+      "tip_zh": "提示：之后任意时刻都可以从左上角「菜单 → 新手引导」或右上角「引擎 → 新手引导」重新打开；将配置文件 ~/.lanke/onboarding.json 放于本地即可免改代码自定义文案和步骤。",
       "badge_en": "Onboarding",
       "title_en": "Welcome to LanKe",
       "body_en": "Take a quick 1-minute tour of the main controls, Edit Mode toolbox, review tools, and hover tips. You can skip anytime or press Esc.",
-      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.katrain/ to edit steps or tooltips with zero code changes.",
+      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.lanke/ to edit steps or tooltips with zero code changes.",
       "badge_tw": "新手引導",
       "title_tw": "歡迎使用 爛柯棋道",
       "body_tw": "只需約 1 分鐘，帶你快速認識主介面核心按鈕、棋譜編輯工具箱、復盤工具與懸停提示。你隨時可以點擊「跳過引導」或按 Esc 退出。",
-      "tip_tw": "提示：之後任意時刻都可以從左上角「選單 → 新手引導」或右上角「引擎 → 新手引導」重新開啟；將設定檔 ~/.katrain/onboarding.json 放於本機即可免改程式碼自訂文案與步驟。"
+      "tip_tw": "提示：之後任意時刻都可以從左上角「選單 → 新手引導」或右上角「引擎 → 新手引導」重新開啟；將設定檔 ~/.lanke/onboarding.json 放於本機即可免改程式碼自訂文案與步驟。"
     },
     {
       "id": "menu",
