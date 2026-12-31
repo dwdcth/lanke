@@ -741,13 +741,15 @@ impl AppController {
                 self.engine_status = EngineStatus::Error(message.clone());
                 if engine_type.trim().eq_ignore_ascii_case("local")
                     && !self.eigen_fallback_attempted
-                    && self.config.engine.katago.trim().is_empty()
                     && kata_engine::is_opencl_failure(&message, code.as_deref())
-                    && let Some(eigen_exe) = kata_engine::local::find_bundled_eigen_katago()
+                    && let Some((_, portable_val)) =
+                        kata_engine::local::find_eigen_fallback_for_config(
+                            &self.config.engine.katago,
+                        )
                 {
                     self.eigen_fallback_attempted = true;
                     self.teardown_engine();
-                    self.config.engine.katago = eigen_exe.to_string_lossy().into_owned();
+                    self.config.engine.katago = portable_val;
                     self.persist_config();
                     self.set_status_bi(
                         "检测到 OpenCL 不可用，已自动切换为内置 Eigen AVX2 CPU 引擎",

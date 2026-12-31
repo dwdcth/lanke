@@ -157,6 +157,7 @@ impl EngineTransport for LocalProcessTransport {
         let dead = Arc::new(AtomicBool::new(false));
         let intentional = Arc::new(AtomicBool::new(false));
         let last_error_stderr = Arc::new(Mutex::new(None));
+        let stderr_done = Arc::new(AtomicBool::new(false));
 
         let stdout_thread = spawn_stdout_reader(
             stdout,
@@ -165,12 +166,14 @@ impl EngineTransport for LocalProcessTransport {
             Arc::clone(&dead),
             Arc::clone(&intentional),
             Arc::clone(&last_error_stderr),
+            Arc::clone(&stderr_done),
         );
         let stderr_thread = spawn_stderr_reader(
             stderr,
             events_tx.clone(),
             Arc::clone(&dead),
             last_error_stderr,
+            stderr_done,
         );
 
         let _ = events_tx.send(TransportEvent::StatusChanged {
@@ -243,6 +246,14 @@ impl Drop for LocalProcessTransport {
     }
 }
 
+struct SetTrueOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetTrueOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 fn spawn_stdout_reader(
     stdout: std::process::ChildStdout,
     events_tx: Sender<TransportEvent>,
@@ -250,6 +261,7 @@ fn spawn_stdout_reader(
     dead: Arc<AtomicBool>,
     intentional: Arc<AtomicBool>,
     last_error_stderr: Arc<Mutex<Option<String>>>,
+    stderr_done: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("kata-engine-stdout".into())
@@ -288,7 +300,7 @@ fn spawn_stdout_reader(
                 dead.store(true, Ordering::Release);
                 return;
             }
-            report_exit(&child, &dead, &events_tx, &last_error_stderr);
+            report_exit(&child, &dead, &events_tx, &last_error_stderr, &stderr_done);
         })
         .expect("spawn stdout reader")
 }
@@ -298,10 +310,12 @@ fn spawn_stderr_reader(
     events_tx: Sender<TransportEvent>,
     dead: Arc<AtomicBool>,
     last_error_stderr: Arc<Mutex<Option<String>>>,
+    stderr_done: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("kata-engine-stderr".into())
         .spawn(move || {
+            let _done_guard = SetTrueOnDrop(stderr_done);
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::new();
             let mut tuning_reported = false;
@@ -382,6 +396,7 @@ fn report_exit(
     dead: &Arc<AtomicBool>,
     events_tx: &Sender<TransportEvent>,
     last_error_stderr: &Arc<Mutex<Option<String>>>,
+    stderr_done: &Arc<AtomicBool>,
 ) {
     dead.store(true, Ordering::Release);
     // the child may not be reaped YET when the pipe closes first: poll with
@@ -399,10 +414,24 @@ fn report_exit(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let stderr_err = last_error_stderr
+    let mut stderr_err = last_error_stderr
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    // Avoid stdout/stderr EOF race on exit status 1: wait briefly for the stderr
+    // reader thread to finish capturing an OpenCL or weight-version error line.
+    if status.and_then(|s| s.code()) == Some(1) && stderr_err.is_none() {
+        for _ in 0..20 {
+            if stderr_done.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        stderr_err = last_error_stderr
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+    }
     let (reason, code, allow_recovery) = match status.map(|s| (s.code(), unix_signal(&s))) {
         Some((Some(code), _)) if (code as u32) == WINDOWS_MISSING_DLL => (
             format!("KataGo engine failed to start: missing DLL (0x{WINDOWS_MISSING_DLL:08X})"),
@@ -771,15 +800,21 @@ pub fn suppress_windows_error_dialogs() {
 #[cfg(not(windows))]
 pub fn suppress_windows_error_dialogs() {}
 
-/// Probe whether `OpenCL.dll` can be loaded on Windows without triggering an OS popup.
-/// Always returns `true` on non-Windows platforms.
+/// Probe whether system `OpenCL.dll` can be loaded on Windows without triggering
+/// an OS popup or searching untrusted app/CWD directories. Always returns `true`
+/// on non-Windows platforms.
 #[cfg(windows)]
 pub fn windows_has_opencl_dll() -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut core::ffi::c_void;
+        fn LoadLibraryExW(
+            lp_lib_file_name: *const u16,
+            h_file: *mut core::ffi::c_void,
+            dw_flags: u32,
+        ) -> *mut core::ffi::c_void;
         fn FreeLibrary(h_lib_module: *mut core::ffi::c_void) -> i32;
     }
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
     suppress_windows_error_dialogs();
     const DLL: [u16; 11] = [
         b'O' as u16,
@@ -795,7 +830,11 @@ pub fn windows_has_opencl_dll() -> bool {
         0,
     ];
     unsafe {
-        let handle = LoadLibraryW(DLL.as_ptr());
+        let handle = LoadLibraryExW(
+            DLL.as_ptr(),
+            core::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
         if handle.is_null() {
             false
         } else {
@@ -867,6 +906,67 @@ pub fn find_bundled_eigen_katago() -> Option<PathBuf> {
     find_bundled_eigen_katago_in(&bundled_engine_dirs(), std::env::consts::OS)
 }
 
+/// Convert a discovered Eigen fallback path into a portable config value when
+/// it resides in a standard bundle `KataGo/` subfolder (or clear to `""` when
+/// `OpenCL.dll` is absent so `find_katago("")` picks Eigen automatically).
+fn portable_eigen_config_value(eigen_exe: &Path, bundled_dirs: &[PathBuf], os: &str, opencl_available: bool) -> String {
+    if !opencl_available && bundled_dirs.iter().any(|d| eigen_exe.parent() == Some(d.as_path())) {
+        return String::new();
+    }
+    let exe_name = if os == "windows" {
+        "katago-eigen.exe"
+    } else {
+        "katago-eigen"
+    };
+    if eigen_exe.file_name().and_then(|n| n.to_str()) == Some(exe_name)
+        && eigen_exe
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("KataGo")
+        && bundled_dirs.iter().any(|d| eigen_exe.parent() == Some(d.as_path()))
+    {
+        return format!("KataGo/{exe_name}");
+    }
+    eigen_exe.to_string_lossy().into_owned()
+}
+
+/// Locate an Eigen AVX2 CPU fallback for `explicit` (handles empty config, saved
+/// bundled paths, and sibling `katago-eigen(.exe)` next to the configured exe).
+/// Returns `(resolved_path, portable_config_value)`.
+pub fn find_eigen_fallback_for_config(explicit: &str) -> Option<(PathBuf, String)> {
+    let bundled = bundled_engine_dirs();
+    let os = std::env::consts::OS;
+    let has_ocl = windows_has_opencl_dll();
+    if explicit.trim().is_empty() {
+        let p = find_bundled_eigen_katago_in(&bundled, os)?;
+        let val = portable_eigen_config_value(&p, &bundled, os, has_ocl);
+        return Some((p, val));
+    }
+    let resolved = find_katago(explicit).ok()?;
+    if let Some(parent) = resolved.parent() {
+        let sibling_name = if os == "windows" {
+            "katago-eigen.exe"
+        } else {
+            "katago-eigen"
+        };
+        let sibling = parent.join(sibling_name);
+        if sibling != resolved && is_executable(&sibling) {
+            let val = portable_eigen_config_value(&sibling, &bundled, os, has_ocl);
+            return Some((sibling, val));
+        }
+        let canon_parent = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+        let in_bundle = bundled
+            .iter()
+            .any(|d| d.canonicalize().unwrap_or_else(|_| d.clone()) == canon_parent);
+        if in_bundle && let Some(p) = find_bundled_eigen_katago_in(&bundled, os) {
+            let val = portable_eigen_config_value(&p, &bundled, os, has_ocl);
+            return Some((p, val));
+        }
+    }
+    None
+}
+
 /// Locate the katago executable (`engine.py:83-107` + env/GUI-bundle enhancements):
 /// 1. Explicit `config.katago` (supports `~/`, full paths, or bare command names on `PATH`);
 /// 2. Environment variables (`KATAGO_PATH`, `KATAGO_BIN`, `KATAGO`);
@@ -881,6 +981,14 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
         if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
             if is_executable(path) {
                 return Ok(path.to_path_buf());
+            }
+            if !path.is_absolute() {
+                for dir in resource_search_dirs() {
+                    let candidate = dir.join(path);
+                    if is_executable(&candidate) {
+                        return Ok(candidate);
+                    }
+                }
             }
             return Err(EngineError::ExecutableNotFound(explicit.to_string()));
         }
@@ -1545,6 +1653,28 @@ mod tests {
             find_bundled_eigen_katago_in(std::slice::from_ref(&dir), "linux"),
             None
         );
+
+        let kg_dir = dir.join("KataGo");
+        std::fs::create_dir_all(&kg_dir).unwrap();
+        let ocl_exe = kg_dir.join("katago.exe");
+        let eigen_kg = kg_dir.join("katago-eigen.exe");
+        std::fs::write(&ocl_exe, b"ocl").unwrap();
+        std::fs::write(&eigen_kg, b"eigen").unwrap();
+        make_executable(&ocl_exe);
+        make_executable(&eigen_kg);
+
+        assert_eq!(
+            portable_eigen_config_value(&eigen_kg, std::slice::from_ref(&kg_dir), "windows", true),
+            "KataGo/katago-eigen.exe"
+        );
+        assert_eq!(
+            portable_eigen_config_value(&eigen_kg, std::slice::from_ref(&kg_dir), "windows", false),
+            ""
+        );
+        if cfg!(windows) {
+            let found = find_eigen_fallback_for_config(&ocl_exe.to_string_lossy());
+            assert_eq!(found.map(|(p, _)| p), Some(eigen_kg));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
