@@ -34,6 +34,15 @@ impl AppController {
                         "已退出试下推演，已恢复原局面",
                         "Exited draft mode; restored original position",
                     );
+                    self.push_toast_bi(
+                        Some("mode-notice"),
+                        crate::controller::ToastTone::Success,
+                        "已退出试下推演，原局面已恢复",
+                        "Exited Draft Mode; original position restored",
+                        None,
+                        None,
+                        Some(4),
+                    );
                     self.bump_board();
                 }
                 Err(e) => self.set_status_bi(
@@ -42,13 +51,22 @@ impl AppController {
                 ),
             }
         } else {
-            self.dojo.board_mode = false;
+            self.exit_all_isolated_modes();
             match self.game.enter_draft() {
                 Ok(()) => {
                     self.after_board_change();
                     self.set_status_bi(
                         "已进入试下推演（退出后自动复原，不污染棋谱）",
                         "Entered isolated draft mode (exiting restores original game)",
+                    );
+                    self.push_toast_bi(
+                        Some("mode-notice"),
+                        crate::controller::ToastTone::Info,
+                        "已进入试下推演",
+                        "Entered Draft Mode",
+                        Some("推演变化隔离在临时盘，退出后自动恢复原棋谱"),
+                        Some("Variations stay isolated; exiting restores your original game"),
+                        Some(4),
                     );
                     self.bump_board();
                 }

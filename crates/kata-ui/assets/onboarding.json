@@ -82,11 +82,11 @@
       "body_tw": "點擊後，右側工作台將展開「3×3 九宮格工具箱」和「目前手筆記」卡片：支援手動擺黑白子、拖曳連擺、標△○□×標籤、評註、改手數、鏡像旋轉、匯出 PNG 和收進死活道場。"
     },
     "coach": {
-      "title_zh": "AI 讲棋面板",
+      "title_zh": "智能讲棋",
       "body_zh": "打开智能围棋讲解面板，基于引擎客观数据为当前手、候选着法、死活题或整局生成自然语言解说。",
-      "title_en": "AI Go Coach",
+      "title_en": "Smart Coach",
       "body_en": "Open the AI Coach panel to generate natural-language explanations grounded in engine data.",
-      "title_tw": "AI 講棋面板",
+      "title_tw": "智能講棋",
       "body_tw": "開啟智慧圍棋講解面板，依據引擎客觀數據為目前手、候選著法、死活題或整局生成自然語言解說。"
     },
     "refresh_engine": {
@@ -106,12 +106,12 @@
       "body_tw": "「下棋」支援人機對弈、教學模式與讀秒；「分析」用於復盤研究與自由拆譜。"
     },
     "engine_menu": {
-      "title_zh": "引擎与全部功能",
-      "body_zh": "汇集引擎/AI/教学/读秒/讲棋/快捷键设置、道场、教室、定式、段位赛、迷你评估盘、引擎日志、方案切换与新手引导。",
-      "title_en": "Engine & Tools Menu",
-      "body_en": "Access all settings, Dojo, Classroom, Joseki, Rating, Mini Eval Board, logs, engine profiles, and onboarding.",
-      "title_tw": "引擎與全部功能",
-      "body_tw": "匯集引擎/AI/教學/讀秒/講棋/快捷鍵設定、道場、教室、定式、段位賽、迷你評估盤、引擎日誌、方案切換與新手引導。"
+      "title_zh": "设置与引擎",
+      "body_zh": "打开引擎与通用、棋力与风格、指导与分析、用时、讲棋与诊断、快捷键与贡献设置，切换引擎方案，终局点目，查看引擎日志，以及重启/刷新/卸载 KataGo。",
+      "title_en": "Settings & Engine",
+      "body_en": "Open Engine & General, Strength & Style, Teaching & Analysis, Timer, Coach & Diagnostics, Shortcuts and Contribute settings, switch engine profiles, run terminal score, view logs, or restart/unload KataGo.",
+      "title_tw": "設定與引擎",
+      "body_tw": "開啟引擎與通用、棋力與風格、指導與分析、用時、講棋與診斷、快捷鍵與貢獻設定，切換引擎方案，終局點目，檢視引擎日誌，以及重啟/重新整理/卸載 KataGo。"
     },
     "sound": {
       "title_zh": "落子音效开关",
@@ -147,11 +147,11 @@
     },
     "engine_badge": {
       "title_zh": "引擎状态指示",
-      "body_zh": "显示 KataGo 当前状态（未启动 / 就绪 / 分析中 / 排队数）。未启动或报错时点击可直接打开引擎设置。",
+      "body_zh": "显示 KataGo 当前状态（未启动 / 就绪 / 分析中 / 排队数）。未启动或报错时点击打开引擎设置，就绪时点击立即刷新分析。",
       "title_en": "Engine Status",
-      "body_en": "Shows whether KataGo is stopped, ready, or analyzing. Click when stopped/error to open Engine Settings.",
+      "body_en": "Shows whether KataGo is stopped, ready, or analyzing. Click when stopped/error to open Engine Settings, or click when ready to refresh analysis.",
       "title_tw": "引擎狀態指示",
-      "body_tw": "顯示 KataGo 目前狀態（未啟動 / 就緒 / 分析中 / 排隊數）。未啟動或報錯時點擊可直接開啟引擎設定。"
+      "body_tw": "顯示 KataGo 目前狀態（未啟動 / 就緒 / 分析中 / 排隊數）。未啟動或報錯時點擊開啟引擎設定，就緒時點擊立即重新整理分析。"
     },
     "pb_pass": {
       "title_zh": "虚着（停一手）",
@@ -243,11 +243,11 @@
     },
     "pb_move_numbers": {
       "title_zh": "手数显示切换",
-      "body_zh": "点击在「关闭 → 近 10 手 → 全部手数」之间循环切换并记住偏好；也可按快捷键 M。",
+      "body_zh": "左键在「关闭 → 近 10 手 → 全部手数」间循环；点右侧 ▴ 或右键展开全部 6 种手数模式。快捷键：M。",
       "title_en": "Move Numbers",
-      "body_en": "Cycle through Off -> Last 10 -> All move numbers (saved automatically). Shortcut: M.",
+      "body_en": "Left-click cycles Off → Last 10 → All; click ▴ or right-click to open all 6 move-number modes. Shortcut: M.",
       "title_tw": "手數顯示切換",
-      "body_tw": "點擊在「關閉 → 近 10 手 → 全部手數」之間循環切換並記住偏好；也可按快捷鍵 M。"
+      "body_tw": "左鍵在「關閉 → 近 10 手 → 全部手數」間循環；點右側 ▴ 或右鍵展開全部 6 種手數模式。快捷鍵：M。"
     },
     "pb_resign": {
       "title_zh": "认输",
@@ -291,11 +291,27 @@
     },
     "studio_tabs": {
       "title_zh": "信息 / 候选 / 讲棋 / 定式 / 批注",
-      "body_zh": "切换查看当前手分析详情、AI 候选表、AI 讲棋、实时定式匹配及棋谱批注。",
+      "body_zh": "切换查看当前手分析详情、候选表、智能讲棋、实时定式匹配及棋谱批注。",
       "title_en": "Info & Analysis Tabs",
-      "body_en": "Switch between analysis details, candidate table, AI Coach, joseki matching, and SGF notes.",
+      "body_en": "Switch between analysis details, candidate table, Smart Coach, joseki matching, and SGF notes.",
       "title_tw": "資訊 / 候選 / 講棋 / 定式 / 批註",
-      "body_tw": "切換查看目前手分析詳情、AI 候選表、AI 講棋、即時定式匹配及棋譜批註。"
+      "body_tw": "切換查看目前手分析詳情、候選表、智能講棋、即時定式匹配及棋譜批註。"
+    },
+    "display_menu": {
+      "title_zh": "显示与叠加菜单",
+      "body_zh": "集中开关 5 项盘面分析叠加、切换棋盘主题与迷你评估盘、开启一色棋/盲棋记忆模式，并设置手数显示。",
+      "title_en": "Display & Overlays",
+      "body_en": "Toggle all 5 board overlays, switch board themes or Mini Eval Board, choose one-color/blindfold memory display, and adjust move numbers.",
+      "title_tw": "顯示與疊加選單",
+      "body_tw": "集中開關 5 項盤面分析疊加、切換棋盤主題與迷你評估盤、開啟一色棋/盲棋記憶模式，並設定手數顯示。"
+    },
+    "guess": {
+      "title_zh": "猜棋模式",
+      "body_zh": "隐藏胜率与候选剧透，猜出棋谱下一手；支持冷暖距离反馈、连对计数与区域提示。",
+      "title_en": "Guess the Move",
+      "body_en": "Hide analysis spoilers and guess the recorded next move with warm/cold distance feedback, streak tracking, and region hints.",
+      "title_tw": "猜棋模式",
+      "body_tw": "隱藏勝率與候選劇透，猜出棋譜下一手；支援冷暖距離回饋、連對計數與區域提示。"
     }
   },
   "steps": [
@@ -306,15 +322,15 @@
       "badge_zh": "新手引导",
       "title_zh": "欢迎使用 烂柯棋道",
       "body_zh": "只需约 1 分钟，带你快速认识主界面核心按钮、棋谱编辑工具箱、复盘工具与悬停提示。你随时可以点击「跳过引导」或按 Esc 退出。",
-      "tip_zh": "提示：之后任意时刻都可以从左上角「菜单 → 新手引导」或右上角「引擎 → 新手引导」重新打开；将配置文件 ~/.lanke/onboarding.json 放于本地即可免改代码自定义文案和步骤。",
+      "tip_zh": "提示：之后任意时刻都可以从左上角「菜单 → 新手引导」或右上角「设置 → 新手引导」重新打开；将配置文件 ~/.lanke/onboarding.json 放于本地即可免改代码自定义文案和步骤。",
       "badge_en": "Onboarding",
       "title_en": "Welcome to LanKe",
       "body_en": "Take a quick 1-minute tour of the main controls, Edit Mode toolbox, review tools, and hover tips. You can skip anytime or press Esc.",
-      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour. Drop a custom onboarding.json in ~/.lanke/ to edit steps or tooltips with zero code changes.",
+      "tip_en": "Tip: Restart anytime via Menu -> Onboarding Tour or Settings -> Onboarding Tour. Drop a custom onboarding.json in ~/.lanke/ to customize steps or tooltips.",
       "badge_tw": "新手引導",
       "title_tw": "歡迎使用 爛柯棋道",
       "body_tw": "只需約 1 分鐘，帶你快速認識主介面核心按鈕、棋譜編輯工具箱、復盤工具與懸停提示。你隨時可以點擊「跳過引導」或按 Esc 退出。",
-      "tip_tw": "提示：之後任意時刻都可以從左上角「選單 → 新手引導」或右上角「引擎 → 新手引導」重新開啟；將設定檔 ~/.lanke/onboarding.json 放於本機即可免改程式碼自訂文案與步驟。"
+      "tip_tw": "提示：之後任意時刻都可以從左上角「選單 → 新手引導」或右上角「設定 → 新手引導」重新開啟；將設定檔 ~/.lanke/onboarding.json 放於本機即可免改程式碼自訂文案與步驟。"
     },
     {
       "id": "menu",
@@ -339,15 +355,15 @@
       "placement": "below",
       "badge_zh": "盘面叠加",
       "title_zh": "五项实时分析叠加开关",
-      "body_zh": "从左到右分别是：下一手分支虚影、失误圆点、最佳选点气泡、直觉选点热图（Policy）、形势判断领地热图。鼠标悬停任意选项都会显示详细说明。",
+      "body_zh": "点开「显示」可集中切换 5 项实时叠加、棋盘主题、迷你评估盘、一色/盲棋与手数；宽屏下还直接保留高频的「最佳选点」与「形势判断」快捷勾选。",
       "tip_zh": "开启「直觉选点」时会自动暂时隐藏「最佳选点」气泡，避免画面重叠。",
       "badge_en": "Overlays",
       "title_en": "Five Live Board Overlays",
-      "body_en": "Toggle child branches, eval dots, top candidate bubbles, policy intuition heatmap, and territory ownership. Hover any item for details.",
+      "body_en": "Open Display to toggle all 5 overlays, board themes, Mini Eval Board, memory modes, and move numbers. Wide windows also keep Top Moves and Territory right beside it.",
       "tip_en": "Enabling Policy temporarily hides candidate bubbles to keep the board readable.",
       "badge_tw": "盤面疊加",
       "title_tw": "五項即時分析疊加開關",
-      "body_tw": "從左到右分別是：下一手分支虛影、失誤圓點、最佳選點氣泡、直覺選點熱圖（Policy）、形勢判斷領地熱圖。滑鼠懸停任意選項都會顯示詳細說明。",
+      "body_tw": "點開「顯示」可集中切換 5 項即時疊加、棋盤主題、迷你評估盤、一色/盲棋與手數；寬螢幕下還直接保留高頻的「最佳選點」與「形勢判斷」快捷勾選。",
       "tip_tw": "開啟「直覺選點」時會自動暫時隱藏「最佳選點」氣泡，避免畫面重疊。"
     },
     {
@@ -403,36 +419,36 @@
     },
     {
       "id": "coach",
-      "anchor": "coach",
-      "placement": "below",
-      "badge_zh": "AI 讲棋",
+      "anchor": "studio_tabs",
+      "placement": "left",
+      "badge_zh": "智能讲棋",
       "title_zh": "自然语言智能解说",
-      "body_zh": "点击「讲棋」打开解说面板，结合 KataGo 客观分析数据为当前手、推荐变化、死活题或整局生成中文复盘讲解。",
-      "tip_zh": "支持接入本地 llama-server 或任意 OpenAI 兼容接口（在菜单 → 讲棋设置中配置）。",
-      "badge_en": "AI Coach",
+      "body_zh": "在右侧工作台切换到「讲棋」页签（或按 F4 / 从左上角菜单打开独立讲棋抽屉），即可结合 KataGo 客观分析数据生成自然语言复盘讲解。",
+      "tip_zh": "支持接入本地 llama-server 或任意 OpenAI 兼容接口（在「讲棋与诊断」中配置）。",
+      "badge_en": "Smart Coach",
       "title_en": "Natural-Language Commentary",
-      "body_en": "Open the AI Coach panel to generate explanations grounded in KataGo evaluation for moves, variations, puzzles, or full games.",
-      "tip_en": "Supports local llama-server or any OpenAI-compatible API in Coach Settings.",
-      "badge_tw": "AI 講棋",
+      "body_en": "Switch to the Coach tab in the right Studio panel (or press F4 / Menu -> AI Go Coach) for KataGo-grounded natural-language commentary on moves, picks, puzzles, or full games.",
+      "tip_en": "Supports local llama-server or any OpenAI-compatible API in Coach & Diagnostics.",
+      "badge_tw": "智能講棋",
       "title_tw": "自然語言智慧解說",
-      "body_tw": "點擊「講棋」開啟解說面板，結合 KataGo 客觀分析數據為目前手、推薦變化、死活題或整局生成中文復盤講解。",
-      "tip_tw": "支援接入本機 llama-server 或任意 OpenAI 相容介面（在選單 → 講棋設定中配置）。"
+      "body_tw": "在右側工作台切換到「講棋」頁籤（或按 F4 / 從左上角選單開啟獨立講棋抽屜），即可結合 KataGo 客觀分析數據生成自然語言復盤講解。",
+      "tip_tw": "支援接入本機 llama-server 或任意 OpenAI 相容介面（在「講棋與診斷」中配置）。"
     },
     {
       "id": "mode_engine",
       "anchor": "mode_switch",
       "placement": "below",
       "badge_zh": "模式与引擎",
-      "title_zh": "切换下棋/分析与引擎菜单",
-      "body_zh": "「下棋 / 分析」随时在人机对弈与复盘研究间切换；旁边的「引擎」菜单汇集了全部设置弹窗、迷你评估盘、引擎日志和多引擎方案切换。",
+      "title_zh": "切换下棋/分析与设置菜单",
+      "body_zh": "「下棋 / 分析」随时在人机对弈与复盘研究间切换；旁边的「设置」菜单集中了全部参数设置、多引擎方案、终局点目、引擎日志与重启/卸载控制。",
       "tip_zh": "当最右侧状态徽标显示「引擎未启动」时，直接点击它即可打开引擎配置。",
       "badge_en": "Mode & Engine",
-      "title_en": "Play/Analyze & All Settings",
-      "body_en": "Switch between Play and Analyze anytime. The Engine menu gathers all settings, Mini Eval Board, logs, and engine profiles.",
+      "title_en": "Play/Analyze & Settings Menu",
+      "body_en": "Switch between Play and Analyze anytime. The Settings menu gathers configuration dialogs, engine profiles, terminal score, logs, and restart/unload controls.",
       "tip_en": "Click the status badge on the far right whenever the engine is stopped to configure KataGo.",
       "badge_tw": "模式與引擎",
-      "title_tw": "切換下棋/分析與引擎選單",
-      "body_tw": "「下棋 / 分析」隨時在人機對弈與復盤研究間切換；旁邊的「引擎」選單匯集了全部設定彈窗、迷你評估盤、引擎日誌和多引擎方案切換。",
+      "title_tw": "切換下棋/分析與設定選單",
+      "body_tw": "「下棋 / 分析」隨時在人機對弈與復盤研究間切換；旁邊的「設定」選單集中了全部參數設定、多引擎方案、終局點目、引擎日誌與重啟/卸載控制。",
       "tip_tw": "當最右側狀態徽章顯示「引擎未啟動」時，直接點擊它即可開啟引擎設定。"
     },
     {
@@ -458,15 +474,15 @@
       "placement": "above",
       "badge_zh": "打谱控制",
       "title_zh": "底部打谱与失误跳转栏",
-      "body_zh": "包含虚着、上/下一失误、首手/尾手、前后 1/10 手、让 AI 落子、视图旋转、手数显示切换（关/近10手/全部）与认输，最右侧显示当前手数 / 总手数。进入编辑模式后会自动切换为编辑快切栏。",
+      "body_zh": "包含虚着、上/下一失误、首手/尾手、前后 1/10 手、自动打谱、让 AI 落子、旋转图标与手数切换；「认输」仅在下棋模式显示（分析模式下收进左上角菜单防误触）。",
       "tip_zh": "在棋盘上滚动鼠标滚轮也能快速前进/后退，←/→ 方向键导航，M 键快速开关手数。",
       "badge_en": "Playback Bar",
       "title_en": "Navigation & Mistake Jumping",
-      "body_en": "Pass, jump between mistakes, step 1/10 moves, trigger AI Move, rotate view, cycle move numbers (Off/Last 10/All), and resign. Switches to quick B/W tools during Edit Mode.",
+      "body_en": "Pass, jump between mistakes, step 1/10 moves, trigger AI Move, rotate view, and cycle move numbers. Resign appears here during Play mode (always available in Menu).",
       "tip_en": "Scroll the wheel or use Left/Right arrows to navigate, and press M to toggle move numbers.",
       "badge_tw": "打譜控制",
       "title_tw": "底部打譜與失誤跳轉欄",
-      "body_tw": "包含虛著、上/下一失誤、首手/尾手、前後 1/10 手、讓 AI 落子、視圖旋轉、手數顯示切換（關/近10手/全部）與認輸，最右側顯示目前手數 / 總手數。進入編輯模式後會自動切換為編輯快切欄。",
+      "body_tw": "包含虛著、上/下一失誤、首手/尾手、前後 1/10 手、自動打譜、讓 AI 落子、旋轉圖示與手數切換；「認輸」僅在下棋模式顯示（分析模式下收進左上角選單防誤觸）。",
       "tip_tw": "在棋盤上滾動滑鼠滾輪也能快速前進/後退，←/→ 方向鍵導航，M 鍵快速開關手數。"
     },
     {

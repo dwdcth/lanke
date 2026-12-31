@@ -3514,7 +3514,7 @@ fn visual_55_stage3_pro_replay() {
         let mut ctrl = build_midgame_controller();
         ctrl.config.general.lang = "zh-CN".into();
         ctrl.dispatch(UserAction::SetBoardDisplayMode(BoardDisplayMode::OneColorBlack));
-        ctrl.dispatch(UserAction::SetMoveNumberMode {
+        ctrl.dispatch(crate::actions::UserAction::SetMoveNumberMode {
             show: true,
             mode: MoveNumberMode::FromBranch,
         });
@@ -3750,5 +3750,406 @@ fn visual_57_candidate_3line_and_teacher_shortcuts() {
             800,
             &pixels,
         );
+    }
+}
+
+#[test]
+fn visual_58_menu_layout_reorg() {
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).expect("create visual-review dir");
+
+    // 58a: Display dropdown (light, zh-CN) showing 4 labeled groups.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let (_mean, stddev, distinct, pixels) =
+            render_click_open(&mut app, false, |a| a.ui.display_menu_rect);
+        write_png(&out_dir.join("58a_menu_display_zh.png"), 1360, 860, &pixels);
+        assert!(stddev > 10.0 && distinct > 1000);
+    }
+
+    // 58b: Clean Settings/Engine dropdown (dark, zh-CN) with zero duplicated study modules.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, true);
+        let (_mean, stddev, distinct, pixels) =
+            render_click_open(&mut app, true, |a| a.ui.settings_menu_rect);
+        write_png(&out_dir.join("58b_menu_settings_dark.png"), 1360, 860, &pixels);
+        assert!(stddev > 10.0 && distinct > 1000);
+    }
+
+    // 58c: Narrow 1024x700 English layout verifying wrapped top bar & compact playback bar.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "en".into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1024.0, 700.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        assert!(pixels.iter().any(|&p| p != pixels[0]));
+        write_png(
+            &out_dir.join("58c_topbar_narrow_1024_en.png"),
+            1024,
+            700,
+            &pixels,
+        );
+    }
+
+    // 58d: Studio panel with Graph collapsed and Moves tab pinned `.h_fill()` to bottom.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.config.ui_state.extra.insert(
+            "panels".into(),
+            serde_json::json!({
+                "graph_panel": ["closed", {"score": true, "winrate": true, "points": false}],
+                "stats_panel": ["open", {}],
+                "notes_panel": ["open", {"info-details": false}]
+            }),
+        );
+        let mut app = studio_app(ctrl, false);
+        app.ui.set_info_tab_index(5);
+        let (_mean, stddev, distinct, pixels) = render(&mut app, false);
+        write_png(
+            &out_dir.join("58d_studio_pinned_tabs_zh.png"),
+            1360,
+            860,
+            &pixels,
+        );
+        assert!(stddev > 10.0 && distinct > 1000);
+    }
+
+    // 58e: Playback bar split button [手数][▴] upward pull-up menu (6 modes).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.dispatch(crate::actions::UserAction::SetMoveNumberMode {
+            show: true,
+            mode: crate::actions::MoveNumberMode::Last(10),
+        });
+        let mut app = studio_app(ctrl, false);
+        let (_mean, stddev, distinct, pixels) =
+            render_click_open(&mut app, false, |a| a.ui.move_numbers_menu_rect);
+        write_png(
+            &out_dir.join("58e_playback_move_numbers_pullup_zh.png"),
+            1360,
+            860,
+            &pixels,
+        );
+        assert!(stddev > 10.0 && distinct > 1000);
+    }
+
+    // 58f: TopCenter Toast below top bar + Guess Mode HUD after starting Guess Mode at end of line.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut end = ctrl.game.current;
+        while let Some(&first) = ctrl.game.tree.ordered_children(end).first() {
+            end = first;
+        }
+        let _ = ctrl.game.set_current_node(end);
+        ctrl.after_board_change();
+        ctrl.dispatch(crate::actions::UserAction::StartGuessMode(
+            crate::controller::GuessSide::Both,
+        ));
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        ctx.frame(&mut target, &mut app);
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        assert!(pixels.iter().any(|&p| p != pixels[0]));
+        write_png(
+            &out_dir.join("58f_guess_rewind_toast_zh.png"),
+            1360,
+            860,
+            &pixels,
+        );
+    }
+
+    // 58g: Empty brand-new game showing the muted non-interactive scrubber track.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let (_mean, stddev, distinct, pixels) = render(&mut app, false);
+        write_png(
+            &out_dir.join("58g_empty_game_stable_bar_zh.png"),
+            1360,
+            860,
+            &pixels,
+        );
+        assert!(stddev > 10.0 && distinct > 1000);
+    }
+
+    // 58h: Compact 640x560 ZH midgame (auto-collapsed sidebar, 2-row top bar & playback bar).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(640.0, 560.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        assert!(pixels.iter().any(|&p| p != pixels[0]));
+        write_png(&out_dir.join("58h_compact_640x560_zh.png"), 640, 560, &pixels);
+    }
+
+    // 58i: Compact 640x560 ZH with slide-over Studio panel opened via top-bar button.
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(640.0, 560.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..2 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let r = app.ui.compact_studio_btn_rect;
+        assert!(r.w > 1.0 && r.h > 1.0, "compact studio toggle must be laid out: {r:?}");
+        ctx.input.pointer = Some((r.x + r.w * 0.5, r.y + r.h * 0.5));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.input.released = false;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = false;
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        assert!(pixels.iter().any(|&p| p != pixels[0]));
+        write_png(
+            &out_dir.join("58i_compact_640x560_studio_sheet_zh.png"),
+            640,
+            560,
+            &pixels,
+        );
+    }
+
+    // 58j: Compact 640x560 ZH with New Game dialog open (verifies dynamic max_h & visible footer).
+    {
+        let mut ctrl = build_midgame_controller();
+        ctrl.config.general.lang = "zh-CN".into();
+        let mut app = studio_app(ctrl, false);
+        app.ui.modals.request(crate::views::modals::ModalId::NewGame);
+        let mut target = Offscreen::new(640.0, 560.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let pixels = target.snapshot().pixels.to_vec();
+        assert!(pixels.iter().any(|&p| p != pixels[0]));
+        write_png(
+            &out_dir.join("58j_compact_640x560_dialog_zh.png"),
+            640,
+            560,
+            &pixels,
+        );
+    }
+}
+
+#[test]
+fn board_rect_is_invariant_across_moves_and_modes() {
+    use crate::actions::UserAction;
+    use crate::controller::GuessSide;
+    use kata_core::{Color, Coord};
+    use kata_engine::EngineStatus;
+
+    let min_check_app = studio_app(AppController::new(kata_core::Config::default()), false);
+    assert_eq!(
+        min_check_app.main_window_options().min_size,
+        Some((crate::app::MIN_WINDOW_W, crate::app::MIN_WINDOW_H))
+    );
+
+    let assert_same = |label: &str, vp: &str, base: cpui::Rect, cur: cpui::Rect| {
+        assert!(
+            (cur.x - base.x).abs() < 0.1
+                && (cur.y - base.y).abs() < 0.1
+                && (cur.w - base.w).abs() < 0.1
+                && (cur.h - base.h).abs() < 0.1,
+            "[{vp}] board rect drifted at '{label}': base={base:?}, cur={cur:?}"
+        );
+    };
+
+    for (w, h, lang) in [
+        (1360.0_f32, 860.0_f32, "zh-CN"),
+        (1280.0_f32, 800.0_f32, "zh-CN"),
+        (1280.0_f32, 800.0_f32, "en"),
+        (1024.0_f32, 700.0_f32, "en"),
+        (960.0_f32, 640.0_f32, "zh-CN"),
+        (960.0_f32, 640.0_f32, "en"),
+        (640.0_f32, 560.0_f32, "zh-CN"),
+        (640.0_f32, 560.0_f32, "en"),
+        (1280.0_f32, 800.0_f32, "de"),
+        (1024.0_f32, 700.0_f32, "de"),
+        (640.0_f32, 560.0_f32, "de"),
+        (1024.0_f32, 700.0_f32, "ru"),
+        (640.0_f32, 560.0_f32, "ru"),
+    ] {
+        let vp = format!("{w}x{h} {lang}");
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = lang.into();
+        let mut app = studio_app(ctrl, false);
+        let mut target = Offscreen::new(w, h, 1.0).expect("offscreen");
+        let mut ctx = Context::new(build_theme(false, 0x0D9488));
+
+        let mut settle = |a: &mut KataApp| {
+            for _ in 0..3 {
+                ctx.frame(&mut target, a);
+            }
+            a.ui.board.rect
+        };
+
+        let base = settle(&mut app);
+        assert!(
+            base.w > 200.0 && base.h > 200.0,
+            "[{vp}] invalid base rect: {base:?}"
+        );
+
+        // Empty -> 1st move (scrubber track activates)
+        app.controller
+            .dispatch(UserAction::PlayIntersection(Coord::new(3, 3)));
+        assert_same("move 1", &vp, base, settle(&mut app));
+
+        // 4 more moves
+        for (x, y) in [(15, 3), (15, 15), (3, 15), (9, 9)] {
+            app.controller
+                .dispatch(UserAction::PlayIntersection(Coord::new(x, y)));
+        }
+        assert_same("move 5", &vp, base, settle(&mut app));
+
+        // Play / Analyze mode toggle (Resign button appears)
+        app.controller.dispatch(UserAction::ToggleMode);
+        assert_same("play mode", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::ToggleMode);
+        assert_same("analyze mode", &vp, base, settle(&mut app));
+
+        // Guess Mode enter -> wrong guess -> exit
+        app.controller
+            .dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        assert_same("guess enter", &vp, base, settle(&mut app));
+        app.controller
+            .dispatch(UserAction::SubmitGuessMove(Coord::new(10, 10)));
+        assert_same("guess wrong", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::StopGuessMode);
+        assert_same("guess exit", &vp, base, settle(&mut app));
+
+        // Draft Mode enter -> exit
+        app.controller.dispatch(UserAction::ToggleDraftMode);
+        assert_same("draft enter", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::ToggleDraftMode);
+        assert_same("draft exit", &vp, base, settle(&mut app));
+
+        // Edit Mode enter -> exit
+        app.controller.dispatch(UserAction::SetEditMode(true));
+        assert_same("edit enter", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::SetEditMode(false));
+        assert_same("edit exit", &vp, base, settle(&mut app));
+
+        // Joseki Explore enter -> exit
+        app.controller.dispatch(UserAction::ExploreJosekiOpening {
+            family: "星位".into(),
+            label: "小飞挂".into(),
+            moves: vec![
+                (Coord::new(15, 15), Color::Black),
+                (Coord::new(13, 16), Color::White),
+            ],
+        });
+        assert_same("joseki explore enter", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::StopJosekiExplore);
+        assert_same("joseki explore exit", &vp, base, settle(&mut app));
+
+        // Assessment Exam enter -> exit
+        app.controller
+            .dispatch(UserAction::StartAdaptiveAssessment {
+                start_kyu: 5.0,
+                question_count: 6,
+            });
+        assert_same("exam enter", &vp, base, settle(&mut app));
+        app.controller.dispatch(UserAction::ExitAssessmentExam);
+        assert_same("exam exit", &vp, base, settle(&mut app));
+
+        // Dojo board mode (only if a problem activated)
+        app.controller.dispatch(UserAction::SetDojoBoardMode(true));
+        if app.controller.dojo.board_mode {
+            assert_same("dojo enter", &vp, base, settle(&mut app));
+            app.controller.dispatch(UserAction::SetDojoBoardMode(false));
+            assert_same("dojo exit", &vp, base, settle(&mut app));
+        }
+
+        // Move numbers cycling + move jump editor + active engine stress case
+        for i in 0..3 {
+            app.controller.dispatch(UserAction::CycleMoveNumbers);
+            assert_same(&format!("cycle mn {i}"), &vp, base, settle(&mut app));
+        }
+        app.ui.move_jump_editing = true;
+        app.ui.move_jump_draft = "3".into();
+        assert_same("move jump editing", &vp, base, settle(&mut app));
+        app.ui.move_jump_editing = false;
+
+        // Stress case: Draft + Hint 2/3 + Engine Ready + queue 12 simultaneously
+        app.controller.dispatch(UserAction::ToggleDraftMode);
+        app.controller.hint.tier = 2;
+        app.controller.engine_status = EngineStatus::Ready;
+        app.controller.queries_remaining = 12;
+        assert_same("stress draft+hint+analyzing", &vp, base, settle(&mut app));
+        app.controller.hint.tier = 0;
+        app.controller.engine_status = EngineStatus::Stopped;
+        app.controller.queries_remaining = 0;
+        app.controller.dispatch(UserAction::ToggleDraftMode);
+        assert_same("stress cleared", &vp, base, settle(&mut app));
+        drop(settle);
+
+        // Verify compact slide-over Studio sheet opens cleanly with 0px board drift
+        // and auto-closes when widening past COMPACT_SIDEBAR_BREAKPOINT.
+        if w < crate::app::COMPACT_SIDEBAR_BREAKPOINT {
+            let r = app.ui.compact_studio_btn_rect;
+            assert!(
+                r.w > 1.0 && r.h > 1.0,
+                "[{vp}] compact studio button must be laid out"
+            );
+            ctx.input.pointer = Some((r.x + r.w * 0.5, r.y + r.h * 0.5));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.input.released = false;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.pressed = false;
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.released = false;
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut app);
+            }
+            assert_same("compact studio sheet open", &vp, base, app.ui.board.rect);
+            assert!(
+                !app.controller.ui_modal_open,
+                "[{vp}] compact studio drawer must NOT pause clocks/replay via ui_modal_open"
+            );
+
+            let mut wide_target = Offscreen::new(960.0, 640.0, 1.0).expect("offscreen");
+            for _ in 0..3 {
+                ctx.frame(&mut wide_target, &mut app);
+            }
+            assert!(
+                app.ui.compact_studio_btn_rect.w == 0.0,
+                "[{vp}] compact studio toggle should hide when widened to 960x640"
+            );
+        }
     }
 }

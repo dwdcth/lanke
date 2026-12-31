@@ -18,6 +18,12 @@ use crate::views::graph::GraphState;
 use crate::views::modals::{MODAL_IDS, ModalState};
 use crate::views::{controls, modals};
 
+/// OS-enforced minimum window dimensions (Option B: supports half-screen & compact replay).
+pub const MIN_WINDOW_W: f32 = 640.0;
+pub const MIN_WINDOW_H: f32 = 560.0;
+/// Below this logical width, the right studio panel collapses into a slide-over sheet.
+pub const COMPACT_SIDEBAR_BREAKPOINT: f32 = 900.0;
+
 /// File dialog keys (polled unconditionally at the top of every frame).
 const FD_SGF_OPEN: &str = "sgf-open";
 const FD_SGF_SAVE: &str = "sgf-save";
@@ -59,7 +65,12 @@ pub struct AppUiState {
     pub candidate_selected: Option<usize>,
     /// Trigger button rects cached for headless menu visual tests.
     pub file_menu_rect: Rect,
+    pub display_menu_rect: Rect,
     pub analysis_menu_rect: Rect,
+    pub settings_menu_rect: Rect,
+    pub move_numbers_menu_rect: Rect,
+    pub compact_studio_btn_rect: Rect,
+    pub popup_menu_open: bool,
     /// Zen mode (F12 / backtick): 0 normal, 1 hide right sidebar, 2 board only.
     pub zen_mode: u8,
     /// Phase D: inline player-card name edit state.
@@ -144,7 +155,12 @@ impl AppUiState {
             onboarding_anchors: std::collections::HashMap::new(),
             candidate_selected: None,
             file_menu_rect: Rect::default(),
+            display_menu_rect: Rect::default(),
             analysis_menu_rect: Rect::default(),
+            settings_menu_rect: Rect::default(),
+            move_numbers_menu_rect: Rect::default(),
+            compact_studio_btn_rect: Rect::default(),
+            popup_menu_open: false,
             zen_mode: 0,
             editing_player: None,
             player_name_draft: String::new(),
@@ -479,8 +495,9 @@ impl KataApp {
     /// entries), else the default 1360x860.
     pub fn main_window_options(&self) -> Options {
         let lang = self.controller.config.general.parsed_lang();
-        let mut options =
-            Options::new(Self::app_window_title(lang)).app_id(crate::desktop_shortcut::APP_ID);
+        let mut options = Options::new(Self::app_window_title(lang))
+            .app_id(crate::desktop_shortcut::APP_ID)
+            .min_size(MIN_WINDOW_W, MIN_WINDOW_H);
         if let Some(icon) = Self::load_app_icon_bitmap() {
             options = options.icon(icon);
         }
@@ -489,7 +506,10 @@ impl KataApp {
             && size.len() == 2
             && size.iter().all(|&v| (400..=8192).contains(&v))
         {
-            options = options.size(size[0], size[1]);
+            options = options.size(
+                size[0].max(MIN_WINDOW_W as u32),
+                size[1].max(MIN_WINDOW_H as u32),
+            );
         } else {
             options = options.size(1360, 860);
         }
@@ -2580,7 +2600,20 @@ impl App for KataApp {
                 AppMsg::Engine { epoch, event } => {
                     self.controller.handle_engine_event_for_epoch(epoch, event);
                 }
-                AppMsg::Toast { message, .. } => self.controller.status_message = message,
+                AppMsg::Toast { message, is_error } => {
+                    self.controller.status_message = message.clone();
+                    self.controller.push_toast(crate::controller::ControllerToast {
+                        key: None,
+                        title: message,
+                        description: None,
+                        tone: if is_error {
+                            crate::controller::ToastTone::Danger
+                        } else {
+                            crate::controller::ToastTone::Info
+                        },
+                        duration_secs: Some(4),
+                    });
+                }
                 AppMsg::DownloadProgress(progress) => {
                     self.ui.modals.settings.download.progress = Some(progress);
                 }
@@ -2990,6 +3023,11 @@ impl App for KataApp {
         ui.set_title(Self::app_window_title(
             self.controller.config.general.parsed_lang(),
         ));
+        ui.set_toast_position(cpui::ToastPosition::TopCenter);
+        ui.set_toast_insets(cpui::Edges {
+            top: 48.0,
+            ..cpui::Edges::default()
+        });
 
         // Track the client size for the `restoresize` write-back on close.
         self.window_px = Some(ui.window_size());
@@ -3013,8 +3051,14 @@ impl App for KataApp {
                 });
         }
 
-        // 3. Escape guard: record modal state BEFORE rendering them.
+        // 3. Escape guard: record modal and open popup menu state BEFORE rendering.
         let modal_was_open = MODAL_IDS.iter().any(|id| ui.is_dialog_open(*id));
+        let blocking_modal_open = MODAL_IDS
+            .iter()
+            .any(|&id| id != modals::DLG_COMPACT_STUDIO && ui.is_dialog_open(id));
+        let popup_menu_was_open = self.ui.popup_menu_open || self.ui.tree.context_menu_open;
+        self.ui.popup_menu_open = false;
+        self.ui.tree.context_menu_open = false;
 
         // Open the one-time desktop shortcut prompt only after onboarding finishes
         // and no other modal is active.
@@ -3027,13 +3071,20 @@ impl App for KataApp {
             self.ui.modals.request(modals::ModalId::DesktopShortcut);
         }
 
-        // 4. Global shortcuts (skipped while a modal is open / typing).
-        crate::shortcuts::handle(ui, &mut self.controller, &mut self.ui, modal_was_open);
+        // 4. Global shortcuts (skipped while a modal/menu is open / typing).
+        crate::shortcuts::handle(
+            ui,
+            &mut self.controller,
+            &mut self.ui,
+            modal_was_open || popup_menu_was_open,
+        );
 
         // Sync modal state before ticking clocks/PV animations so opening a
-        // sheet/dialog or onboarding tour immediately pauses play clocks and countdown beeps.
+        // blocking sheet/dialog or onboarding tour immediately pauses play clocks
+        // and countdown beeps (the compact <900px studio drawer replaces the
+        // always-visible right panel, so it must NOT pause clocks or replay).
         self.controller.ui_modal_open =
-            modal_was_open || self.ui.modals.has_pending() || self.controller.onboarding.active;
+            blocking_modal_open || self.ui.modals.has_pending() || self.controller.onboarding.active;
 
         // 5. Clocks + PV animation + contribute spectator advance.
         self.tick(ui);
@@ -3050,6 +3101,11 @@ impl App for KataApp {
         // M9-47 zen mode: 1 hides the right studio panel (board spans the
         // window), 2 reduces to a centered, enlarged board only.
         let zen = self.ui.zen_mode;
+        let win_w = ui.window_size().0;
+        let compact_single_col = win_w < COMPACT_SIDEBAR_BREAKPOINT;
+        if (!compact_single_col || zen != 0) && ui.is_dialog_open(modals::DLG_COMPACT_STUDIO) {
+            ui.close_dialog(modals::DLG_COMPACT_STUDIO);
+        }
         let vm = Arc::new(BoardViewModel::build(&self.controller));
         self.board_vm = Arc::clone(&vm);
         let background = ui.theme().background;
@@ -3061,7 +3117,10 @@ impl App for KataApp {
                 if zen < 2 {
                     controls::top_bar(ui, &mut self.controller, &mut self.ui);
                 }
-                if zen == 0 {
+                if zen == 0 && !compact_single_col {
+                    let effective_sidebar_w =
+                        sidebar_w.clamp(340.0, (win_w - 5.0 - 480.0).clamp(340.0, 480.0));
+                    let left_pane_w = (win_w - effective_sidebar_w - 5.0).max(480.0);
                     ui.resizable(&mut sidebar_w)
                         .size_second()
                         .min(340.0)
@@ -3081,14 +3140,16 @@ impl App for KataApp {
                                     ui,
                                     &mut self.controller,
                                     &mut self.ui,
+                                    left_pane_w,
                                 );
                             });
                         })
                         .second(|ui| {
                             controls::studio::studio_panel(ui, &mut self.controller, &mut self.ui);
                         });
-                } else if zen == 1 {
-                    // Board + playback spanning the whole window.
+                } else if zen == 1 || (zen == 0 && compact_single_col) {
+                    let left_pane_w = win_w;
+                    // Board + playback spanning the whole window (zen 1 or compact < 900px).
                     ui.column().w_fill().h_fill().children(|ui| {
                         crate::views::board::declare(
                             ui,
@@ -3096,7 +3157,12 @@ impl App for KataApp {
                             &vm,
                             &mut self.ui.board,
                         );
-                        controls::playback::playback_bar(ui, &mut self.controller, &mut self.ui);
+                        controls::playback::playback_bar(
+                            ui,
+                            &mut self.controller,
+                            &mut self.ui,
+                            left_pane_w,
+                        );
                     });
                 } else {
                     // Board only, centered and enlarged.
@@ -3150,6 +3216,30 @@ impl App for KataApp {
         self.controller.poll_db_l2_backfill_watchdog();
         self.controller.poll_assessment_watchdog();
         self.flush_pending_sounds();
+        let toasts = self.controller.take_pending_toasts();
+        let had_toasts = !toasts.is_empty();
+        for toast in toasts {
+            let mut t = ui.toast(toast.title);
+            if let Some(desc) = toast.description {
+                t = t.description(desc);
+            }
+            t = match toast.tone {
+                crate::controller::ToastTone::Info => t.primary(),
+                crate::controller::ToastTone::Success => t.success(),
+                crate::controller::ToastTone::Warning => t.warning(),
+                crate::controller::ToastTone::Danger => t.danger(),
+            };
+            if let Some(key) = toast.key {
+                t = t.key(key);
+            }
+            if let Some(secs) = toast.duration_secs {
+                t = t.duration(Duration::from_secs(secs));
+            }
+            drop(t);
+        }
+        if had_toasts {
+            ui.request_repaint();
+        }
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
@@ -3166,8 +3256,8 @@ impl App for KataApp {
         // M10-27: persist the actual window size for `restoresize`.
         if self.controller.config.ui_state.restoresize
             && let Some((w, h)) = self.window_px
-            && w >= 400.0
-            && h >= 400.0
+            && w >= MIN_WINDOW_W
+            && h >= MIN_WINDOW_H
         {
             self.controller.config.ui_state.size = vec![w.round() as u32, h.round() as u32];
         }

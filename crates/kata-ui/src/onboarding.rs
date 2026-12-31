@@ -303,6 +303,7 @@ mod tests {
 
     const KNOWN_ANCHORS: &[&str] = &[
         "menu",
+        "display_menu",
         "overlays",
         "overlay_children",
         "overlay_eval",
@@ -312,6 +313,7 @@ mod tests {
         "analysis_menu",
         "hint",
         "draft",
+        "guess",
         "edit",
         "coach",
         "refresh_engine",

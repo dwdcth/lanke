@@ -76,7 +76,8 @@ pub fn report_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
             // red-green colourblind theme recolors them too.
             let colourblind = ctrl.config.trainer.theme == "theme:red-green-colourblind";
             ui.column().w_fill().gap(8).children(|ui| {
-                ui.scroll().w_fill().max_h(470.0).gap(8).children(|ui| {
+                let body_max_h = super::dialog_scroll_max_h(ui, 470.0, 210.0);
+                ui.scroll().w_fill().max_h(body_max_h).gap(8).children(|ui| {
                     ui.row().gap(12).w_fill().children(|ui| {
                         report_player_card(ui, ctrl, &report.black, kata_core::Color::Black);
                         report_player_card(ui, ctrl, &report.white, kata_core::Color::White);

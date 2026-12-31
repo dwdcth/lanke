@@ -70,7 +70,8 @@ pub fn game_info_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
             let t = ui.theme();
             ui.column().w_fill().gap(8).children(|ui| {
                 let mut submit_save = false;
-                ui.scroll().w_fill().max_h(440.0).gap(8).children(|ui| {
+                let body_max_h = super::dialog_scroll_max_h(ui, 440.0, 180.0);
+                ui.scroll().w_fill().max_h(body_max_h).gap(8).children(|ui| {
                     let draft = &mut state.modals.game_info;
                     ui.container(Style::grid_cols(2).gap(8).w_fill())
                         .children(|ui| {

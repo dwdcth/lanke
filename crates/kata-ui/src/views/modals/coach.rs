@@ -203,7 +203,8 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ui.column().w_fill().gap(8).children(|ui| {
                 // Scrollable body — footer stays pinned outside this scroll.
                 let mut submit_save = false;
-                ui.scroll().w_fill().max_h(560.0).gap(6).children(|ui| {
+                let body_max_h = super::dialog_scroll_max_h(ui, 560.0, 170.0);
+                ui.scroll().w_fill().max_h(body_max_h).gap(6).children(|ui| {
                     // Backend selector: OpenAI-compatible recommended first, LocalLlama fallback.
                     let mut backend = state.modals.coach.backend;
                     let changed = ui.segmented(&mut backend).w_fill().children(|g| {

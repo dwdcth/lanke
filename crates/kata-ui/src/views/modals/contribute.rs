@@ -143,7 +143,8 @@ pub fn contribute_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
             // The full form (3 sections + live status) can exceed the dialog
             // height on small windows: scroll the body, keep the dialog frame.
             let mut submit_start = false;
-            ui.scroll().w_fill().max_h(460.0).gap(10).children(|ui| {
+            let body_max_h = super::dialog_scroll_max_h(ui, 460.0, 180.0);
+            ui.scroll().w_fill().max_h(body_max_h).gap(10).children(|ui| {
                 // --- KataGo binary / config overrides -------------------
                 ui.text(tr_key(lang, "katago settings")).selectable()
                     .text_sm()

@@ -49,12 +49,30 @@ impl AppController {
         // "gui-locked" status).
         if self.contribute.gui_locked() && !allowed_during_contribute(&action) {
             self.set_status_bi("贡献模式已锁定", "Locked while contributing");
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "贡献模式已锁定",
+                "Locked while contributing",
+                None,
+                None,
+                Some(3),
+            );
             return;
         }
         if self.assessment.board_exam_active && blocked_during_dojo_board(&action) {
             self.set_status_bi(
                 "当前处于水平测评作答模式，请先完成或退出测评",
                 "In assessment exam mode; finish or exit exam first",
+            );
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "当前处于水平测评作答模式，请先完成或退出测评",
+                "In assessment exam mode; finish or exit exam first",
+                None,
+                None,
+                Some(3),
             );
             return;
         }
@@ -63,12 +81,30 @@ impl AppController {
                 "当前处于死活道场作答模式，请先退出做题再操作主对局",
                 "In Dojo solving mode; exit Dojo before modifying the main game",
             );
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "当前处于死活道场作答模式，请先退出做题再操作主对局",
+                "In Dojo solving mode; exit Dojo before modifying the main game",
+                None,
+                None,
+                Some(3),
+            );
             return;
         }
         if self.joseki.drill.is_some() && blocked_during_joseki_drill(&action) {
             self.set_status_bi(
                 "当前处于定式闯关模式，请先退出闯关再执行此操作",
                 "In Joseki drill mode; exit drill before running this action",
+            );
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "当前处于定式闯关模式，请先退出闯关再执行此操作",
+                "In Joseki drill mode; exit drill before running this action",
+                None,
+                None,
+                Some(3),
             );
             return;
         }
@@ -77,12 +113,30 @@ impl AppController {
                 "当前处于棋谱编辑模式，请先退出编辑再执行此操作",
                 "In Edit Mode; exit Edit Mode before running this action",
             );
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "当前处于棋谱编辑模式，请先退出编辑再执行此操作",
+                "In Edit Mode; exit Edit Mode before running this action",
+                None,
+                None,
+                Some(3),
+            );
             return;
         }
         if self.guess.active && blocked_during_guess_mode(&action) {
             self.set_status_bi(
                 "猜棋模式中已禁用此操作以免剧透",
                 "Disabled during Guess Mode to avoid spoilers",
+            );
+            self.push_toast_bi(
+                Some("mode-guard"),
+                crate::controller::ToastTone::Warning,
+                "猜棋模式中已禁用此操作以免剧透",
+                "Disabled during Guess Mode to avoid spoilers",
+                None,
+                None,
+                Some(3),
             );
             return;
         }
@@ -390,8 +444,8 @@ impl AppController {
                     [T::DeltaScore, T::Visits] => &[T::Winrate, T::Visits],
                     _ => {
                         self.set_status_bi(
-                            "当前为自定义选点组合，请在「指导棋设置」(F6) 中调整",
-                            "Custom candidate metrics active — adjust in Teacher Settings (F6)",
+                            "当前为自定义选点组合，请在「指导与分析」(F6) 中调整",
+                            "Custom candidate metrics active — adjust in Teaching & Analysis (F6)",
                         );
                         return;
                     }
@@ -1655,6 +1709,41 @@ impl AppController {
         self.setup_position = None;
     }
 
+    /// Cleanly exit every transient/isolated board mode in strict order so the
+    /// user's true main game is always restored before another mode enters or
+    /// captures a snapshot.
+    pub(crate) fn exit_all_isolated_modes(&mut self) {
+        self.stop_auto_replay();
+        self.stop_pv_animation();
+        self.hover_coord = None;
+        if self.guess.active {
+            self.stop_guess_mode();
+        }
+        if self.assessment.board_exam_active {
+            self.exit_assessment_exam(false);
+        }
+        if self.joseki.drill.is_some() {
+            self.stop_joseki_drill();
+        }
+        if self.joseki.explore_mode {
+            self.stop_joseki_explore();
+        }
+        if self.game.is_in_draft() {
+            if let Some(engine) = &self.engine {
+                engine.terminate_all();
+            }
+            self.queries_remaining = 0;
+            self.force_overwrite_nodes.clear();
+            let _ = self.game.exit_draft();
+            self.after_board_change();
+        }
+        self.dojo.board_mode = false;
+        self.edit.active = false;
+        if self.game.insert_mode {
+            let _ = self.game.toggle_insert_mode();
+        }
+    }
+
     pub(crate) fn start_game(
         &mut self,
         game: Game,
@@ -1668,6 +1757,18 @@ impl AppController {
         self.zoom_to_roi = false;
         self.stop_auto_replay();
         self.guess = crate::controller::GuessState::default();
+        if let Some((qid, _, _, _)) = self.assessment.pending_choice_query.take()
+            && let Some(engine) = &self.engine
+        {
+            engine.terminate_query(&qid);
+        }
+        self.assessment.board_exam_active = false;
+        self.assessment.current_item = None;
+        self.assessment.cat = None;
+        self.assessment.item_started_at = None;
+        if !self.assessment.placement_active {
+            self.assessment.saved_game_snapshot = None;
+        }
         self.stop_pv_animation();
         self.cross_check.epoch = self.cross_check.epoch.wrapping_add(1);
         self.cross_check.running = false;
@@ -2325,6 +2426,28 @@ fn blocked_during_guess_mode(action: &UserAction) -> bool {
         UserAction::PlayIntersection(_)
             | UserAction::Pass
             | UserAction::Resign
+            | UserAction::Undo(_)
+            | UserAction::Redo(_)
+            | UserAction::UndoToBranch
+            | UserAction::UndoToMainBranch
+            | UserAction::JumpToNode(_)
+            | UserAction::SwitchBranch(_)
+            | UserAction::ToggleCollapseBranch(_)
+            | UserAction::PrevMistake
+            | UserAction::NextMistake
+            | UserAction::PrevBlunder
+            | UserAction::NextBlunder
+            | UserAction::MakeMainline(_)
+            | UserAction::DeleteBranch(_)
+            | UserAction::UndoDeleteBranch
+            | UserAction::PruneBranch(_)
+            | UserAction::JumpToMoveNumber(_)
+            | UserAction::JumpToStoneMove(_)
+            | UserAction::JumpNote(_)
+            | UserAction::JumpBookmark(_)
+            | UserAction::ToggleAutoReplay
+            | UserAction::SwitchCollectionGame(_)
+            | UserAction::SelectCollectionGame(_)
             | UserAction::RequestAiMove
             | UserAction::SelfplayToEnd
             | UserAction::TogglePonder
@@ -2378,6 +2501,7 @@ fn blocked_during_dojo_board(action: &UserAction) -> bool {
             | UserAction::SelectRoi(_)
             | UserAction::ToggleInsertMode
             | UserAction::ToggleEditMode
+            | UserAction::SetEditMode(true)
             | UserAction::ToggleMode
             | UserAction::PlayPvSequence(_)
             | UserAction::RequestTerminalScore
@@ -2418,6 +2542,7 @@ fn blocked_during_joseki_drill(action: &UserAction) -> bool {
             | UserAction::SelectRoi(_)
             | UserAction::ToggleInsertMode
             | UserAction::ToggleEditMode
+            | UserAction::SetEditMode(true)
             | UserAction::ToggleMode
             | UserAction::PlayPvSequence(_)
             | UserAction::RequestTerminalScore

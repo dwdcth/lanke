@@ -105,6 +105,10 @@ pub struct GuessState {
     pub last_guess: Option<(Coord, GuessFeedbackKind)>,
     pub show_hint_region: bool,
     pub hint_box: Option<kata_ai::FocusBox>,
+    pub entry_node: Option<NodeId>,
+    pub entry_depth: usize,
+    pub rewound_from_end: bool,
+    pub advanced: bool,
 }
 
 impl AppController {
@@ -245,48 +249,136 @@ impl AppController {
 
     /// Enter guess-next-move ("猜棋打谱") mode for the requested side.
     pub fn start_guess_mode(&mut self, side: GuessSide) {
-        self.stop_auto_replay();
-        self.stop_pv_animation();
-        self.hover_coord = None;
-        self.edit.active = false;
-        self.dojo.board_mode = false;
-        self.joseki.drill = None;
-        self.joseki.explore_mode = false;
-        self.assessment.board_exam_active = false;
-        if self.game.is_in_draft() {
-            let _ = self.game.exit_draft();
+        self.exit_all_isolated_modes();
+        if self.game.tree.ordered_children(self.game.tree.root).is_empty() {
+            self.set_status_bi(
+                "当前棋盘暂无可供猜棋的后续着法，请先打开棋谱或落子后再试",
+                "No recorded moves to guess yet — open a game or play moves first",
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Warning,
+                "暂无可供猜棋的后续着法",
+                "No moves to guess yet",
+                Some("请先打开棋谱或在棋盘上落子后再开启猜棋"),
+                Some("Open an SGF or play moves first"),
+                Some(4),
+            );
+            return;
         }
+        let entry_node = self.game.current;
+        let entry_depth = self.game.tree.node(entry_node).depth;
+        let mut rewound_from_end = false;
         if self.game.tree.ordered_children(self.game.current).is_empty()
             && self.game.current != self.game.tree.root
         {
             let _ = self.game.set_current_node(self.game.tree.root);
             self.after_board_change();
+            rewound_from_end = true;
         }
         self.guess = GuessState {
             active: true,
             side,
+            entry_node: Some(entry_node),
+            entry_depth,
+            rewound_from_end,
+            advanced: false,
             ..Default::default()
         };
         self.advance_guess_to_target_side();
         self.tree_view_rev = self.tree_view_rev.wrapping_add(1);
         self.bump_board();
-        self.set_status_bi(
-            "猜棋模式已开启：请在棋盘上点击下一手",
-            "Guess mode enabled: click where the next move goes",
-        );
+        if rewound_from_end {
+            self.set_status_bi(
+                format!(
+                    "已从第 {entry_depth} 手回到开局猜棋（原 {entry_depth} 手棋谱完整保留；退出可恢复原局面）"
+                ),
+                format!(
+                    "Guess Mode rewound from move {entry_depth} to start ({entry_depth} moves preserved; exit restores)"
+                ),
+            );
+            let zh_desc =
+                format!("原 {entry_depth} 手棋谱完整保留，退出猜棋可自动恢复原局面");
+            let en_desc =
+                format!("All {entry_depth} moves preserved; exit Guess Mode to restore");
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                format!("已从第 {entry_depth} 手回到开局猜棋"),
+                format!("Rewound from move {entry_depth} to start"),
+                Some(&zh_desc),
+                Some(&en_desc),
+                Some(6),
+            );
+        } else {
+            self.set_status_bi(
+                "猜棋模式已开启：请在棋盘上点击下一手",
+                "Guess mode enabled: click where the next move goes",
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                "猜棋模式已开启",
+                "Guess Mode enabled",
+                Some("请在棋盘上点击预测下一手，不会改动原棋谱"),
+                Some("Click the board to guess the next move; game is preserved"),
+                Some(4),
+            );
+        }
     }
 
     pub fn stop_guess_mode(&mut self) {
         if !self.guess.active {
             return;
         }
+        let restore_target = (self.guess.rewound_from_end && !self.guess.advanced)
+            .then_some((self.guess.entry_node, self.guess.entry_depth));
         self.guess.active = false;
         self.guess.last_guess = None;
         self.guess.show_hint_region = false;
         self.guess.hint_box = None;
+        self.guess.entry_node = None;
+        self.guess.entry_depth = 0;
+        self.guess.rewound_from_end = false;
+        self.guess.advanced = false;
+        if let Some((Some(nid), depth)) = restore_target
+            && nid.0 < self.game.tree.nodes.len()
+            && nid != self.game.current
+        {
+            let _ = self.game.set_current_node(nid);
+            self.after_board_change();
+            self.set_status_bi(
+                format!("已退出猜棋模式，已恢复至第 {depth} 手"),
+                format!("Exited Guess Mode; restored move {depth}"),
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                format!("已退出猜棋，已恢复至第 {depth} 手"),
+                format!("Exited Guess Mode; restored move {depth}"),
+                None,
+                None,
+                Some(4),
+            );
+        } else {
+            let cur = self.game.tree.node(self.game.current).depth;
+            let total = self.game.tree.line_end_depth(self.game.current);
+            self.set_status_bi(
+                format!("已退出猜棋模式（当前第 {cur}/{total} 手）"),
+                format!("Exited Guess Mode (at move {cur}/{total})"),
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                format!("已退出猜棋模式（第 {cur}/{total} 手）"),
+                format!("Exited Guess Mode (move {cur}/{total})"),
+                None,
+                None,
+                Some(4),
+            );
+        }
         self.tree_view_rev = self.tree_view_rev.wrapping_add(1);
         self.bump_board();
-        self.set_status_bi("已退出猜棋模式", "Exited guess mode");
     }
 
     pub fn set_guess_side(&mut self, side: GuessSide) {
@@ -336,6 +428,7 @@ impl AppController {
             self.guess.attempts += 1;
             self.guess.hits += 1;
             self.guess.streak += 1;
+            self.guess.advanced = true;
             self.guess.last_guess = None;
             self.guess.show_hint_region = false;
             self.guess.hint_box = None;
@@ -358,6 +451,7 @@ impl AppController {
             .primary_move()
             .and_then(|m| m.coords);
         let Some(tc) = target_coord else {
+            self.guess.advanced = true;
             self.guess.last_guess = None;
             self.guess.show_hint_region = false;
             self.guess.hint_box = None;
@@ -424,6 +518,7 @@ impl AppController {
         self.guess.show_hint_region = false;
         self.guess.hint_box = None;
         self.guess.streak = 0;
+        self.guess.advanced = true;
         let _ = self.game.set_current_node(next_id);
         self.after_board_change();
         self.advance_guess_to_target_side();

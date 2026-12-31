@@ -285,6 +285,7 @@ pub fn declare(
         && !ctrl.dojo.board_mode
         && !ctrl.edit.active
         && !ctrl.assessment.board_exam_active
+        && !ctrl.guess.active
         && ctrl.joseki.drill.is_none()
     {
         let scroll = ui.input().scroll;

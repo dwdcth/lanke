@@ -1567,3 +1567,352 @@ fn cycle_top_move_display_preset_preserves_custom_combinations() {
         );
     }
 }
+
+#[test]
+fn isolated_modes_preserve_and_restore_user_game_state() {
+    use crate::controller::GuessSide;
+    use kata_core::{Color, Coord, Move};
+
+    let make_5_move_ctrl = || {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        for (color, x, y) in [
+            (Color::Black, 3, 3),
+            (Color::White, 15, 3),
+            (Color::Black, 15, 15),
+            (Color::White, 3, 15),
+            (Color::Black, 9, 9),
+        ] {
+            ctrl.game.play(Move::play(color, x, y), false).unwrap();
+        }
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        ctrl
+    };
+
+    // 1. Empty board refuses Guess Mode.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        assert!(!ctrl.guess.active);
+    }
+
+    // 2. Guess Mode from end rewinds to 0 with notice and restores depth 5 on exit.
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        assert!(ctrl.guess.active);
+        assert!(ctrl.guess.rewound_from_end);
+        assert_eq!(ctrl.guess.entry_depth, 5);
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 0);
+        ctrl.dispatch(UserAction::StopGuessMode);
+        assert!(!ctrl.guess.active);
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+
+    // 3. Wrong guess does NOT prevent restoring depth 5 on exit.
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        ctrl.dispatch(UserAction::SubmitGuessMove(Coord::new(10, 10)));
+        assert_eq!(ctrl.guess.attempts, 1);
+        assert_eq!(ctrl.guess.hits, 0);
+        assert!(!ctrl.guess.advanced);
+        ctrl.dispatch(UserAction::StopGuessMode);
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+
+    // 4. Manual Draft -> Joseki Explore -> StopJosekiExplore restores real 5-move game.
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        assert!(ctrl.game.is_in_draft());
+        ctrl.game.play(Move::play(Color::White, 10, 3), false).unwrap();
+        ctrl.game.play(Move::play(Color::Black, 10, 15), false).unwrap();
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 7);
+
+        ctrl.dispatch(UserAction::ExploreJosekiOpening {
+            family: "星位".into(),
+            label: "小飞挂".into(),
+            moves: vec![
+                (Coord::new(15, 15), Color::Black),
+                (Coord::new(13, 16), Color::White),
+            ],
+        });
+        assert!(ctrl.joseki.explore_mode);
+        ctrl.dispatch(UserAction::StopJosekiExplore);
+        assert!(!ctrl.joseki.explore_mode);
+        assert!(!ctrl.game.is_in_draft());
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+
+    // 5. Manual Draft -> Adaptive Assessment -> Exit restores real 5-move game (not draft).
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        assert!(ctrl.game.is_in_draft());
+        ctrl.game.play(Move::play(Color::White, 10, 3), false).unwrap();
+        ctrl.dispatch(UserAction::StartAdaptiveAssessment {
+            start_kyu: 5.0,
+            question_count: 6,
+        });
+        assert!(ctrl.assessment.board_exam_active);
+        assert!(!ctrl.game.is_in_draft());
+        ctrl.dispatch(UserAction::ExitAssessmentExam);
+        assert!(!ctrl.assessment.board_exam_active);
+        assert!(!ctrl.game.is_in_draft());
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+
+    // 6. Guess Mode -> EnterOgsActiveGame cleanly exits Guess Mode and restores depth 5.
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        assert!(ctrl.guess.active);
+        ctrl.dispatch(UserAction::EnterOgsActiveGame {
+            game_id: 99999,
+            player_color: Color::Black,
+            opponent_name: "Opp".into(),
+        });
+        assert!(!ctrl.guess.active);
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+
+    // 7. Adaptive Assessment -> StartGuessMode exits exam restoring 5-move game first.
+    {
+        let mut ctrl = make_5_move_ctrl();
+        ctrl.dispatch(UserAction::StartAdaptiveAssessment {
+            start_kyu: 5.0,
+            question_count: 6,
+        });
+        assert!(ctrl.assessment.board_exam_active);
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        assert!(!ctrl.assessment.board_exam_active);
+        assert!(ctrl.assessment.saved_game_snapshot.is_none());
+        assert!(ctrl.guess.active);
+        assert_eq!(ctrl.guess.entry_depth, 5);
+        ctrl.dispatch(UserAction::StopGuessMode);
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 5);
+        assert_eq!(ctrl.game.board.stones().len(), 5);
+    }
+}
+
+#[test]
+fn isolated_modes_emit_reassuring_toasts_and_move_number_modes_work() {
+    use crate::actions::MoveNumberMode;
+    use crate::controller::{GuessSide, ToastTone};
+    use kata_core::{Color, Coord, Move};
+
+    let make_3_move_ctrl = || {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        for (color, x, y) in [
+            (Color::Black, 3, 3),
+            (Color::White, 15, 3),
+            (Color::Black, 15, 15),
+        ] {
+            ctrl.game.play(Move::play(color, x, y), false).unwrap();
+        }
+        ctrl
+    };
+
+    // 1. Empty board Guess Mode emits warning toast with key "mode-notice".
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.config.general.lang = "zh-CN".into();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        let toasts = ctrl.take_pending_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].key, Some("mode-notice"));
+        assert_eq!(toasts[0].tone, ToastTone::Warning);
+    }
+
+    // 2. End-of-game Guess Mode emits Info rewind toast mentioning 3 moves;
+    //    blocked action emits Warning "mode-guard"; exit emits Success restore toast.
+    {
+        let mut ctrl = make_3_move_ctrl();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        let toasts = ctrl.take_pending_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].key, Some("mode-notice"));
+        assert_eq!(toasts[0].tone, ToastTone::Info);
+        assert!(
+            toasts[0].title.contains('3'),
+            "expected move count in title: {}",
+            toasts[0].title
+        );
+
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        let guard = ctrl.take_pending_toasts();
+        assert_eq!(guard.len(), 1);
+        assert_eq!(guard[0].key, Some("mode-guard"));
+        assert_eq!(guard[0].tone, ToastTone::Warning);
+
+        ctrl.dispatch(UserAction::StopGuessMode);
+        let exit_toasts = ctrl.take_pending_toasts();
+        assert_eq!(exit_toasts.len(), 1);
+        assert_eq!(exit_toasts[0].key, Some("mode-notice"));
+        assert_eq!(exit_toasts[0].tone, ToastTone::Success);
+    }
+
+    // 3. Chained transition (Draft -> Guess) deduplicates "mode-notice" to 1 toast.
+    {
+        let mut ctrl = make_3_move_ctrl();
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        let toasts = ctrl.take_pending_toasts();
+        assert_eq!(
+            toasts
+                .iter()
+                .filter(|t| t.key == Some("mode-notice"))
+                .count(),
+            1
+        );
+        assert_eq!(toasts[0].tone, ToastTone::Info);
+        assert!(toasts[0].title.contains("猜棋"));
+    }
+
+    // 4. Draft, Joseki Explore/Drill, Edit, Dojo, Assessment emit Info/Success toasts.
+    {
+        let mut ctrl = make_3_move_ctrl();
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Success);
+
+        ctrl.dispatch(UserAction::ExploreJosekiOpening {
+            family: "星位".into(),
+            label: "小飞挂".into(),
+            moves: vec![
+                (Coord::new(15, 15), Color::Black),
+                (Coord::new(13, 16), Color::White),
+            ],
+        });
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+        ctrl.dispatch(UserAction::StopJosekiExplore);
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Success);
+
+        ctrl.dispatch(UserAction::SetEditMode(true));
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+        ctrl.dispatch(UserAction::SetEditMode(false));
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+
+        ctrl.dispatch(UserAction::StartAdaptiveAssessment {
+            start_kyu: 5.0,
+            question_count: 6,
+        });
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+        ctrl.dispatch(UserAction::ExitAssessmentExam);
+        assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Success);
+
+        ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+        if ctrl.dojo.board_mode {
+            assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Info);
+            ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+            assert_eq!(ctrl.take_pending_toasts()[0].tone, ToastTone::Success);
+        }
+    }
+
+    // 5. All 6 MoveNumberMode entries update controller state properly.
+    {
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        for (show, mode) in [
+            (false, MoveNumberMode::All),
+            (true, MoveNumberMode::Last(1)),
+            (true, MoveNumberMode::Last(5)),
+            (true, MoveNumberMode::Last(10)),
+            (true, MoveNumberMode::FromBranch),
+            (true, MoveNumberMode::All),
+        ] {
+            ctrl.dispatch(UserAction::SetMoveNumberMode { show, mode });
+            assert_eq!(ctrl.show_move_numbers, show);
+            if show {
+                assert_eq!(ctrl.move_number_mode, mode);
+            }
+        }
+    }
+
+    // 6. Audit regressions: Guess blocks navigation spoilers, empty Dojo preserves
+    //    active Draft, and Placement -> Exam preserves pre-placement snapshot.
+    {
+        let mut ctrl = make_3_move_ctrl();
+        ctrl.dispatch(UserAction::StartGuessMode(GuessSide::Both));
+        let pinned = ctrl.game.current;
+        let _ = ctrl.take_pending_toasts();
+        for blocked in [
+            UserAction::Redo(1),
+            UserAction::Undo(1),
+            UserAction::JumpToNode(pinned),
+            UserAction::JumpToMoveNumber(2),
+            UserAction::SwitchBranch(1),
+            UserAction::NextMistake,
+            UserAction::JumpNote(1),
+            UserAction::JumpBookmark(1),
+            UserAction::ToggleAutoReplay,
+        ] {
+            ctrl.dispatch(blocked);
+            assert_eq!(ctrl.game.current, pinned, "guess mode must block navigation");
+            let t = ctrl.take_pending_toasts();
+            assert_eq!(t.len(), 1);
+            assert_eq!(t[0].key, Some("mode-guard"));
+            assert_eq!(t[0].tone, ToastTone::Warning);
+        }
+        ctrl.dispatch(UserAction::StopGuessMode);
+
+        // Empty Dojo dir must NOT exit Draft Mode.
+        let tmp = std::env::temp_dir().join(format!(
+            "lanke_empty_dojo_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        ctrl.dojo.dir_override = Some(tmp.clone());
+        ctrl.dojo.problems.clear();
+        ctrl.dojo.active_problem = None;
+        ctrl.dojo.board_mode = false;
+        ctrl.dispatch(UserAction::ToggleDraftMode);
+        assert!(ctrl.game.is_in_draft());
+        let _ = ctrl.take_pending_toasts();
+        // Force empty directory without starter auto-seed only if problems stay empty.
+        let _ = ctrl.dojo.active_problem;
+        ctrl.dispatch(UserAction::SetDojoBoardMode(true));
+        if !ctrl.dojo.board_mode {
+            assert!(
+                ctrl.game.is_in_draft(),
+                "failed Dojo entry must preserve active Draft Mode"
+            );
+            let t = ctrl.take_pending_toasts();
+            assert_eq!(t[0].tone, ToastTone::Warning);
+        } else {
+            ctrl.dispatch(UserAction::SetDojoBoardMode(false));
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Placement snapshot preserved when switching directly into Adaptive Assessment.
+        let mut ctrl = make_3_move_ctrl();
+        let saved_before = (ctrl.game.clone(), ctrl.mode);
+        ctrl.assessment.saved_game_snapshot = Some(saved_before);
+        ctrl.assessment.placement_active = true;
+        ctrl.game.play(Move::play(Color::White, 3, 15), false).unwrap();
+        assert_eq!(ctrl.game.tree.node(ctrl.game.current).depth, 4);
+        ctrl.dispatch(UserAction::StartAdaptiveAssessment {
+            start_kyu: 5.0,
+            question_count: 6,
+        });
+        assert!(ctrl.assessment.board_exam_active);
+        assert!(!ctrl.assessment.placement_active);
+        ctrl.dispatch(UserAction::ExitAssessmentExam);
+        assert_eq!(
+            ctrl.game.tree.node(ctrl.game.current).depth,
+            3,
+            "exam exit must restore pre-placement 3-move game"
+        );
+    }
+}

@@ -292,15 +292,23 @@ impl AppController {
             return;
         }
         self.suspend_main_game_background();
-        self.edit.active = false;
-        self.dojo.board_mode = false;
-        self.joseki.drill = None;
-        self.joseki.explore_mode = false;
         self.stop_db_l2_backfill();
         self.stop_assessment_scan();
 
-        if !self.assessment.board_exam_active {
-            self.assessment.saved_game_snapshot = Some((self.game.clone(), self.mode));
+        let was_exam = self.assessment.board_exam_active;
+        if !was_exam {
+            self.exit_all_isolated_modes();
+            if self.assessment.saved_game_snapshot.is_none() {
+                self.assessment.saved_game_snapshot = Some((self.game.clone(), self.mode));
+            }
+        } else {
+            self.edit.active = false;
+            self.dojo.board_mode = false;
+            self.joseki.drill = None;
+            self.joseki.explore_mode = false;
+            if self.guess.active {
+                self.stop_guess_mode();
+            }
         }
         self.assessment.exam_epoch = self.assessment.exam_epoch.wrapping_add(1);
         self.assessment.pending_choice_query = None;
@@ -313,12 +321,23 @@ impl AppController {
         self.assessment.last_error = None;
         self.assessment.board_exam_active = true;
         self.assessment.placement_active = false;
+        self.assessment.placement = None;
         self.rating.campaign_ai_kyu_override = None;
 
         self.load_next_assessment_item();
+        let count = question_count.clamp(4, 24);
         self.set_status_bi(
-            format!("已开始自适应围棋水平测评（共 {} 题）", question_count.clamp(4, 24)),
-            format!("Started adaptive Go strength exam ({} items)", question_count.clamp(4, 24)),
+            format!("已开始自适应围棋水平测评（共 {count} 题）"),
+            format!("Started adaptive Go strength exam ({count} items)"),
+        );
+        self.push_toast_bi(
+            Some("mode-notice"),
+            crate::controller::ToastTone::Info,
+            format!("已开始自适应水平测评（共 {count} 题）"),
+            format!("Adaptive Go exam started ({count} items)"),
+            Some("原对局已自动暂存，完成或退出测评后恢复"),
+            Some("Current game is safely saved and restored after the exam"),
+            Some(5),
         );
     }
 
@@ -336,6 +355,15 @@ impl AppController {
             self.game = saved_game;
             self.mode = saved_mode;
             self.bump_board();
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                "已退出水平测评，原对局已恢复",
+                "Exited assessment exam; original game restored",
+                None,
+                None,
+                Some(4),
+            );
         }
         if keep_report && self.assessment.latest_report.is_some() {
             self.assessment.open_report_requested = true;
@@ -1410,10 +1438,8 @@ impl AppController {
             self.set_status(self.ogs_lock_message());
             return;
         }
-        if self.assessment.board_exam_active {
-            self.exit_assessment_exam(false);
-        }
         if !self.assessment.placement_active {
+            self.exit_all_isolated_modes();
             self.assessment.saved_game_snapshot = Some((self.game.clone(), self.mode));
         }
         let session = PlacementSession::new(start_kyu, board_size, total_games);
@@ -1508,6 +1534,7 @@ impl AppController {
         if completed {
             self.rating.campaign_ai_kyu_override = None;
             self.assessment.placement_active = false;
+            self.assessment.saved_game_snapshot = None;
             if let Some(session) = self.assessment.placement.take() {
                 let rec = session.finalize(now_ms());
                 self.finalize_assessment_report(
@@ -1525,12 +1552,38 @@ impl AppController {
         self.rating.campaign_ai_kyu_override = None;
         self.assessment.placement_active = false;
         self.assessment.placement = None;
-        if let Some((saved_game, saved_mode)) = self.assessment.saved_game_snapshot.take() {
+        let restored = if let Some((saved_game, saved_mode)) =
+            self.assessment.saved_game_snapshot.take()
+        {
             self.game = saved_game;
             self.mode = saved_mode;
             self.bump_board();
-        }
+            true
+        } else {
+            false
+        };
         self.set_status_bi("已结束阶梯定级赛", "Placement match ended");
+        if restored {
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                "已结束阶梯定级赛，原对局已恢复",
+                "Placement match ended; original game restored",
+                None,
+                None,
+                Some(4),
+            );
+        } else {
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                "已结束阶梯定级赛",
+                "Placement match ended",
+                None,
+                None,
+                Some(4),
+            );
+        }
     }
 
     fn finalize_assessment_report(&mut self, mut rec: AssessmentRecord, zh: &str, en: &str) {

@@ -85,6 +85,12 @@ pub const DLG_GAME_INFO: &str = "game-info";
 pub const DLG_ENGINE_LOG: &str = "engine-log";
 pub const DLG_SAVE_DOJO: &str = "save-dojo";
 pub const DLG_DESKTOP_SHORTCUT: &str = "desktop-shortcut";
+/// Compact-window slide-over wrapper for the right Studio panel (< 900px wide).
+pub const DLG_COMPACT_STUDIO: &str = "compact-studio";
+
+pub(crate) fn dialog_scroll_max_h(ui: &Ui<'_>, cap: f32, chrome_reserve: f32) -> f32 {
+    (ui.window_size().1 - chrome_reserve).clamp(180.0, cap)
+}
 
 pub const MODAL_IDS: &[&str] = &[
     DLG_MAIN_MENU,
@@ -117,6 +123,7 @@ pub const MODAL_IDS: &[&str] = &[
     DLG_ENGINE_LOG,
     DLG_SAVE_DOJO,
     DLG_DESKTOP_SHORTCUT,
+    DLG_COMPACT_STUDIO,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,6 +637,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ui.open_dialog(DLG_RECOVERY);
     }
 
+    compact_studio_sheet(ui, ctrl, state);
     crate::views::controls::menu::main_menu_sheet(ui, ctrl, state);
     new_game_dialog(ui, ctrl, state);
     human_model_prompt_dialog(ui, ctrl, state);
@@ -658,6 +666,23 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     save_dojo_dialog(ui, ctrl, state);
     desktop_shortcut_dialog(ui, ctrl, state);
     settings::declare(ui, ctrl, state);
+}
+
+fn compact_studio_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+    if ui.window_size().0 >= crate::app::COMPACT_SIDEBAR_BREAKPOINT || state.zen_mode != 0 {
+        if ui.is_dialog_open(DLG_COMPACT_STUDIO) {
+            ui.close_dialog(DLG_COMPACT_STUDIO);
+        }
+        return;
+    }
+    let lang = ctrl.config.general.parsed_lang();
+    ui.sheet(DLG_COMPACT_STUDIO)
+        .side(cpui::Side::Right)
+        .size(380.0)
+        .title(crate::i18n::tr_ui(lang, "panel:studio_title"))
+        .children(|ui| {
+            crate::views::controls::studio::studio_panel(ui, ctrl, state);
+        });
 }
 
 fn sync_new_game(ctrl: &AppController, state: &mut AppUiState) {
@@ -842,7 +867,8 @@ fn new_game_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
                 }
                 let mode = state.modals.new_game.mode;
                 let mut submit_edit = false;
-                ui.scroll().w_fill().max_h(520.0).gap(10).children(|ui| {
+                let body_max_h = dialog_scroll_max_h(ui, 520.0, 210.0);
+                ui.scroll().w_fill().max_h(body_max_h).gap(10).children(|ui| {
                 let draft = &mut state.modals.new_game;
                 // Engine profile selector (new-game mode only).
                 if mode == 0 {

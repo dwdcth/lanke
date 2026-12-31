@@ -757,7 +757,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     // M9-24: General settings (upstream popups.kv:320-361).
                     3 => {
                         let ds_supported = crate::desktop_shortcut::is_supported_platform();
-                        ui.scroll().w_fill().max_h(310.0).gap(8).children(|ui| {
+                        let body_max_h = super::dialog_scroll_max_h(ui, 310.0, 260.0);
+                        ui.scroll().w_fill().max_h(body_max_h).gap(8).children(|ui| {
                             ui.row().gap(8).w_fill().items_center().children(|ui| {
                                 ui.text(tr_ui(lang, "anim_pv_time"))
                                     .selectable()
@@ -957,7 +958,8 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         // The local tab packs 4 path rows, 2 candidate dropdowns,
                         // optional GPU accel tip, and the download card: cap the
                         // scroll body so the Save & Restart footer stays visible on 800px screens.
-                        ui.scroll().w_fill().max_h(310.0).gap(8).children(|ui| {
+                        let body_max_h = super::dialog_scroll_max_h(ui, 310.0, 260.0);
+                        ui.scroll().w_fill().max_h(body_max_h).gap(8).children(|ui| {
                             let kg_status = katago_path_status(&draft.katago, lang);
                             submit_save |= path_row(
                                 ui,
@@ -1513,7 +1515,8 @@ fn ai_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 .collect();
             let lw = if lang.is_cjk() { 88.0 } else { 104.0 };
             let t = ui.theme();
-            ui.column().gap(10).w_fill().max_h(560.0).children(|ui| {
+            let body_max_h = super::dialog_scroll_max_h(ui, 560.0, 170.0);
+            ui.column().gap(10).w_fill().max_h(body_max_h).children(|ui| {
                 // Strategy selector row.
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
                     ui.text(tr_key(lang, "aistrategy")).selectable().text_sm().w(lw);

@@ -13,7 +13,12 @@ use crate::i18n::{tr_key, tr_ui};
 const SCRUBBER_PAD_X: f32 = 10.0;
 const SCRUBBER_H: f32 = 14.0;
 
-pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+pub fn playback_bar(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    left_pane_w: f32,
+) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let shortcuts = ctrl.config.shortcuts.clone();
@@ -22,20 +27,38 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     let cur_move = ctrl.game.tree.node(ctrl.game.current).depth;
     let total_moves = ctrl.game.tree.line_end_depth(ctrl.game.current);
 
-    let show_scrubber = !ctrl.edit.active
-        && !ctrl.assessment.board_exam_active
-        && !ctrl.dojo.board_mode
-        && ctrl.joseki.drill.is_none()
-        && !ctrl.guess.active
-        && total_moves > 0;
+    let in_isolated_bar = ctrl.edit.active
+        || ctrl.assessment.board_exam_active
+        || ctrl.dojo.board_mode
+        || ctrl.joseki.drill.is_some()
+        || ctrl.guess.active;
+    let show_scrubber = !in_isolated_bar && total_moves > 0;
+
+    let control_h = t.control_height_sm;
+    let pad_y = 3.0;
+    let row_gap = 4.0;
+    let single_row_h = control_h + pad_y * 2.0;
+    let two_row_h = control_h * 2.0 + row_gap + pad_y * 2.0;
+    let is_cjk = matches!(
+        lang,
+        kata_core::Lang::ZhCn
+            | kata_core::Lang::ZhTw
+            | kata_core::Lang::Jp
+            | kata_core::Lang::Ko
+    );
+    let wrap_threshold = if is_cjk { 840.0 } else { 940.0 };
+    let reserved_btn_h = if left_pane_w < wrap_threshold {
+        two_row_h
+    } else {
+        single_row_h
+    };
 
     let (_, bar_resp) = ui
-        .container(
-            cpui::Style::column()
-                .w_fill()
-                .bg(t.surface),
-        )
+        .container(cpui::Style::column().w_fill().bg(t.surface))
         .children_with_response(|ui| {
+            // Always reserve SCRUBBER_H so the board never jumps vertically
+            // when moves are played or when switching into/out of Guess, Edit,
+            // Dojo, Joseki Drill, or Assessment Exam modes.
             if show_scrubber {
                 let ratio = (cur_move as f32 / total_moves as f32).clamp(0.0, 1.0);
                 let accent = t.accent;
@@ -82,14 +105,40 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 if canvas.hovered() {
                     ui.set_cursor(cpui::CursorIcon::Pointer);
                 }
+            } else if !in_isolated_bar {
+                // Empty new game: render a muted non-interactive track so the
+                // thumb appears on move 1 with 0px layout shift.
+                let track = t.border.alpha(0.45);
+                ui.canvas(Sizing::FILL, SCRUBBER_H).paint(move |p| {
+                    let w = p.size().0;
+                    let h = p.size().1;
+                    let usable = (w - SCRUBBER_PAD_X * 2.0).max(1.0);
+                    let cy = h * 0.5;
+                    let track_h = 3.0;
+                    p.rounded(
+                        Rect::new(SCRUBBER_PAD_X, cy - track_h * 0.5, usable, track_h),
+                        1.5,
+                        track,
+                    );
+                });
+            } else {
+                // Isolated modes (Guess / Edit / Dojo / Drill / Exam): keep the
+                // same 14px height with only a subtle top hairline (no spoilers).
+                let hairline = t.border.alpha(0.35);
+                ui.canvas(Sizing::FILL, SCRUBBER_H).paint(move |p| {
+                    let w = p.size().0;
+                    p.rect(Rect::new(0.0, 0.0, w, 1.0), hairline);
+                });
             }
 
             ui.container(
                 cpui::Style::row()
+                    .flex_wrap()
                     .w_fill()
+                    .min_h(reserved_btn_h)
                     .px(8)
-                    .py(3)
-                    .gap(4)
+                    .py(pad_y)
+                    .gap(row_gap)
                     .items_center()
                     .bg(t.surface),
             )
@@ -248,86 +297,96 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     return;
                 }
                 if ctrl.guess.active {
-                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
-                        badge_pill(ui, &tr_ui(lang, "guess:badge"), t.accent, t.foreground);
-                        let mut side_idx = match ctrl.guess.side {
-                            GuessSide::Both => 0usize,
-                            GuessSide::Black => 1usize,
-                            GuessSide::White => 2usize,
+                    badge_pill(ui, &tr_ui(lang, "guess:badge"), t.accent, t.foreground);
+                    if ctrl.guess.rewound_from_end
+                        && cur_move == 0
+                        && ctrl.guess.entry_depth > 0
+                    {
+                        ui.text(
+                            tr_ui(lang, "guess:rewound_notice")
+                                .replace("{n}", &ctrl.guess.entry_depth.to_string()),
+                        )
+                        .text_size(11.0)
+                        .muted();
+                    }
+                    let mut side_idx = match ctrl.guess.side {
+                        GuessSide::Both => 0usize,
+                        GuessSide::Black => 1usize,
+                        GuessSide::White => 2usize,
+                    };
+                    if ui.segmented(&mut side_idx).small().children(|g| {
+                        g.item(0, tr_ui(lang, "guess:side_both"));
+                        g.item(1, tr_key(lang, "short color B"));
+                        g.item(2, tr_key(lang, "short color W"));
+                    }) {
+                        let next = match side_idx {
+                            1 => GuessSide::Black,
+                            2 => GuessSide::White,
+                            _ => GuessSide::Both,
                         };
-                        if ui.segmented(&mut side_idx).small().children(|g| {
-                            g.item(0, tr_ui(lang, "guess:side_both"));
-                            g.item(1, tr_key(lang, "short color B"));
-                            g.item(2, tr_key(lang, "short color W"));
-                        }) {
-                            let next = match side_idx {
-                                1 => GuessSide::Black,
-                                2 => GuessSide::White,
-                                _ => GuessSide::Both,
-                            };
-                            ctrl.dispatch(UserAction::SetGuessSide(next));
-                        }
-                        let acc = if ctrl.guess.attempts > 0 {
-                            ctrl.guess.hits as f64 * 100.0 / ctrl.guess.attempts as f64
-                        } else {
-                            0.0
+                        ctrl.dispatch(UserAction::SetGuessSide(next));
+                    }
+                    let acc = if ctrl.guess.attempts > 0 {
+                        ctrl.guess.hits as f64 * 100.0 / ctrl.guess.attempts as f64
+                    } else {
+                        0.0
+                    };
+                    ui.text(format!(
+                        "{}/{} · {:.0}%",
+                        ctrl.guess.hits, ctrl.guess.attempts, acc
+                    ))
+                    .text_sm()
+                    .mono()
+                    .tabular_nums(true);
+                    if ctrl.guess.streak >= 2 {
+                        badge_pill(
+                            ui,
+                            &format!("×{}", ctrl.guess.streak),
+                            t.success,
+                            t.foreground,
+                        );
+                    }
+                    if let Some((_, kind)) = ctrl.guess.last_guess {
+                        let (lbl_key, col) = match kind {
+                            GuessFeedbackKind::Exact => ("guess:fb_exact", t.success),
+                            GuessFeedbackKind::VeryWarm => ("guess:fb_very_warm", t.danger),
+                            GuessFeedbackKind::Warm => ("guess:fb_warm", t.warning),
+                            GuessFeedbackKind::Cool => ("guess:fb_cool", t.accent),
+                            GuessFeedbackKind::Cold => ("guess:fb_cold", t.muted),
                         };
-                        ui.text(format!(
-                            "{}/{} · {:.0}%",
-                            ctrl.guess.hits, ctrl.guess.attempts, acc
-                        ))
+                        badge_pill(ui, &tr_ui(lang, lbl_key), col, t.foreground);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "guess:hint_btn"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::GuessHintRegion);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "guess:reveal_btn"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::GuessRevealNext);
+                    }
+                    if ui
+                        .button(tr_ui(lang, "guess:exit_btn"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::StopGuessMode);
+                    }
+                    ui.spacer();
+                    ui.text(format!("{cur_move}/{total_moves}"))
+                        .selectable()
                         .text_sm()
                         .mono()
-                        .tabular_nums(true);
-                        if ctrl.guess.streak >= 2 {
-                            badge_pill(
-                                ui,
-                                &format!("×{}", ctrl.guess.streak),
-                                t.success,
-                                t.foreground,
-                            );
-                        }
-                        if let Some((_, kind)) = ctrl.guess.last_guess {
-                            let (lbl_key, col) = match kind {
-                                GuessFeedbackKind::Exact => ("guess:fb_exact", t.success),
-                                GuessFeedbackKind::VeryWarm => ("guess:fb_very_warm", t.danger),
-                                GuessFeedbackKind::Warm => ("guess:fb_warm", t.warning),
-                                GuessFeedbackKind::Cool => ("guess:fb_cool", t.accent),
-                                GuessFeedbackKind::Cold => ("guess:fb_cold", t.muted),
-                            };
-                            badge_pill(ui, &tr_ui(lang, lbl_key), col, t.foreground);
-                        }
-                        if ui
-                            .button(tr_ui(lang, "guess:hint_btn"))
-                            .small()
-                            .ghost()
-                            .clicked()
-                        {
-                            ctrl.dispatch(UserAction::GuessHintRegion);
-                        }
-                        if ui
-                            .button(tr_ui(lang, "guess:reveal_btn"))
-                            .small()
-                            .ghost()
-                            .clicked()
-                        {
-                            ctrl.dispatch(UserAction::GuessRevealNext);
-                        }
-                        if ui
-                            .button(tr_ui(lang, "guess:exit_btn"))
-                            .small()
-                            .ghost()
-                            .clicked()
-                        {
-                            ctrl.dispatch(UserAction::StopGuessMode);
-                        }
-                        ui.text(format!("{cur_move}/{total_moves}"))
-                            .selectable()
-                            .text_sm()
-                            .mono()
-                            .tabular_nums(true)
-                            .muted();
-                    });
+                        .tabular_nums(true)
+                        .muted();
                     return;
                 }
 
@@ -350,6 +409,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 if pass_r.clicked() {
                     ctrl.dispatch(UserAction::Pass);
                 }
+                ui.vertical_separator();
                 let pm_r = ui
                     .button(tr_ui(lang, "prev_mistake"))
                     .small()
@@ -431,7 +491,9 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     .ghost()
                     .tooltip(tr_ui(lang, "replay:speed_tip"))
                     .response();
-                ui.dropdown_menu(&speed_r).children(|ui| {
+                state.popup_menu_open |= ui.dropdown_menu(&speed_r)
+                    .side(cpui::Side::Top)
+                    .children(|ui| {
                     for secs in [0.5_f64, 1.0, 2.0, 3.0] {
                         let active = (ctrl.replay.interval_secs - secs).abs() < 0.05;
                         if ui
@@ -457,7 +519,7 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     {
                         ctrl.dispatch(UserAction::ToggleAutoReplayPauseOnBranch);
                     }
-                });
+                }).is_some();
                 let fwd1_r = ui.button(">").small().ghost().response();
                 let f1_sc = if redo1.is_empty() {
                     "→".into()
@@ -502,8 +564,10 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 if nm_r.clicked() {
                     ctrl.dispatch(UserAction::NextMistake);
                 }
+                ui.vertical_separator();
                 let rot_r = ui
-                    .button(tr_ui(lang, "rotate"))
+                    .button("")
+                    .icon(IconName::RotateCcw)
                     .small()
                     .ghost()
                     .response();
@@ -526,23 +590,41 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         _ => (tr_ui(lang, "pb:mn_all"), true),
                     }
                 };
-                let mut mn_btn = ui.button(mn_label).small();
-                if mn_active {
-                    mn_btn = mn_btn.variant(ButtonVariant::Secondary);
-                } else {
-                    mn_btn = mn_btn.ghost();
-                }
-                let mn_r = mn_btn.response();
-                crate::views::onboarding::tip(
-                    ui,
-                    &mn_r,
-                    ctrl,
-                    "pb_move_numbers",
-                    &sc(SA::OverlayMoveNumbers),
-                );
-                if mn_r.clicked() {
-                    ctrl.dispatch(UserAction::CycleMoveNumbers);
-                }
+                let mn_sc = sc(SA::OverlayMoveNumbers);
+                ui.row().gap(0).items_center().children(|ui| {
+                    let mut mn_btn = ui.button(mn_label).small();
+                    if mn_active {
+                        mn_btn = mn_btn.variant(ButtonVariant::Secondary);
+                    } else {
+                        mn_btn = mn_btn.ghost();
+                    }
+                    let mn_r = mn_btn.response();
+                    crate::views::onboarding::tip(ui, &mn_r, ctrl, "pb_move_numbers", &mn_sc);
+                    if mn_r.clicked() {
+                        ctrl.dispatch(UserAction::CycleMoveNumbers);
+                    }
+                    state.popup_menu_open |= ui.context_menu(&mn_r).children(|ui| {
+                        ui.menu_label(tr_ui(lang, "display:grp_move_nums"));
+                        super::move_number_menu_items(ui, ctrl, lang);
+                    }).is_some();
+
+                    let mut mn_arrow_btn = ui.button("").icon(IconName::ChevronUp).small();
+                    if mn_active {
+                        mn_arrow_btn = mn_arrow_btn.variant(ButtonVariant::Secondary);
+                    } else {
+                        mn_arrow_btn = mn_arrow_btn.ghost();
+                    }
+                    let mn_arrow_r = mn_arrow_btn.response();
+                    state.move_numbers_menu_rect = mn_arrow_r.rect();
+                    crate::views::onboarding::tip(ui, &mn_arrow_r, ctrl, "pb_move_numbers", &mn_sc);
+                    state.popup_menu_open |= ui.dropdown_menu(&mn_arrow_r)
+                        .side(cpui::Side::Top)
+                        .align(cpui::Align::End)
+                        .children(|ui| {
+                            ui.menu_label(tr_ui(lang, "display:grp_move_nums"));
+                            super::move_number_menu_items(ui, ctrl, lang);
+                        }).is_some();
+                });
                 if ctrl.display_mode != crate::actions::BoardDisplayMode::Normal {
                     let dm_key = match ctrl.display_mode {
                         crate::actions::BoardDisplayMode::OneColorBlack => "display:one_color_b",
@@ -592,15 +674,17 @@ pub fn playback_bar(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         ctrl.dispatch(UserAction::SwitchCollectionGame(1));
                     }
                 }
-                let res_r = ui
-                    .button(tr_key(lang, "resign"))
-                    .small()
-                    .ghost()
-                    .danger()
-                    .response();
-                crate::views::onboarding::tip(ui, &res_r, ctrl, "pb_resign", "");
-                if res_r.clicked() {
-                    ctrl.dispatch(UserAction::Resign);
+                if ctrl.mode == kata_core::AppMode::Play {
+                    let res_r = ui
+                        .button(tr_key(lang, "resign"))
+                        .small()
+                        .ghost()
+                        .danger()
+                        .response();
+                    crate::views::onboarding::tip(ui, &res_r, ctrl, "pb_resign", "");
+                    if res_r.clicked() {
+                        ctrl.dispatch(UserAction::Resign);
+                    }
                 }
                 if ctrl.active_board_crop().is_some()
                     && ui

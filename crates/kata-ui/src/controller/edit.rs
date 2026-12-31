@@ -149,29 +149,27 @@ impl AppController {
     }
 
     pub(crate) fn set_edit_mode(&mut self, active: bool) {
+        let was_active = self.edit.active;
         if active {
             if self.edit_mutation_locked() {
                 return;
             }
-            self.dojo.board_mode = false;
-            self.joseki.drill = None;
-            self.joseki.drill_entered_draft = false;
-            self.joseki.drill_hint_coord = None;
-            self.joseki.explore_mode = false;
-            self.joseki.explore_entered_draft = false;
-            self.joseki.explore_title.clear();
-            if self.game.is_in_draft() {
-                let _ = self.game.exit_draft();
-            }
-            if self.game.insert_mode {
-                let _ = self.game.toggle_insert_mode();
-            }
+            self.exit_all_isolated_modes();
             self.suspend_main_game_background();
             self.clear_pending_ai();
             self.edit.active = true;
             self.set_status_bi(
                 "已进入棋谱编辑模式（手动摆棋，Space 切换黑白，Ctrl+Z/Y 撤销重做，左键拖曳连摆）",
                 "Entered Edit Mode (Manual setup, Space toggles B/W, Ctrl+Z/Y undo/redo, drag to paint)",
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                "已进入棋谱编辑模式",
+                "Entered Edit Mode",
+                Some("Space 切换黑白，Ctrl+Z/Y 撤销重做，左键拖曳连摆"),
+                Some("Space toggles B/W, Ctrl+Z/Y undo/redo, drag to paint"),
+                Some(4),
             );
         } else {
             self.edit.active = false;
@@ -180,6 +178,17 @@ impl AppController {
                 self.maybe_trigger_ai_turn();
             }
             self.set_status_bi("已退出棋谱编辑模式", "Exited Edit Mode");
+            if was_active {
+                self.push_toast_bi(
+                    Some("mode-notice"),
+                    crate::controller::ToastTone::Info,
+                    "已退出棋谱编辑模式",
+                    "Exited Edit Mode",
+                    None,
+                    None,
+                    Some(3),
+                );
+            }
         }
         self.bump_board();
     }

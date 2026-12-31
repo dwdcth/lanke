@@ -217,11 +217,12 @@ fn player_setup_card(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: Lang) {
 }
 
 fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, lang: Lang) {
-    let t = ui.theme();
     let sc_map = ctrl.config.shortcuts.clone();
     let sc = |a| crate::shortcuts::shortcut_label_map(&sc_map, a);
     use crate::shortcuts::ShortcutAction as SA;
     ui.column().w_fill().gap(2).children(|ui| {
+        // Section 1: Game & Files
+        section_title(ui, &tr_ui(lang, "menu:sec_file"));
         if menu_action_row(
             ui,
             IconName::FilePlus,
@@ -261,6 +262,48 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.file.open_request = true;
         }
+        if menu_action_row(ui, IconName::FileText, &tr_ui(lang, "game_info:menu"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::GameInfo);
+        }
+        ui.row().w_fill().gap(6).py(4).children(|ui| {
+            if ui
+                .button(tr_ui(lang, "copy_sgf"))
+                .icon(IconName::Copy)
+                .small()
+                .variant(cpui::ButtonVariant::Secondary)
+                .w_fill()
+                .clicked()
+            {
+                ui.copy_text(ctrl.sgf_string());
+                ui.close_dialog(DLG_MAIN_MENU);
+            }
+            if ui
+                .button(tr_ui(lang, "paste_sgf"))
+                .icon(IconName::Clipboard)
+                .small()
+                .variant(cpui::ButtonVariant::Secondary)
+                .w_fill()
+                .clicked()
+            {
+                // Only clipboard text that actually looks like an SGF tree
+                // (same heuristic as the global Ctrl+V shortcut).
+                if let Some(text) = ui.clipboard_text().filter(|t| t.contains("(;")) {
+                    ctrl.dispatch(UserAction::LoadSgfContent(text));
+                }
+                ui.close_dialog(DLG_MAIN_MENU);
+            }
+        });
+        if ctrl.mode == kata_core::AppMode::Play
+            && menu_action_row_danger(ui, IconName::Flag, &tr_key(lang, "resign"), "")
+        {
+            ui.close_dialog(DLG_MAIN_MENU);
+            ctrl.dispatch(UserAction::Resign);
+        }
+
+        // Section 2: Study & Tools
+        ui.separator();
+        section_title(ui, &tr_ui(lang, "menu:sec_study"));
         if menu_action_row(
             ui,
             IconName::Archive,
@@ -347,60 +390,28 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Ogs);
         }
-        if menu_action_row(ui, IconName::FileText, &tr_ui(lang, "game_info:menu"), "") {
+        if menu_action_row(
+            ui,
+            IconName::MessageSquare,
+            &tr_ui(lang, "coach:panel_title"),
+            &sc(SA::OpenCoachPanel),
+        ) {
             ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::GameInfo);
+            state.set_info_tab_index(2);
+            state.modals.request(ModalId::CoachPanel);
         }
-        if menu_action_row(ui, IconName::Terminal, &tr_ui(lang, "engine_log:menu"), "") {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::EngineLog);
-        }
-        ui.row().w_fill().gap(6).py(4).children(|ui| {
-            if ui
-                .button(tr_ui(lang, "copy_sgf"))
-                .icon(IconName::Copy)
-                .small()
-                .variant(cpui::ButtonVariant::Secondary)
-                .w_fill()
-                .clicked()
-            {
-                ui.copy_text(ctrl.sgf_string());
-                ui.close_dialog(DLG_MAIN_MENU);
-            }
-            if ui
-                .button(tr_ui(lang, "paste_sgf"))
-                .icon(IconName::Clipboard)
-                .small()
-                .variant(cpui::ButtonVariant::Secondary)
-                .w_fill()
-                .clicked()
-            {
-                // Only clipboard text that actually looks like an SGF tree
-                // (same heuristic as the global Ctrl+V shortcut).
-                if let Some(text) = ui.clipboard_text().filter(|t| t.contains("(;")) {
-                    ctrl.dispatch(UserAction::LoadSgfContent(text));
-                }
-                ui.close_dialog(DLG_MAIN_MENU);
-            }
-        });
+
+        // Section 3: Settings & Logs
         ui.separator();
+        section_title(ui, &tr_ui(lang, "menu:sec_settings"));
         if menu_action_row(
             ui,
-            IconName::Timer,
-            &tr_key(lang, "menu:clocksettings"),
-            &sc(SA::OpenTimer),
+            IconName::Settings,
+            &tr_key(lang, "menu:settings"),
+            &sc(SA::OpenEngineSettings),
         ) {
             ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Timer);
-        }
-        if menu_action_row(
-            ui,
-            IconName::Award,
-            &tr_key(lang, "menu:teachsettings"),
-            &sc(SA::OpenTeacher),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Teacher);
+            state.modals.request(ModalId::Engine);
         }
         if menu_action_row(
             ui,
@@ -413,22 +424,21 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         }
         if menu_action_row(
             ui,
-            IconName::Settings,
-            &tr_key(lang, "menu:settings"),
-            &sc(SA::OpenEngineSettings),
+            IconName::Award,
+            &tr_key(lang, "menu:teachsettings"),
+            &sc(SA::OpenTeacher),
         ) {
             ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Engine);
+            state.modals.request(ModalId::Teacher);
         }
         if menu_action_row(
             ui,
-            IconName::Sparkle,
-            &tr_ui(lang, "coach:panel_title"),
-            &sc(SA::OpenCoachPanel),
+            IconName::Timer,
+            &tr_key(lang, "menu:clocksettings"),
+            &sc(SA::OpenTimer),
         ) {
             ui.close_dialog(DLG_MAIN_MENU);
-            state.set_info_tab_index(2);
-            state.modals.request(ModalId::CoachPanel);
+            state.modals.request(ModalId::Timer);
         }
         if menu_action_row(
             ui,
@@ -448,8 +458,11 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Shortcuts);
         }
-        // M9-10: F9 distributed self-play training entry (upstream
-        // gui.kv:1048-1052 `menu:distributed` → contribute popup).
+        if menu_action_row(ui, IconName::Terminal, &tr_ui(lang, "engine_log:menu"), "") {
+            ui.close_dialog(DLG_MAIN_MENU);
+            state.modals.request(ModalId::EngineLog);
+        }
+        // M9-10: F9 distributed self-play training entry.
         if menu_action_row(
             ui,
             IconName::Users,
@@ -463,7 +476,6 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             ui.close_dialog(DLG_MAIN_MENU);
             ctrl.dispatch(UserAction::StartOnboardingTour);
         }
-        let _ = t;
     });
 }
 
@@ -550,7 +562,28 @@ fn pinned_appearance_and_lang(ui: &mut Ui<'_>, ctrl: &mut AppController, lang: L
 }
 
 fn menu_action_row(ui: &mut Ui<'_>, icon: IconName, label: &str, shortcut: &str) -> bool {
+    menu_action_row_inner(ui, icon, label, shortcut, false)
+}
+
+fn menu_action_row_danger(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    label: &str,
+    shortcut: &str,
+) -> bool {
+    menu_action_row_inner(ui, icon, label, shortcut, true)
+}
+
+fn menu_action_row_inner(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    label: &str,
+    shortcut: &str,
+    danger: bool,
+) -> bool {
     let t = ui.theme();
+    let icon_col = if danger { t.danger } else { t.muted_foreground };
+    let text_col = if danger { t.danger } else { t.foreground };
     let (_, resp) = ui
         .container(
             Style::row()
@@ -563,8 +596,8 @@ fn menu_action_row(ui: &mut Ui<'_>, icon: IconName, label: &str, shortcut: &str)
         )
         .hover(|s| s.bg(t.muted))
         .children_with_response(|ui| {
-            ui.icon(icon).size(15).text_color(t.muted_foreground);
-            ui.text(label).text_sm().truncate();
+            ui.icon(icon).size(15).text_color(icon_col);
+            ui.text(label).text_sm().text_color(text_col).truncate();
             ui.spacer();
             ui.text(shortcut).text_size(11.0).mono().muted();
         });

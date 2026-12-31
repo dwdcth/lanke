@@ -623,35 +623,59 @@ impl AppController {
     }
 
     pub(crate) fn set_dojo_board_mode(&mut self, enabled: bool) {
+        let was_board_mode = self.dojo.board_mode;
         if enabled {
-            self.edit.active = false;
+            if self.dojo.active_problem.is_none() {
+                if self.dojo.problems.is_empty() {
+                    self.refresh_dojo();
+                }
+                if let Some(first_id) = self.dojo.problems.first().map(|p| p.id.clone()) {
+                    self.open_dojo_problem(&first_id);
+                }
+            }
+            if self.dojo.active_problem.is_none() {
+                self.set_status_bi("死活道场暂无可用题目", "No Dojo problems available");
+                self.push_toast_bi(
+                    Some("mode-notice"),
+                    crate::controller::ToastTone::Warning,
+                    "死活道场暂无可用题目",
+                    "No Dojo problems available",
+                    None,
+                    None,
+                    Some(4),
+                );
+                return;
+            }
+            self.exit_all_isolated_modes();
             self.suspend_main_game_background();
-            if self.game.is_in_draft() {
-                self.toggle_draft_mode();
-            }
-            self.joseki.drill = None;
-            self.joseki.drill_entered_draft = false;
-            self.joseki.drill_hint_coord = None;
-            self.joseki.explore_mode = false;
-            self.joseki.explore_entered_draft = false;
-            self.joseki.explore_title.clear();
-        }
-        if enabled && self.dojo.active_problem.is_none() {
-            if self.dojo.problems.is_empty() {
-                self.refresh_dojo();
-            }
-            if let Some(first_id) = self.dojo.problems.first().map(|p| p.id.clone()) {
-                self.open_dojo_problem(&first_id);
-            }
-        }
-        self.dojo.board_mode = enabled && self.dojo.active_problem.is_some();
-        if self.dojo.board_mode {
+            self.dojo.board_mode = true;
             self.set_status_bi(
                 "已进入主棋盘做题模式（点击棋盘直接落子判题）",
                 "Entered main-board Dojo solving mode (click board to play)",
             );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Info,
+                "已进入主棋盘做题模式",
+                "Entered Dojo board mode",
+                Some("点击棋盘直接作答，退出后自动恢复原对局"),
+                Some("Click board to solve; exiting restores your main game"),
+                Some(4),
+            );
         } else {
+            self.dojo.board_mode = false;
             self.set_status_bi("已退出主棋盘做题模式", "Exited Dojo solving mode");
+            if was_board_mode {
+                self.push_toast_bi(
+                    Some("mode-notice"),
+                    crate::controller::ToastTone::Success,
+                    "已退出道场做题，原对局已恢复",
+                    "Exited Dojo mode; original game restored",
+                    None,
+                    None,
+                    Some(4),
+                );
+            }
             self.maybe_trigger_ai_turn();
         }
         self.bump_board();

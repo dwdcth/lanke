@@ -91,17 +91,7 @@ impl AppController {
         self.ogs.pending_fetch_game_id = None;
         self.ogs.loading = false;
         self.ogs.error = None;
-        self.dojo.board_mode = false;
-        self.edit.active = false;
-        self.joseki.drill = None;
-        self.joseki.drill_entered_draft = false;
-        self.joseki.drill_hint_coord = None;
-        self.joseki.explore_mode = false;
-        self.joseki.explore_entered_draft = false;
-        self.joseki.explore_title.clear();
-        if self.game.is_in_draft() {
-            let _ = self.game.exit_draft();
-        }
+        self.exit_all_isolated_modes();
         self.stop_contribute();
         self.teardown_engine();
         self.cancel_coach();

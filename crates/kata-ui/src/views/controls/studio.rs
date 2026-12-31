@@ -98,103 +98,128 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     let t = ui.theme();
     ui.container(panel_card_style(&t).w_fill().h_fill().p(8).gap(6))
         .children(|ui| {
-            ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
-                // Dedicated Go Strength Assessment Exam HUD while Mode A is running.
-                if ctrl.assessment.board_exam_active {
+            // Full-takeover modes always scroll as a single column.
+            if ctrl.assessment.board_exam_active {
+                ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
                     assessment_exam_panel(ui, ctrl);
-                    return;
-                }
-                // Compact Placement Match banner while Mode C is running.
-                if ctrl.assessment.placement_active {
-                    assessment_placement_banner(ui, ctrl);
-                }
-                // Dedicated Dojo solver workspace while solving on the main board.
-                if ctrl.dojo.board_mode && ctrl.dojo.active_problem.is_some() {
+                });
+                return;
+            }
+            if ctrl.dojo.board_mode && ctrl.dojo.active_problem.is_some() {
+                ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
                     dojo_studio_panel(ui, ctrl, state);
-                    return;
-                }
-                // Dedicated Joseki drill or exploration banner when active.
-                if ctrl.joseki.drill.is_some() {
-                    joseki_drill_banner(ui, ctrl, state);
-                } else if ctrl.joseki.explore_mode {
-                    joseki_explore_banner(ui, ctrl, state);
-                }
-                // 1. Side-by-side player cards (equal 2-column grid, stretched height).
-                let (_, players_r) = ui
-                    .container(Style::grid_cols(2).gap(6).items_stretch())
-                    .children_with_response(|ui| {
-                        player_card(ui, ctrl, state, kata_core::Color::Black);
-                        player_card(ui, ctrl, state, kata_core::Color::White);
+                });
+                return;
+            }
+
+            let anns = state.annotations_for(ctrl);
+            let tree_vm = state.tree.view_model_for(ctrl, &anns);
+            let graph_open = panel_open(ctrl, PANEL_GRAPH);
+            let stats_open = panel_open(ctrl, PANEL_STATS);
+            let notes_open = panel_open(ctrl, PANEL_NOTES);
+            let has_extra_cards = ctrl.assessment.placement_active
+                || ctrl.joseki.drill.is_some()
+                || ctrl.joseki.explore_mode
+                || ctrl.edit.active
+                || ctrl.config.ui_state.show_mini_eval_board
+                || ctrl.game.is_in_draft();
+            let (_, win_h) = ui.window_size();
+            let upper_h = 104.0
+                + crate::views::movetree::estimated_height(&tree_vm)
+                + if graph_open { 164.0 } else { 32.0 }
+                + if stats_open { 188.0 } else { 38.0 }
+                + 24.0;
+            let pin_tabs = notes_open && !has_extra_cards && (win_h - 88.0 - upper_h) >= 195.0;
+
+            if pin_tabs {
+                ui.column().w_fill().h_fill().gap(6).children(|ui| {
+                    let shared_info = studio_upper_sections(ui, ctrl, state, &anns, tree_vm);
+                    let (_, tabs_r) = ui
+                        .column()
+                        .w_fill()
+                        .h_fill()
+                        .children_with_response(|ui| {
+                            tabbed_card(ui, ctrl, state, shared_info.as_ref(), true);
+                        });
+                    crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
+                });
+            } else {
+                ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
+                    let shared_info = studio_upper_sections(ui, ctrl, state, &anns, tree_vm);
+                    let (_, tabs_r) = ui.column().w_fill().children_with_response(|ui| {
+                        tabbed_card(ui, ctrl, state, shared_info.as_ref(), false);
                     });
-                crate::views::onboarding::anchor_tip(
-                    ui,
-                    &players_r,
-                    ctrl,
-                    state,
-                    "studio_players",
-                    "",
-                );
-                // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
-                if let Some(cmp) = crate::view_model::DraftComparisonView::build(ctrl) {
-                    draft_comparison_bar(ui, ctrl, state, &cmp);
-                }
-                // 1c. Phase E: Edit Mode 3x3 nine-grid toolbox + inline node note/name editor.
-                if ctrl.edit.active {
-                    let (_, tb_r) = ui
-                        .column()
-                        .w_fill()
-                        .children_with_response(|ui| {
-                            edit_toolbox_card(ui, ctrl, state);
-                        });
-                    crate::views::onboarding::anchor(state, "edit_toolbox", tb_r.rect());
-                    let (_, nt_r) = ui
-                        .column()
-                        .w_fill()
-                        .children_with_response(|ui| {
-                            edit_note_card(ui, ctrl, state);
-                        });
-                    crate::views::onboarding::anchor(state, "edit_notes", nt_r.rect());
-                }
-                // 2. Horizontal interactive move tree (memoized `Arc<MoveTreeViewModel>` + `annotate_game`).
-                let anns = state.annotations_for(ctrl);
-                let tree_vm = state.tree.view_model_for(ctrl, &anns);
-                let (_, mt_r) = ui.column().w_fill().children_with_response(|ui| {
-                    crate::views::movetree::declare_arc(
-                        ui,
-                        ctrl,
-                        tree_vm,
-                        &mut state.tree,
-                        &mut state.modals,
-                    );
+                    crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
                 });
-                crate::views::onboarding::anchor(state, "studio_movetree", mt_r.rect());
-                // 3. Dual-curve graph (collapsible, M10-21).
-                let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
-                let (_, gr_r) = ui.column().w_fill().children_with_response(|ui| {
-                    crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
-                });
-                crate::views::onboarding::anchor(state, "studio_graph", gr_r.rect());
-                // Build InfoViewModel ONCE per frame (shared by stats + tabbed card).
-                let stats_open = panel_open(ctrl, PANEL_STATS);
-                let notes_open = panel_open(ctrl, PANEL_NOTES);
-                let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
-                let need_details = notes_open && state.info_tab_index() == 0 && details;
-                let shared_info =
-                    (stats_open || notes_open || ctrl.config.ui_state.show_mini_eval_board)
-                        .then(|| InfoViewModel::build_with_annotations(ctrl, &anns, need_details));
-                // 4. Stats strip (collapsible, M10-21).
-                stats_panel(ui, ctrl, shared_info.as_ref());
-                // 4b. Optional collapsible Mini Eval Board (pure CPU canvas).
-                if ctrl.config.ui_state.show_mini_eval_board {
-                    mini_eval_board_card(ui, ctrl, shared_info.as_ref());
-                }
-                // 5. Info / Candidates / Notes tabs (collapsible, M10-21).
-                let (_, tabs_r) = ui.column().w_fill().children_with_response(|ui| {
-                    tabbed_card(ui, ctrl, state, shared_info.as_ref());
-                });
-                crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
-            });
+            }
         });
+}
+
+fn studio_upper_sections(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    state: &mut AppUiState,
+    anns: &[kata_ai::AnnotatedMove],
+    tree_vm: std::sync::Arc<crate::view_model::MoveTreeViewModel>,
+) -> Option<InfoViewModel> {
+    // Compact Placement Match banner while Mode C is running.
+    if ctrl.assessment.placement_active {
+        assessment_placement_banner(ui, ctrl);
+    }
+    // Dedicated Joseki drill or exploration banner when active.
+    if ctrl.joseki.drill.is_some() {
+        joseki_drill_banner(ui, ctrl, state);
+    } else if ctrl.joseki.explore_mode {
+        joseki_explore_banner(ui, ctrl, state);
+    }
+    // 1. Side-by-side player cards (equal 2-column grid, stretched height).
+    let (_, players_r) = ui
+        .container(Style::grid_cols(2).gap(6).items_stretch())
+        .children_with_response(|ui| {
+            player_card(ui, ctrl, state, kata_core::Color::Black);
+            player_card(ui, ctrl, state, kata_core::Color::White);
+        });
+    crate::views::onboarding::anchor_tip(ui, &players_r, ctrl, state, "studio_players", "");
+    // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
+    if let Some(cmp) = crate::view_model::DraftComparisonView::build(ctrl) {
+        draft_comparison_bar(ui, ctrl, state, &cmp);
+    }
+    // 1c. Phase E: Edit Mode 3x3 nine-grid toolbox + inline node note/name editor.
+    if ctrl.edit.active {
+        let (_, tb_r) = ui.column().w_fill().children_with_response(|ui| {
+            edit_toolbox_card(ui, ctrl, state);
+        });
+        crate::views::onboarding::anchor(state, "edit_toolbox", tb_r.rect());
+        let (_, nt_r) = ui.column().w_fill().children_with_response(|ui| {
+            edit_note_card(ui, ctrl, state);
+        });
+        crate::views::onboarding::anchor(state, "edit_notes", nt_r.rect());
+    }
+    // 2. Horizontal interactive move tree.
+    let (_, mt_r) = ui.column().w_fill().children_with_response(|ui| {
+        crate::views::movetree::declare_arc(ui, ctrl, tree_vm, &mut state.tree, &mut state.modals);
+    });
+    crate::views::onboarding::anchor(state, "studio_movetree", mt_r.rect());
+    // 3. Dual-curve graph (collapsible, M10-21).
+    let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
+    let (_, gr_r) = ui.column().w_fill().children_with_response(|ui| {
+        crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
+    });
+    crate::views::onboarding::anchor(state, "studio_graph", gr_r.rect());
+    // Build InfoViewModel ONCE per frame (shared by stats + tabbed card).
+    let stats_open = panel_open(ctrl, PANEL_STATS);
+    let notes_open = panel_open(ctrl, PANEL_NOTES);
+    let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
+    let need_details = notes_open && state.info_tab_index() == 0 && details;
+    let shared_info = (stats_open || notes_open || ctrl.config.ui_state.show_mini_eval_board)
+        .then(|| InfoViewModel::build_with_annotations(ctrl, anns, need_details));
+    // 4. Stats strip (collapsible, M10-21).
+    stats_panel(ui, ctrl, shared_info.as_ref());
+    // 4b. Optional collapsible Mini Eval Board (pure CPU canvas).
+    if ctrl.config.ui_state.show_mini_eval_board {
+        mini_eval_board_card(ui, ctrl, shared_info.as_ref());
+    }
+    shared_info
 }
 
 fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -1475,12 +1500,18 @@ fn tabbed_card(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     shared_info: Option<&InfoViewModel>,
+    pinned: bool,
 ) {
     let t = ui.theme();
     let lang = ctrl.config.general.parsed_lang();
     let open = panel_open(ctrl, PANEL_NOTES);
     let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
-    ui.container(panel_card_style(&t).p(8).gap(6))
+    let card_style = if pinned {
+        panel_card_style(&t).w_fill().h_fill().p(8).gap(6)
+    } else {
+        panel_card_style(&t).p(8).gap(6)
+    };
+    ui.container(card_style)
         .children(|ui| {
             let mut new_details = details;
             let mut tab = state.info_tab_index();
@@ -1597,16 +1628,46 @@ fn tabbed_card(
                 match tab {
                     1 => {
                         if let Some(info) = shared_info {
-                            candidates_tab(ui, ctrl, state, info);
+                            candidates_tab(ui, ctrl, state, info, pinned);
                         }
                     }
-                    2 => coach_tab(ui, ctrl, state),
-                    3 => joseki_tab(ui, ctrl, state),
-                    4 => note_tab(ui, ctrl, state),
-                    5 => moves_tab(ui, ctrl, state),
+                    2 => {
+                        if pinned {
+                            ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                                coach_tab(ui, ctrl, state);
+                            });
+                        } else {
+                            coach_tab(ui, ctrl, state);
+                        }
+                    }
+                    3 => {
+                        if pinned {
+                            ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                                joseki_tab(ui, ctrl, state);
+                            });
+                        } else {
+                            joseki_tab(ui, ctrl, state);
+                        }
+                    }
+                    4 => {
+                        if pinned {
+                            ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                                note_tab(ui, ctrl, state);
+                            });
+                        } else {
+                            note_tab(ui, ctrl, state);
+                        }
+                    }
+                    5 => moves_tab(ui, ctrl, state, pinned),
                     _ => {
                         if let Some(info) = shared_info {
-                            info_tab(ui, ctrl, state, info, &mut new_details);
+                            if pinned {
+                                ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                                    info_tab(ui, ctrl, state, info, &mut new_details);
+                                });
+                            } else {
+                                info_tab(ui, ctrl, state, info, &mut new_details);
+                            }
                         }
                     }
                 }
@@ -1875,6 +1936,7 @@ fn candidates_tab(
     ctrl: &mut AppController,
     state: &mut AppUiState,
     info: &InfoViewModel,
+    pinned: bool,
 ) {
     let lang = ctrl.config.general.parsed_lang();
     if ctrl.guess.active {
@@ -1887,66 +1949,75 @@ fn candidates_tab(
         ui.text(tr_ui(lang, "no_analysis_yet")).text_sm().muted();
         return;
     }
-    ui.row().w_fill().items_center().justify_between().children(|ui| {
-        ui.text(tr_key(lang, "stats:winrate"))
-            .selectable()
-            .text_size(11.0)
-            .muted();
-        let persp_lbl = if info.winrate_perspective_current {
-            tr_ui(lang, "wr_persp:current")
-        } else {
-            tr_ui(lang, "wr_persp:black")
-        };
-        if ui
-            .button(persp_lbl)
-            .small()
-            .ghost()
-            .tooltip(tr_ui(lang, "wr_persp:tip"))
-            .clicked()
+    let body = if pinned {
+        ui.column().w_fill().h_fill().gap(4)
+    } else {
+        ui.column().w_fill().gap(4)
+    };
+    body.children(|ui| {
+        ui.row().w_fill().items_center().justify_between().children(|ui| {
+            ui.text(tr_key(lang, "stats:winrate"))
+                .selectable()
+                .text_size(11.0)
+                .muted();
+            let persp_lbl = if info.winrate_perspective_current {
+                tr_ui(lang, "wr_persp:current")
+            } else {
+                tr_ui(lang, "wr_persp:black")
+            };
+            if ui
+                .button(persp_lbl)
+                .small()
+                .ghost()
+                .tooltip(tr_ui(lang, "wr_persp:tip"))
+                .clicked()
+            {
+                ctrl.dispatch(UserAction::ToggleWinratePerspective);
+            }
+        });
+        let col_move = tr_ui(lang, "move_col");
+        let col_wr = tr_key(lang, "stats:winrate");
+        let col_score = tr_key(lang, "tab:score");
+        let col_visits = tr_ui(lang, "visits");
+        let col_pv = tr_ui(lang, "pv_col");
+        let columns = [
+            cpui::TableColumn::new(&col_move).w(46.0),
+            cpui::TableColumn::new(&col_wr).w(52.0),
+            cpui::TableColumn::new(&col_score).w(50.0),
+            cpui::TableColumn::new(&col_visits).w(50.0),
+            cpui::TableColumn::new(&col_pv),
+        ];
+        let rows = info.candidates.len();
+        // Clicking a candidate plays it on the board (clickable move list).
+        let mut selected = state.candidate_selected.take();
+        let resp = ui.key("candidates-table", |ui| {
+            let mut table = ui.table(&columns, rows).row_height(20).selected(&mut selected);
+            if pinned {
+                table = table.h_fill();
+            }
+            table.show(|row, i| {
+                let cand = &info.candidates[i];
+                let label = if cand.label == "pass" {
+                    tr_key(lang, "board-pass")
+                } else {
+                    cand.label.clone()
+                };
+                row.text(label);
+                row.text(cand.winrate.clone());
+                row.text(cand.score.clone());
+                row.text(cand.visits.clone()).muted();
+                row.text(cand.pv.clone()).muted();
+            })
+        });
+        let clicked = resp.activated().or(selected.filter(|_| resp.changed()));
+        if let Some(index) = clicked
+            && let Some(coord) = info.candidates.get(index).and_then(|c| c.coord)
         {
-            ctrl.dispatch(UserAction::ToggleWinratePerspective);
+            ctrl.dispatch(UserAction::PlayIntersection(coord));
+        } else {
+            state.candidate_selected = selected;
         }
     });
-    let col_move = tr_ui(lang, "move_col");
-    let col_wr = tr_key(lang, "stats:winrate");
-    let col_score = tr_key(lang, "tab:score");
-    let col_visits = tr_ui(lang, "visits");
-    let col_pv = tr_ui(lang, "pv_col");
-    let columns = [
-        cpui::TableColumn::new(&col_move).w(46.0),
-        cpui::TableColumn::new(&col_wr).w(52.0),
-        cpui::TableColumn::new(&col_score).w(50.0),
-        cpui::TableColumn::new(&col_visits).w(50.0),
-        cpui::TableColumn::new(&col_pv),
-    ];
-    let rows = info.candidates.len();
-    // Clicking a candidate plays it on the board (clickable move list).
-    let mut selected = state.candidate_selected.take();
-    let resp = ui
-        .table(&columns, rows)
-        .row_height(20)
-        .selected(&mut selected)
-        .show(|row, i| {
-            let cand = &info.candidates[i];
-            let label = if cand.label == "pass" {
-                tr_key(lang, "board-pass")
-            } else {
-                cand.label.clone()
-            };
-            row.text(label);
-            row.text(cand.winrate.clone());
-            row.text(cand.score.clone());
-            row.text(cand.visits.clone()).muted();
-            row.text(cand.pv.clone()).muted();
-        });
-    let clicked = resp.activated().or(selected.filter(|_| resp.changed()));
-    if let Some(index) = clicked
-        && let Some(coord) = info.candidates.get(index).and_then(|c| c.coord)
-    {
-        ctrl.dispatch(UserAction::PlayIntersection(coord));
-    } else {
-        state.candidate_selected = selected;
-    }
 }
 
 fn edit_toolbox_card(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -3259,7 +3330,7 @@ fn note_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     }
 }
 
-fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
+fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, pinned: bool) {
     let lang = ctrl.config.general.parsed_lang();
     if ctrl.guess.active {
         ui.text(tr_ui(lang, "guess:spoiler_hidden"))
@@ -3268,7 +3339,12 @@ fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
         return;
     }
 
-    ui.column().w_fill().gap(4).children(|ui| {
+    let outer = if pinned {
+        ui.column().w_fill().h_fill().gap(4)
+    } else {
+        ui.column().w_fill().gap(4)
+    };
+    outer.children(|ui| {
         ui.row().w_fill().gap(4).items_center().children(|ui| {
             let submitted = ui
                 .text_input(&mut state.move_list_filter)
@@ -3426,7 +3502,12 @@ fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
         }
         let cur = ctrl.game.current;
         let t = ui.theme();
-        ui.scroll().w_fill().max_h(190.0).gap(2).children(|ui| {
+        let scroll = if pinned {
+            ui.scroll().w_fill().h_fill().gap(2)
+        } else {
+            ui.scroll().w_fill().max_h(190.0).gap(2)
+        };
+        scroll.children(|ui| {
             for row in rows.iter() {
                 ui.key(row.nid.0, |ui| {
                     let active = row.nid == cur;

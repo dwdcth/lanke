@@ -144,6 +144,25 @@ pub enum SoundEffect {
     Boing,
 }
 
+/// UI-free toast tone mapped to UI toast tones by the app shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// UI-free notification queued by the controller for visible Toast display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControllerToast {
+    pub key: Option<&'static str>,
+    pub title: String,
+    pub description: Option<String>,
+    pub tone: ToastTone,
+    pub duration_secs: Option<u64>,
+}
+
 /// M2-19/M7-14: state of an in-progress "setup position" AI self-play run
 /// (upstream `Game.selfplay(until_move, target_b_advantage)`, game.py:690-780).
 #[derive(Debug, Clone)]
@@ -197,6 +216,7 @@ pub struct AppController {
     /// Node waiting for complete standard analysis before an AI move runs.
     pub pending_ai_node: Option<NodeId>,
     pending_sounds: Vec<SoundEffect>,
+    pub pending_toasts: Vec<ControllerToast>,
     /// Board intersection currently under the pointer (PV preview target).
     pub hover_coord: Option<kata_core::Coord>,
     /// PV being animated on the board (principal variation of the hovered move).
@@ -325,6 +345,7 @@ impl AppController {
             pending_ai_query: None,
             pending_ai_node: None,
             pending_sounds: Vec::new(),
+            pending_toasts: Vec::new(),
             hover_coord: None,
             animating_pv: None,
             pv_index: 0,
@@ -669,6 +690,52 @@ impl AppController {
     pub fn set_status_bi(&mut self, zh: impl AsRef<str>, en: impl AsRef<str>) {
         let lang = self.config.general.parsed_lang();
         self.status_message = crate::i18n::tr_bi(lang, zh.as_ref(), en.as_ref());
+    }
+
+    /// Queue a UI-free toast notification. Deduplicates by `key` when provided
+    /// and caps the queue at 8 entries.
+    pub fn push_toast(&mut self, toast: ControllerToast) {
+        if let Some(key) = toast.key
+            && let Some(pos) = self.pending_toasts.iter().position(|t| t.key == Some(key))
+        {
+            self.pending_toasts[pos] = toast;
+            return;
+        }
+        if self.pending_toasts.len() >= 8 {
+            let overflow = self.pending_toasts.len() - 7;
+            self.pending_toasts.drain(0..overflow);
+        }
+        self.pending_toasts.push(toast);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_toast_bi(
+        &mut self,
+        key: Option<&'static str>,
+        tone: ToastTone,
+        zh_title: impl AsRef<str>,
+        en_title: impl AsRef<str>,
+        zh_desc: Option<&str>,
+        en_desc: Option<&str>,
+        duration_secs: Option<u64>,
+    ) {
+        let lang = self.config.general.parsed_lang();
+        let title = crate::i18n::tr_bi(lang, zh_title.as_ref(), en_title.as_ref());
+        let description = match (zh_desc, en_desc) {
+            (Some(zh), Some(en)) => Some(crate::i18n::tr_bi(lang, zh, en)),
+            _ => None,
+        };
+        self.push_toast(ControllerToast {
+            key,
+            title,
+            description,
+            tone,
+            duration_secs,
+        });
+    }
+
+    pub fn take_pending_toasts(&mut self) -> Vec<ControllerToast> {
+        std::mem::take(&mut self.pending_toasts)
     }
 
     pub(crate) fn ogs_lock_message(&self) -> String {

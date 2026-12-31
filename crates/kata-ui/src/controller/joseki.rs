@@ -246,19 +246,30 @@ impl AppController {
         label: String,
         moves: Vec<(Coord, Color)>,
     ) {
-        self.dojo.board_mode = false;
-        self.edit.active = false;
-        self.joseki.drill = None;
-        self.joseki.drill_feedback.clear();
-        self.joseki.drill_hint_coord = None;
-        if !self.game.is_in_draft() {
+        let already_in_joseki_draft = self.game.is_in_draft()
+            && (self.joseki.drill_entered_draft || self.joseki.explore_entered_draft);
+        if already_in_joseki_draft {
+            if self.guess.active {
+                self.stop_guess_mode();
+            }
+            self.dojo.board_mode = false;
+            self.edit.active = false;
+            self.joseki.drill = None;
+            self.joseki.drill_feedback.clear();
+            self.joseki.drill_hint_coord = None;
+            if self.joseki.drill_entered_draft {
+                self.joseki.drill_entered_draft = false;
+                self.joseki.explore_entered_draft = true;
+            }
+        } else {
+            self.exit_all_isolated_modes();
+            self.joseki.drill = None;
+            self.joseki.drill_feedback.clear();
+            self.joseki.drill_hint_coord = None;
             if let Err(e) = self.game.enter_draft() {
                 self.joseki.last_error = Some(format!("无法进入隔离研究模式: {e}"));
                 return;
             }
-            self.joseki.explore_entered_draft = true;
-        } else if self.joseki.drill_entered_draft {
-            self.joseki.drill_entered_draft = false;
             self.joseki.explore_entered_draft = true;
         }
         if let Some(engine) = &self.engine {
@@ -294,6 +305,15 @@ impl AppController {
                 self.joseki.explore_title
             ),
         );
+        self.push_toast_bi(
+            Some("mode-notice"),
+            crate::controller::ToastTone::Info,
+            format!("定式研究：{}", self.joseki.explore_title),
+            format!("Exploring joseki: {}", self.joseki.explore_title),
+            Some("已隔离至推演盘，原对局完整保留，退出后自动恢复"),
+            Some("Isolated on draft board; original game restores on exit"),
+            Some(5),
+        );
     }
 
     pub(crate) fn stop_joseki_explore(&mut self) {
@@ -313,6 +333,15 @@ impl AppController {
                 "已退出定式研究，原对局已恢复",
                 "Exited joseki explore; original game restored",
             );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                "已退出定式研究，原对局已恢复",
+                "Exited joseki explore; original game restored",
+                None,
+                None,
+                Some(4),
+            );
         }
     }
 
@@ -329,15 +358,30 @@ impl AppController {
             ));
             return;
         };
-        self.dojo.board_mode = false;
-        self.edit.active = false;
-        self.joseki.explore_mode = false;
-        self.joseki.explore_title.clear();
-        self.joseki.drill_hint_coord = None;
-        self.joseki.drill_last_wrong = false;
-        // Isolate the drill inside a Draft snapshot on a clean empty board so
-        // drill moves never collide with or pollute the user's real game.
-        if !self.game.is_in_draft() {
+        let already_in_joseki_draft = self.game.is_in_draft()
+            && (self.joseki.drill_entered_draft || self.joseki.explore_entered_draft);
+        if already_in_joseki_draft {
+            if self.guess.active {
+                self.stop_guess_mode();
+            }
+            self.dojo.board_mode = false;
+            self.edit.active = false;
+            self.joseki.explore_mode = false;
+            self.joseki.explore_title.clear();
+            self.joseki.drill_hint_coord = None;
+            self.joseki.drill_last_wrong = false;
+            if self.joseki.explore_entered_draft {
+                self.joseki.explore_entered_draft = false;
+                self.joseki.drill_entered_draft = true;
+            }
+        } else {
+            self.exit_all_isolated_modes();
+            self.joseki.explore_mode = false;
+            self.joseki.explore_title.clear();
+            self.joseki.drill_hint_coord = None;
+            self.joseki.drill_last_wrong = false;
+            // Isolate the drill inside a Draft snapshot on a clean empty board so
+            // drill moves never collide with or pollute the user's real game.
             if let Err(e) = self.game.enter_draft() {
                 self.joseki.last_error = Some(crate::i18n::tr_bi(
                     lang,
@@ -346,9 +390,6 @@ impl AppController {
                 ));
                 return;
             }
-            self.joseki.drill_entered_draft = true;
-        } else if self.joseki.explore_entered_draft {
-            self.joseki.explore_entered_draft = false;
             self.joseki.drill_entered_draft = true;
         }
         self.suspend_main_game_background();
@@ -369,6 +410,15 @@ impl AppController {
         self.after_board_change();
         self.bump_board();
         self.set_status(self.joseki.drill_feedback.clone());
+        self.push_toast_bi(
+            Some("mode-notice"),
+            crate::controller::ToastTone::Info,
+            format!("定式闯关：{name}（共 {total} 步）"),
+            format!("Joseki drill: {name} ({total} moves)"),
+            Some("已隔离至空盘演练，原对局完整保留，退出后自动恢复"),
+            Some("Isolated on clean board; original game restores on exit"),
+            Some(5),
+        );
     }
 
     pub(crate) fn show_joseki_drill_hint(&mut self) {
@@ -410,6 +460,15 @@ impl AppController {
             self.set_status_bi(
                 "已退出定式闯关，原对局已恢复",
                 "Exited joseki drill; original game restored",
+            );
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                "已退出定式闯关，原对局已恢复",
+                "Exited joseki drill; original game restored",
+                None,
+                None,
+                Some(4),
             );
         }
     }

@@ -31,6 +31,8 @@ pub struct MoveTreeState {
     zoom_last_scrolled: Option<NodeId>,
     /// Node under the right click that opened the context menu.
     menu_node: Option<NodeId>,
+    /// True during frames when the tree context menu is open (blocks Escape leak).
+    pub context_menu_open: bool,
     /// Memoized tree view model keyed by `(game_gen, current, tree_analysis_rev, tree_view_rev, nodes_len)`.
     cached_vm: Option<MoveTreeCache>,
 }
@@ -110,6 +112,12 @@ fn dot_position(dots: &[NodeDot], node: NodeId) -> Option<(f32, f32)> {
     dots.iter().find(|d| d.node == node).map(|d| (d.x, d.y))
 }
 
+/// Estimated total rendered height (header row + canvas strip) used by the
+/// studio panel to decide when to pin bottom tabs with `.h_fill()`.
+pub fn estimated_height(vm: &MoveTreeViewModel) -> f32 {
+    (PAD * 2.0 + (vm.max_row + 1) as f32 * STEP_Y).clamp(64.0, 176.0) + 28.0
+}
+
 /// Declare the move tree strip (taking an `Arc<MoveTreeViewModel>` to avoid per-frame deep clones).
 pub fn declare_arc(
     ui: &mut Ui<'_>,
@@ -187,7 +195,7 @@ pub fn declare_arc(
             state.menu_node = hit_scaled(&dots, px - rect.x + ox, py - rect.y).map(|d| d.node);
         }
         if let Some(node) = state.menu_node {
-            ui.context_menu(&canvas_resp).children(|ui| {
+            state.context_menu_open |= ui.context_menu(&canvas_resp).children(|ui| {
                 if ui
                     .menu_item(format!("{} (PageUp)", tr_key(lang, "Make Main Branch")))
                     .clicked()
@@ -228,7 +236,7 @@ pub fn declare_arc(
                     ctrl.dispatch(UserAction::UndoDeleteBranch);
                     state.menu_node = None;
                 }
-            });
+            }).is_some();
         }
         // Auto-scroll the strip to the current node once laid out.
         let view_w = canvas_resp.rect().w;

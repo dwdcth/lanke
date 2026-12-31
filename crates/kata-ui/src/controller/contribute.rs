@@ -97,11 +97,10 @@ impl AppController {
                 // `_do_katago_contribute` (__main__.py:404-417): analysis
                 // view, no pondering, the contribute engine replaces the
                 // analysis engine.
+                self.exit_all_isolated_modes();
                 if self.mode == kata_core::AppMode::Play {
                     self.mode = kata_core::AppMode::Analyze;
                 }
-                self.stop_pv_animation();
-                self.edit.active = false;
                 self.teardown_engine();
                 // A failed start reports through the event channel
                 // (`StartFailed`, sanitized engine-side); contributing stays
@@ -135,11 +134,25 @@ impl AppController {
         self.contribute.showing_game = None;
         self.contribute.last_advance = 0.0;
         self.contribute.event_rx = None;
-        if let Some(saved) = self.contribute.saved_game.take() {
+        let restored = if let Some(saved) = self.contribute.saved_game.take() {
             let filename = saved.sgf_filename.clone();
             self.start_game(saved, filename, kata_core::AppMode::Analyze);
-        }
+            true
+        } else {
+            false
+        };
         self.set_status(tr_ui(lang, "contrib:stopped"));
+        if restored {
+            self.push_toast_bi(
+                Some("mode-notice"),
+                crate::controller::ToastTone::Success,
+                "已停止算力贡献，原对局已恢复",
+                "Stopped contributing; original game restored",
+                None,
+                None,
+                Some(4),
+            );
+        }
         self.bump_board();
     }
 
