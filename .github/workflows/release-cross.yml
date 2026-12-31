@@ -45,7 +45,7 @@ env:
   KATRAIN_KATAGO_VER: "v1.21.0"
   KATAGO_MODEL_TAG: "v1.17.1"
   KATAGO_MODEL_FILE: "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz"
-  KATAGO_CFG_REV: "2"
+  KATAGO_CFG_REV: "3"
 
 jobs:
   cross-build:
@@ -141,7 +141,7 @@ jobs:
           tmp_dl="$(mktemp -d)"
           trap 'rm -rf "$tmp_dl"' EXIT
 
-          # Linux x64 OpenCL
+          # Linux x64 OpenCL AND bundled Eigen AVX2 CPU fallback
           curl -fL --retry 3 --retry-delay 5 \
             -o "$tmp_dl/katago-linux.zip" \
             "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-opencl-linux-x64.zip"
@@ -151,6 +151,17 @@ jobs:
           [ -n "$linux_exe" ] || { echo "Error: katago not found in linux zip" >&2; exit 1; }
           cp "$linux_exe" "$BUNDLE_DIR/linux-x64/katago"
           chmod 755 "$BUNDLE_DIR/linux-x64/katago"
+
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$tmp_dl/katago-linux-eigen.zip" \
+            "https://github.com/lightvector/KataGo/releases/download/${KATAGO_VER}/katago-${KATAGO_VER}-eigenavx2-linux-x64.zip"
+          mkdir -p "$tmp_dl/linux-eigen-unpack"
+          unzip -q "$tmp_dl/katago-linux-eigen.zip" -d "$tmp_dl/linux-eigen-unpack"
+          linux_eigen_exe="$(find "$tmp_dl/linux-eigen-unpack" -type f -name 'katago' | head -n 1)"
+          [ -n "$linux_eigen_exe" ] || { echo "Error: katago not found in linux eigenavx2 zip" >&2; exit 1; }
+          cp "$linux_eigen_exe" "$BUNDLE_DIR/linux-x64/katago-eigen"
+          chmod 755 "$BUNDLE_DIR/linux-x64/katago-eigen"
+          test -x "$BUNDLE_DIR/linux-x64/katago" && test -x "$BUNDLE_DIR/linux-x64/katago-eigen"
 
           # Windows x64 OpenCL (+ all sibling DLLs) AND bundled Eigen AVX2 CPU fallback
           curl -fL --retry 3 --retry-delay 5 \
@@ -278,6 +289,8 @@ jobs:
               cp LICENSE "$stage/$bname/LICENSE"
               cp "$BUNDLE_DIR/linux-x64/katago" "$stage/$bname/KataGo/katago"
               chmod 755 "$stage/$bname/KataGo/katago"
+              cp "$BUNDLE_DIR/linux-x64/katago-eigen" "$stage/$bname/KataGo/katago-eigen"
+              chmod 755 "$stage/$bname/KataGo/katago-eigen"
               cp "$BUNDLE_DIR/model/${KATAGO_MODEL_FILE}" "$stage/$bname/KataGo/${KATAGO_MODEL_FILE}"
               cp "$BUNDLE_DIR/common/analysis_config.cfg" "$stage/$bname/KataGo/analysis_config.cfg"
               tar -C "$stage" -czf "dist/${bname}.tar.gz" "$bname"

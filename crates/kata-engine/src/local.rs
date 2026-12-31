@@ -141,6 +141,7 @@ impl EngineTransport for LocalProcessTransport {
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         suppress_windows_error_dialogs();
+        apply_linux_appimage_env(&mut command);
 
         let mut child = command.spawn().map_err(|e| {
             EngineError::Transport(format!(
@@ -849,8 +850,158 @@ pub fn windows_has_opencl_dll() -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
+fn linux_dlopen_available(soname: &core::ffi::CStr) -> bool {
+    const RTLD_LAZY: core::ffi::c_int = 1;
+    unsafe extern "C" {
+        fn dlopen(
+            filename: *const core::ffi::c_char,
+            flags: core::ffi::c_int,
+        ) -> *mut core::ffi::c_void;
+        fn dlclose(handle: *mut core::ffi::c_void) -> core::ffi::c_int;
+    }
+    unsafe {
+        let handle = dlopen(soname.as_ptr(), RTLD_LAZY);
+        if handle.is_null() {
+            false
+        } else {
+            let _ = dlclose(handle);
+            true
+        }
+    }
+}
+
+/// Returns `true` on Linux when running an official KataGo AppImage without
+/// usable FUSE (`/dev/fuse` inaccessible or `libfuse.so.2` missing) and the
+/// user has not already set `APPIMAGE_EXTRACT_AND_RUN`.
+#[cfg(target_os = "linux")]
+pub fn linux_needs_appimage_extract_and_run() -> bool {
+    if std::env::var_os("APPIMAGE_EXTRACT_AND_RUN").is_some() {
+        return false;
+    }
+    std::fs::File::open("/dev/fuse").is_err() || !linux_dlopen_available(c"libfuse.so.2")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn linux_needs_appimage_extract_and_run() -> bool {
+    false
+}
+
+/// Inject `APPIMAGE_EXTRACT_AND_RUN=1` when Linux lacks usable FUSE so
+/// bundled AppImage KataGo binaries still launch cleanly.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_appimage_env(cmd: &mut Command) {
+    if linux_needs_appimage_extract_and_run() {
+        cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn apply_linux_appimage_env(_cmd: &mut Command) {}
+
+fn dir_has_icd_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let p = entry.path();
+        p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("icd"))
+    })
+}
+
+/// Pure helper checking whether OpenCL ICD vendor descriptors exist on Linux.
+pub fn linux_has_opencl_icd_in(vendor_dirs: &[PathBuf], env_override: Option<&Path>) -> bool {
+    if let Some(p) = env_override {
+        if p.is_file() {
+            return true;
+        }
+        if p.is_dir() {
+            return dir_has_icd_file(p);
+        }
+        return false;
+    }
+    vendor_dirs.iter().any(|d| dir_has_icd_file(d))
+}
+
+/// Cross-platform read-only check for a usable system OpenCL runtime/ICD.
+/// Windows probes `System32\OpenCL.dll` via `LoadLibraryExW`; Linux checks
+/// `OCL_ICD_VENDORS` and standard OpenCL vendor `.icd` directories.
+pub fn system_has_opencl() -> bool {
+    #[cfg(windows)]
+    {
+        windows_has_opencl_dll()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let env_override = std::env::var_os("OCL_ICD_VENDORS")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let dirs = [
+            PathBuf::from("/etc/OpenCL/vendors"),
+            PathBuf::from("/usr/share/OpenCL/vendors"),
+        ];
+        if !linux_has_opencl_icd_in(&dirs, env_override.as_deref()) {
+            return false;
+        }
+        // Verify at least one advertised vendor ICD library is actually loadable
+        // (avoids false positives when an old GPU driver left a stale *.icd file).
+        linux_any_icd_loadable(&dirs, env_override.as_deref())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_any_icd_loadable(vendor_dirs: &[PathBuf], env_override: Option<&Path>) -> bool {
+    let mut icd_files: Vec<PathBuf> = Vec::new();
+    let collect_dir = |dir: &Path, out: &mut Vec<PathBuf>| {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("icd"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+    };
+    if let Some(p) = env_override {
+        if p.is_file() {
+            icd_files.push(p.to_path_buf());
+        } else if p.is_dir() {
+            collect_dir(p, &mut icd_files);
+        }
+    } else {
+        for d in vendor_dirs {
+            collect_dir(d, &mut icd_files);
+        }
+    }
+    for icd in icd_files {
+        let Ok(content) = std::fs::read_to_string(&icd) else {
+            continue;
+        };
+        let Some(lib_name) = content.lines().map(str::trim).find(|l| !l.is_empty()) else {
+            continue;
+        };
+        if let Ok(c_name) = std::ffi::CString::new(lib_name)
+            && linux_dlopen_available(&c_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Ordered bundled KataGo executable names for `os`, preferring the bundled
-/// Eigen AVX2 CPU binary on Windows when `OpenCL.dll` is unavailable.
+/// Eigen AVX2 CPU binary on Windows/Linux when OpenCL is unavailable.
 pub fn bundled_katago_exe_names(os: &str, opencl_available: bool) -> &'static [&'static str] {
     match (os, opencl_available) {
         ("windows", true) => &[
@@ -869,6 +1020,22 @@ pub fn bundled_katago_exe_names(os: &str, opencl_available: bool) -> &'static [&
             "KataGo/katago.exe",
             "katrain/KataGo/katago.exe",
         ],
+        ("linux", true) => &[
+            "katago",
+            "KataGo/katago",
+            "katrain/KataGo/katago",
+            "katago-eigen",
+            "KataGo/katago-eigen",
+            "katrain/KataGo/katago-eigen",
+        ],
+        ("linux", false) => &[
+            "katago-eigen",
+            "KataGo/katago-eigen",
+            "katrain/KataGo/katago-eigen",
+            "katago",
+            "KataGo/katago",
+            "katrain/KataGo/katago",
+        ],
         ("macos", _) => &[
             "katago",
             "KataGo/katago",
@@ -881,6 +1048,7 @@ pub fn bundled_katago_exe_names(os: &str, opencl_available: bool) -> &'static [&
             "katrain/KataGo/katago",
             "katago-eigen",
             "KataGo/katago-eigen",
+            "katrain/KataGo/katago-eigen",
         ],
     }
 }
@@ -937,7 +1105,7 @@ fn portable_eigen_config_value(eigen_exe: &Path, bundled_dirs: &[PathBuf], os: &
 pub fn find_eigen_fallback_for_config(explicit: &str) -> Option<(PathBuf, String)> {
     let bundled = bundled_engine_dirs();
     let os = std::env::consts::OS;
-    let has_ocl = windows_has_opencl_dll();
+    let has_ocl = system_has_opencl();
     if explicit.trim().is_empty() {
         let p = find_bundled_eigen_katago_in(&bundled, os)?;
         let val = portable_eigen_config_value(&p, &bundled, os, has_ocl);
@@ -1007,7 +1175,7 @@ pub fn find_katago(explicit: &str) -> Result<PathBuf, EngineError> {
         return Ok(found);
     }
 
-    let exe_names = bundled_katago_exe_names(std::env::consts::OS, windows_has_opencl_dll());
+    let exe_names = bundled_katago_exe_names(std::env::consts::OS, system_has_opencl());
     for dir in resource_search_dirs() {
         for name in exe_names {
             let candidate = dir.join(name);
@@ -1676,5 +1844,33 @@ mod tests {
             assert_eq!(found.map(|(p, _)| p), Some(eigen_kg));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linux_opencl_icd_and_exe_ordering() {
+        let linux_ocl = bundled_katago_exe_names("linux", true);
+        assert_eq!(linux_ocl[0], "katago");
+        assert!(linux_ocl.contains(&"KataGo/katago-eigen"));
+
+        let linux_no_ocl = bundled_katago_exe_names("linux", false);
+        assert_eq!(linux_no_ocl[0], "katago-eigen");
+        assert_eq!(linux_no_ocl[1], "KataGo/katago-eigen");
+        assert!(linux_no_ocl.contains(&"KataGo/katago"));
+
+        let root = temp_dir("linux-icd");
+        let empty = root.join("empty");
+        let populated = root.join("vendors");
+        let icd_file = populated.join("nvidia.icd");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&populated).unwrap();
+        assert!(!linux_has_opencl_icd_in(std::slice::from_ref(&empty), None));
+        std::fs::write(&icd_file, b"libnvidia-opencl.so.1\n").unwrap();
+        assert!(linux_has_opencl_icd_in(&[empty.clone(), populated.clone()], None));
+        assert!(linux_has_opencl_icd_in(&[], Some(&icd_file)));
+        assert!(!linux_has_opencl_icd_in(
+            std::slice::from_ref(&populated),
+            Some(&empty)
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

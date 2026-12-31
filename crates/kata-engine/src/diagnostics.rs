@@ -130,6 +130,7 @@ fn run_capture_with_timeout(
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     crate::local::suppress_windows_error_dialogs();
+    crate::local::apply_linux_appimage_env(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| EngineError::Transport(format!("failed to run `{}`: {e}", exe.display())))?;

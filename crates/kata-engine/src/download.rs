@@ -613,14 +613,19 @@ pub fn cuda_upgrade_asset_id(os: &str, arch: &str) -> Option<&'static str> {
 }
 
 /// Recommended KataGo asset for `os`/`arch`, preferring Eigen AVX2 CPU on
-/// Windows when `OpenCL.dll` is unavailable.
+/// Windows/Linux when no system OpenCL runtime/ICD is available.
 pub fn recommended_katago_asset_with_opencl(
     os: &str,
     arch: &str,
     has_opencl: bool,
 ) -> Option<KatagoAsset> {
-    if os == "windows" && arch == "x86_64" && !has_opencl {
-        return katago_asset_by_id("windows", "x86_64", "windows-x64-eigenavx2");
+    if !has_opencl && arch == "x86_64" {
+        if os == "windows" {
+            return katago_asset_by_id("windows", "x86_64", "windows-x64-eigenavx2");
+        }
+        if os == "linux" {
+            return katago_asset_by_id("linux", "x86_64", "linux-x64-eigenavx2");
+        }
     }
     available_katago_assets_for(os, arch).into_iter().next()
 }
@@ -630,7 +635,7 @@ pub fn recommended_katago_asset() -> Option<KatagoAsset> {
     recommended_katago_asset_with_opencl(
         std::env::consts::OS,
         std::env::consts::ARCH,
-        crate::local::windows_has_opencl_dll(),
+        crate::local::system_has_opencl(),
     )
 }
 
@@ -1716,6 +1721,18 @@ mod tests {
                 .expect("opencl asset")
                 .id,
             "windows-x64-opencl"
+        );
+        assert_eq!(
+            recommended_katago_asset_with_opencl("linux", "x86_64", false)
+                .expect("linux fallback asset")
+                .id,
+            "linux-x64-eigenavx2"
+        );
+        assert_eq!(
+            recommended_katago_asset_with_opencl("linux", "x86_64", true)
+                .expect("linux opencl asset")
+                .id,
+            "linux-x64-opencl"
         );
     }
 
