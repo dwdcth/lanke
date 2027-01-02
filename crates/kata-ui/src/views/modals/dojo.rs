@@ -48,10 +48,14 @@ pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
                     "dojo:source_db",
                     &[("n", FmtArg::Int(ctrl.dojo.db_total_all as i64))],
                 );
-                if ui.segmented(&mut src_idx).small().w_fill().children(|g| {
-                    g.item(0, tr_ui(lang, "dojo:source_local"));
-                    g.item(1, db_tab_lbl);
-                }) {
+                let (src_changed, src_resp) = ui.row().w_fill().children_with_response(|ui| {
+                    ui.segmented(&mut src_idx).small().w_fill().children(|g| {
+                        g.item(0, tr_ui(lang, "dojo:source_local"));
+                        g.item(1, db_tab_lbl);
+                    })
+                });
+                crate::views::onboarding::anchor(state, "dojo_source", src_resp.rect());
+                if src_changed {
                     state.modals.dojo.selected_row = None;
                     ctrl.dispatch(UserAction::SetDojoUseDb(src_idx == 1));
                 }
@@ -219,13 +223,17 @@ fn dojo_sheet_body(
                             Some(DojoTopic::Ko) => 4,
                             _ => 0,
                         };
-                        if ui.segmented(&mut topic_idx).small().w_fill().children(|g| {
-                            g.item(0, tr_ui(lang, "dojo:filter_all"));
-                            g.item(1, DojoTopic::LifeDeath.label(lang));
-                            g.item(2, DojoTopic::Tesuji.label(lang));
-                            g.item(3, DojoTopic::Endgame.label(lang));
-                            g.item(4, DojoTopic::Ko.label(lang));
-                        }) {
+                        let (topic_changed, topic_resp) = ui.row().w_fill().children_with_response(|ui| {
+                            ui.segmented(&mut topic_idx).small().w_fill().children(|g| {
+                                g.item(0, tr_ui(lang, "dojo:filter_all"));
+                                g.item(1, DojoTopic::LifeDeath.label(lang));
+                                g.item(2, DojoTopic::Tesuji.label(lang));
+                                g.item(3, DojoTopic::Endgame.label(lang));
+                                g.item(4, DojoTopic::Ko.label(lang));
+                            })
+                        });
+                        crate::views::onboarding::anchor(state, "dojo_filters", topic_resp.rect());
+                        if topic_changed {
                             let next_topic = match topic_idx {
                                 1 => Some(DojoTopic::LifeDeath),
                                 2 => Some(DojoTopic::Tesuji),
@@ -691,15 +699,18 @@ fn dojo_sheet_body(
                     });
 
                     let mut filter = state.modals.dojo.topic_filter;
-                    let changed = ui.segmented(&mut filter).small().w_fill().children(|g| {
-                        g.item(0, tr_ui(lang, "dojo:filter_all"));
-                        g.item(1, DojoTopic::Classroom.label(lang));
-                        g.item(2, DojoTopic::LifeDeath.label(lang));
-                        g.item(3, DojoTopic::Tesuji.label(lang));
-                        g.item(4, DojoTopic::Endgame.label(lang));
-                        g.item(5, DojoTopic::Ko.label(lang));
-                        g.item(6, DojoTopic::FromMistake.label(lang));
+                    let (changed, filter_resp) = ui.row().w_fill().children_with_response(|ui| {
+                        ui.segmented(&mut filter).small().w_fill().children(|g| {
+                            g.item(0, tr_ui(lang, "dojo:filter_all"));
+                            g.item(1, DojoTopic::Classroom.label(lang));
+                            g.item(2, DojoTopic::LifeDeath.label(lang));
+                            g.item(3, DojoTopic::Tesuji.label(lang));
+                            g.item(4, DojoTopic::Endgame.label(lang));
+                            g.item(5, DojoTopic::Ko.label(lang));
+                            g.item(6, DojoTopic::FromMistake.label(lang));
+                        })
                     });
+                    crate::views::onboarding::anchor(state, "dojo_filters", filter_resp.rect());
                     if changed {
                         state.modals.dojo.topic_filter = filter;
                         state.modals.dojo.selected_row = None;

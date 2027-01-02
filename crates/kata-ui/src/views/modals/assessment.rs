@@ -59,12 +59,16 @@ pub fn assessment_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut A
         .children(|ui| {
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 let mut tab = state.modals.assessment.tab;
-                if ui.segmented(&mut tab).small().w_fill().children(|g| {
-                    g.item(0, tr_ui(lang, "assess:tab_exam"));
-                    g.item(1, tr_ui(lang, "assess:tab_checkup"));
-                    g.item(2, tr_ui(lang, "assess:tab_placement"));
-                    g.item(3, tr_ui(lang, "assess:tab_report"));
-                }) {
+                let (tab_changed, hdr_resp) = ui.row().w_fill().children_with_response(|ui| {
+                    ui.segmented(&mut tab).small().w_fill().children(|g| {
+                        g.item(0, tr_ui(lang, "assess:tab_exam"));
+                        g.item(1, tr_ui(lang, "assess:tab_checkup"));
+                        g.item(2, tr_ui(lang, "assess:tab_placement"));
+                        g.item(3, tr_ui(lang, "assess:tab_report"));
+                    })
+                });
+                crate::views::onboarding::anchor(state, "assessment_header", hdr_resp.rect());
+                if tab_changed {
                     state.modals.assessment.tab = tab;
                     if tab == 1 && ctrl.records.db_items.is_empty() {
                         ctrl.dispatch(UserAction::RefreshDb);

@@ -74,9 +74,10 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                 let content_w = (ZOOM_PAD * 2.0 + vm.max_depth as f32 * ZOOM_STEP_X + ZOOM_STONE)
                     .max(760.0);
 
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let (_, hdr_resp) = ui.row().w_fill().gap(8).items_center().children_with_response(|ui| {
                     ui.text(tr_ui(lang, "tree:zoom_hint")).selectable().text_sm().muted();
                 });
+                crate::views::onboarding::anchor(state, "tree_zoom_header", hdr_resp.rect());
 
                 let dots = std::sync::Arc::new(layout_scaled(
                     &vm,

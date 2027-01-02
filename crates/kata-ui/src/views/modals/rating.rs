@@ -73,7 +73,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
                     // Dual-track strength comparison cards.
-                    ui.row().w_fill().gap(10).children(|ui| {
+                    let (_, header_resp) = ui.row().w_fill().gap(10).children_with_response(|ui| {
                         ui.container(
                             Style::column()
                                 .w_fill()
@@ -154,6 +154,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             }
                         });
                     });
+                    crate::views::onboarding::anchor(state, "rating_header", header_resp.rect());
 
                     // Glicko-2 rating trend curve.
                     let points: Vec<f64> = ctrl

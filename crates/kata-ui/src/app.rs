@@ -647,7 +647,8 @@ impl KataApp {
         let lang = self.controller.config.general.parsed_lang();
         let mut options = Options::new(Self::app_window_title(lang))
             .app_id(crate::desktop_shortcut::APP_ID)
-            .min_size(MIN_WINDOW_W, MIN_WINDOW_H);
+            .min_size(MIN_WINDOW_W, MIN_WINDOW_H)
+            .pause_loading_when_unfocused(true);
         if let Some(icon) = Self::load_app_icon_bitmap() {
             options = options.icon(icon);
         }

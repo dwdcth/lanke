@@ -1560,6 +1560,9 @@ fn tabbed_card(
                     crate::views::onboarding::tip(ui, &seg_r, ctrl, "studio_tabs", "");
                     if changed {
                         state.set_info_tab_index(tab);
+                        if tab == 2 {
+                            ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_coach"));
+                        }
                     }
                     ui.spacer();
                 } else {

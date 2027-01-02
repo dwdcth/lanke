@@ -403,6 +403,19 @@ pub fn handle(
     state: &mut AppUiState,
     modal_was_open: bool,
 ) {
+    // Active onboarding (global OR contextual overlay above modals) consumes navigation keys first.
+    if ctrl.onboarding.active {
+        let _ = ui.take_key(Key::Tab);
+        if ui.take_key(Key::Escape) {
+            ctrl.dispatch(UserAction::OnboardingSkip);
+        } else if ui.take_key(Key::Right) || ui.take_key(Key::Enter) {
+            ctrl.dispatch(UserAction::OnboardingNext);
+        } else if ui.take_key(Key::Left) {
+            ctrl.dispatch(UserAction::OnboardingPrev);
+        }
+        return;
+    }
+
     // M9-33 pre-gate: while one of F5-F9 settings dialogs is open, another F5-F9 switches to it.
     let pressed_fkey = FKEY_DIALOGS
         .iter()
@@ -425,17 +438,6 @@ pub fn handle(
     }
 
     if modal_was_open {
-        return;
-    }
-    if ctrl.onboarding.active {
-        let _ = ui.take_key(Key::Tab);
-        if ui.take_key(Key::Escape) {
-            ctrl.dispatch(UserAction::OnboardingSkip);
-        } else if ui.key_pressed(Key::Right) || ui.key_pressed(Key::Enter) {
-            ctrl.dispatch(UserAction::OnboardingNext);
-        } else if ui.key_pressed(Key::Left) {
-            ctrl.dispatch(UserAction::OnboardingPrev);
-        }
         return;
     }
     if ctrl.edit.active {

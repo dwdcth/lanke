@@ -58,7 +58,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
                     // Anti-cheat kernel lock status banner.
                     let locked = ctrl.is_ogs_analysis_blocked();
-                    ui.container(
+                    let (_, hdr_resp) = ui.container(
                         Style::column()
                             .w_fill()
                             .p(10)
@@ -71,7 +71,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             .border(1, if locked { t.danger } else { t.border })
                             .rounded(t.radius),
                     )
-                    .children(|ui| {
+                    .children_with_response(|ui| {
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             badge_pill(
                                 ui,
@@ -113,6 +113,7 @@ pub fn ogs_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             });
                         }
                     });
+                    crate::views::onboarding::anchor(state, "ogs_header", hdr_resp.rect());
 
                     // OAuth2 PKCE login & active correspondence games list.
                     ui.container(

@@ -131,6 +131,9 @@ pub struct OnboardingGuide {
     pub tooltips: BTreeMap<String, TooltipSpec>,
     #[serde(default)]
     pub steps: Vec<OnboardingStep>,
+    /// Click-triggered one-time contextual mini-tours keyed by topic ID.
+    #[serde(default)]
+    pub contextual: BTreeMap<String, Vec<OnboardingStep>>,
     /// True when loaded from a user override JSON outside the bundled defaults.
     #[serde(skip)]
     pub is_override: bool,
@@ -256,10 +259,21 @@ impl OnboardingGuide {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OnboardingMode {
+    #[default]
+    Global,
+    Contextual(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct OnboardingState {
     pub active: bool,
+    pub mode: OnboardingMode,
     pub step_index: usize,
+    /// Auto-triggering of contextual click-triggered guides is enabled by the app shell
+    /// (and explicitly in onboarding tests) so headless UI tests remain undisturbed.
+    pub contextual_auto_enabled: bool,
     pub guide: OnboardingGuide,
     pub override_path: Option<PathBuf>,
 }
@@ -268,7 +282,9 @@ impl Default for OnboardingState {
     fn default() -> Self {
         Self {
             active: false,
+            mode: OnboardingMode::Global,
             step_index: 0,
+            contextual_auto_enabled: false,
             guide: OnboardingGuide::bundled(),
             override_path: None,
         }
@@ -276,18 +292,80 @@ impl Default for OnboardingState {
 }
 
 impl OnboardingState {
+    pub fn is_contextual(&self) -> bool {
+        matches!(self.mode, OnboardingMode::Contextual(_))
+    }
+
+    pub fn active_topic(&self) -> Option<&str> {
+        match &self.mode {
+            OnboardingMode::Global => None,
+            OnboardingMode::Contextual(topic) => Some(topic.as_str()),
+        }
+    }
+
+    pub fn active_steps(&self) -> &[OnboardingStep] {
+        match &self.mode {
+            OnboardingMode::Global => &self.guide.steps,
+            OnboardingMode::Contextual(topic) => self
+                .guide
+                .contextual
+                .get(topic)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        }
+    }
+
     pub fn total_steps(&self) -> usize {
-        self.guide.steps.len()
+        self.active_steps().len()
     }
 
     pub fn current_step(&self) -> Option<&OnboardingStep> {
-        self.guide.steps.get(self.step_index)
+        self.active_steps().get(self.step_index)
+    }
+
+    pub fn contextual_topic_count(&self) -> usize {
+        self.guide.contextual.len()
+    }
+
+    pub fn start_global(&mut self) -> bool {
+        if self.guide.steps.is_empty() {
+            return false;
+        }
+        self.mode = OnboardingMode::Global;
+        self.step_index = 0;
+        self.active = true;
+        true
+    }
+
+    pub fn start_contextual(&mut self, topic: &str) -> bool {
+        if !self
+            .guide
+            .contextual
+            .get(topic)
+            .is_some_and(|steps| !steps.is_empty())
+        {
+            return false;
+        }
+        self.mode = OnboardingMode::Contextual(topic.to_string());
+        self.step_index = 0;
+        self.active = true;
+        true
     }
 
     pub fn reload_guide(&mut self) -> Option<(String, String)> {
         let (guide, warning) = OnboardingGuide::load_with_warning(self.override_path.as_deref());
         self.guide = guide;
-        if self.step_index >= self.guide.steps.len() {
+        if let OnboardingMode::Contextual(ref topic) = self.mode
+            && !self
+                .guide
+                .contextual
+                .get(topic)
+                .is_some_and(|steps| !steps.is_empty())
+        {
+            self.active = false;
+            self.mode = OnboardingMode::Global;
+            self.step_index = 0;
+        } else if self.step_index >= self.total_steps() {
             self.step_index = 0;
         }
         warning
@@ -332,6 +410,15 @@ mod tests {
         "studio_tabs",
         "edit_toolbox",
         "edit_notes",
+        "records_tabs",
+        "records_search",
+        "dojo_source",
+        "dojo_filters",
+        "joseki_toolbar",
+        "rating_header",
+        "assessment_header",
+        "ogs_header",
+        "tree_zoom_header",
     ];
 
     #[test]
@@ -339,9 +426,14 @@ mod tests {
         let guide = OnboardingGuide::bundled();
         assert!(guide.version >= 1);
         assert!(
-            guide.steps.len() >= 11,
-            "expected >= 11 onboarding steps, got {}",
+            guide.steps.len() >= 14,
+            "expected >= 14 global onboarding steps, got {}",
             guide.steps.len()
+        );
+        assert!(
+            guide.contextual.len() >= 12,
+            "expected >= 12 contextual onboarding topics, got {}",
+            guide.contextual.len()
         );
         assert!(
             guide.tooltips.len() >= 30,
@@ -366,6 +458,95 @@ mod tests {
                     "unknown anchor {a:?} in step {}",
                     step.id
                 );
+            }
+        }
+        for (topic, steps) in &guide.contextual {
+            assert!(!steps.is_empty(), "contextual topic {topic} has no steps");
+            for step in steps {
+                assert!(!step.id.trim().is_empty(), "empty step id in {topic}");
+                for lang in [Lang::ZhCn, Lang::ZhTw, Lang::En] {
+                    assert!(
+                        !step.badge(lang).trim().is_empty(),
+                        "empty badge for {topic}/{} ({lang:?})",
+                        step.id
+                    );
+                    assert!(
+                        !step.title(lang).trim().is_empty(),
+                        "empty title for {topic}/{} ({lang:?})",
+                        step.id
+                    );
+                    assert!(
+                        !step.body(lang).trim().is_empty(),
+                        "empty body for {topic}/{} ({lang:?})",
+                        step.id
+                    );
+                    assert!(
+                        !step.tip(lang).trim().is_empty(),
+                        "empty tip for {topic}/{} ({lang:?})",
+                        step.id
+                    );
+                }
+                if let Some(a) = step.anchor.as_deref() {
+                    assert!(
+                        KNOWN_ANCHORS.contains(&a),
+                        "unknown anchor {a:?} in contextual step {topic}/{}",
+                        step.id
+                    );
+                }
+                // Verify all 10 locales resolve non-empty strings via i18n keys.
+                let en_title = guide.step_title(step, Lang::En).into_owned();
+                let zh_title = guide.step_title(step, Lang::ZhCn).into_owned();
+                for lang in Lang::ALL {
+                    for suffix in ["badge", "title", "body", "tip"] {
+                        let key = format!("onboard:{}:{suffix}", step.id);
+                        let val = kata_core::i18n::tr_opt(lang, &key)
+                            .unwrap_or_else(|| panic!("missing i18n key {key} for {lang:?}"));
+                        assert!(!val.trim().is_empty(), "empty {key} for {lang:?}");
+                    }
+                    if !matches!(lang, Lang::En | Lang::ZhCn) {
+                        let t = guide.step_title(step, lang);
+                        assert_ne!(
+                            t.as_ref(),
+                            en_title.as_str(),
+                            "contextual step {} title stayed EN for {lang:?}",
+                            step.id
+                        );
+                        assert_ne!(
+                            t.as_ref(),
+                            zh_title.as_str(),
+                            "contextual step {} title stayed zh-CN for {lang:?}",
+                            step.id
+                        );
+                    }
+                }
+            }
+        }
+        // Verify the 3 new global steps also have native translations in all 10 locales.
+        for step in &guide.steps[11..] {
+            let en_title = guide.step_title(step, Lang::En).into_owned();
+            let zh_title = guide.step_title(step, Lang::ZhCn).into_owned();
+            for lang in Lang::ALL {
+                for suffix in ["badge", "title", "body", "tip"] {
+                    let key = format!("onboard:{}:{suffix}", step.id);
+                    let val = kata_core::i18n::tr_opt(lang, &key)
+                        .unwrap_or_else(|| panic!("missing i18n key {key} for {lang:?}"));
+                    assert!(!val.trim().is_empty(), "empty {key} for {lang:?}");
+                }
+                if !matches!(lang, Lang::En | Lang::ZhCn) {
+                    let t = guide.step_title(step, lang);
+                    assert_ne!(
+                        t.as_ref(),
+                        en_title.as_str(),
+                        "global step {} title stayed EN for {lang:?}",
+                        step.id
+                    );
+                    assert_ne!(
+                        t.as_ref(),
+                        zh_title.as_str(),
+                        "global step {} title stayed zh-CN for {lang:?}",
+                        step.id
+                    );
+                }
             }
         }
     }
@@ -458,6 +639,123 @@ mod tests {
         // Re-opening manually always works.
         ctrl2.dispatch(UserAction::StartOnboardingTour);
         assert!(ctrl2.onboarding.active);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contextual_onboarding_triggers_once_persists_and_resets() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kata_rs_ctx_onboarding_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        let cfg = Config::default();
+        cfg.save_to(&cfg_path).unwrap();
+
+        // 1. Bare AppController::new must NOT auto-trigger contextual guides.
+        let mut bare = AppController::new(Config::default());
+        assert!(!bare.onboarding.contextual_auto_enabled);
+        bare.dispatch(UserAction::ToggleEditMode);
+        assert!(!bare.onboarding.active);
+        bare.dispatch(UserAction::ToggleDraftMode);
+        assert!(!bare.onboarding.active);
+        bare.dispatch(UserAction::RequestProgressiveHint);
+        assert!(!bare.onboarding.active);
+
+        // 2. App shell path enables contextual auto-trigger & starts global tour first.
+        let mut ctrl = AppController::new(cfg);
+        ctrl.set_config_path(cfg_path.clone());
+        ctrl.maybe_start_first_run_onboarding();
+        assert!(ctrl.onboarding.contextual_auto_enabled);
+        assert!(ctrl.onboarding.active);
+        assert_eq!(ctrl.onboarding.mode, OnboardingMode::Global);
+
+        // Must never interrupt an active global tour.
+        assert!(!ctrl.trigger_contextual_onboarding("ctx_records"));
+        assert!(ctrl.onboarding.active);
+        assert_eq!(ctrl.onboarding.mode, OnboardingMode::Global);
+
+        // 3. Finish global tour -> entering Edit mode triggers ctx_edit once.
+        ctrl.dispatch(UserAction::OnboardingSkip);
+        assert!(!ctrl.onboarding.active);
+        assert!(ctrl.config.ui_state.onboarding_completed);
+
+        ctrl.dispatch(UserAction::ToggleEditMode);
+        assert!(ctrl.edit.active);
+        assert!(ctrl.onboarding.active);
+        assert_eq!(
+            ctrl.onboarding.mode,
+            OnboardingMode::Contextual("ctx_edit".to_string())
+        );
+
+        // 4. Advance through all ctx_edit steps to completion -> persists seen topic.
+        let edit_total = ctrl.onboarding.total_steps();
+        assert!(edit_total >= 2);
+        for _ in 0..edit_total {
+            ctrl.dispatch(UserAction::OnboardingNext);
+        }
+        assert!(!ctrl.onboarding.active);
+        assert_eq!(ctrl.onboarding.mode, OnboardingMode::Global);
+        assert!(ctrl.has_seen_onboarding_topic("ctx_edit"));
+
+        // 5. Exiting and re-entering Edit mode does NOT re-trigger.
+        ctrl.dispatch(UserAction::ToggleEditMode);
+        assert!(!ctrl.edit.active);
+        ctrl.dispatch(UserAction::ToggleEditMode);
+        assert!(ctrl.edit.active);
+        assert!(!ctrl.onboarding.active);
+
+        // Reloading config into a fresh controller also remembers seen topic.
+        let reloaded_cfg = Config::load_from(&cfg_path).unwrap();
+        assert!(
+            reloaded_cfg
+                .ui_state
+                .onboarding_seen_topics
+                .contains(&"ctx_edit".to_string())
+        );
+        let mut ctrl2 = AppController::new(reloaded_cfg);
+        ctrl2.set_config_path(cfg_path.clone());
+        ctrl2.maybe_start_first_run_onboarding();
+        assert!(!ctrl2.onboarding.active);
+        ctrl2.dispatch(UserAction::ToggleEditMode);
+        assert!(!ctrl2.onboarding.active, "seen ctx_edit must stay dismissed");
+
+        // 6. Trigger ctx_records and skip -> also persisted and does not re-trigger.
+        assert!(ctrl2.trigger_contextual_onboarding("ctx_records"));
+        assert_eq!(
+            ctrl2.onboarding.mode,
+            OnboardingMode::Contextual("ctx_records".to_string())
+        );
+        ctrl2.dispatch(UserAction::OnboardingSkip);
+        assert!(!ctrl2.onboarding.active);
+        assert!(ctrl2.has_seen_onboarding_topic("ctx_records"));
+        assert!(!ctrl2.trigger_contextual_onboarding("ctx_records"));
+
+        // 7. ResetAllOnboarding clears global + contextual state and persists.
+        ctrl2.dispatch(UserAction::ResetAllOnboarding);
+        assert!(!ctrl2.config.ui_state.onboarding_completed);
+        assert_eq!(ctrl2.config.ui_state.onboarding_version, 0);
+        assert!(ctrl2.config.ui_state.onboarding_seen_topics.is_empty());
+
+        let after_reset = Config::load_from(&cfg_path).unwrap();
+        assert!(!after_reset.ui_state.onboarding_completed);
+        assert_eq!(after_reset.ui_state.onboarding_version, 0);
+        assert!(after_reset.ui_state.onboarding_seen_topics.is_empty());
+
+        // Now ctx_edit triggers once again.
+        ctrl2.dispatch(UserAction::ToggleEditMode); // exit
+        ctrl2.dispatch(UserAction::ToggleEditMode); // re-enter
+        assert!(ctrl2.onboarding.active);
+        assert_eq!(
+            ctrl2.onboarding.mode,
+            OnboardingMode::Contextual("ctx_edit".to_string())
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

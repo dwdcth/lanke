@@ -425,33 +425,122 @@ impl AppController {
         self.config_path = Some(path);
     }
 
-    /// Start onboarding automatically on first launch or after JSON guide version bump.
+    /// Start onboarding automatically on first launch or after JSON guide version bump,
+    /// and enable one-time click-triggered contextual onboarding guides for the session.
     pub fn maybe_start_first_run_onboarding(&mut self) {
+        self.onboarding.contextual_auto_enabled = true;
         if (!self.config.ui_state.onboarding_completed
             || self.config.ui_state.onboarding_version < self.onboarding.guide.version)
             && !self.onboarding.guide.steps.is_empty()
         {
-            self.onboarding.active = true;
-            self.onboarding.step_index = 0;
+            self.onboarding.start_global();
+        }
+    }
+
+    /// Enable automatic click-triggered contextual onboarding guides.
+    pub fn enable_contextual_onboarding(&mut self) {
+        self.onboarding.contextual_auto_enabled = true;
+    }
+
+    /// True if the given contextual onboarding topic has already been shown/dismissed.
+    pub fn has_seen_onboarding_topic(&self, topic: &str) -> bool {
+        self.config
+            .ui_state
+            .onboarding_seen_topics
+            .iter()
+            .any(|t| t == topic)
+    }
+
+    /// Trigger a one-time contextual guide when the user clicks/opens a feature.
+    /// Never interrupts an active global tour or another guide, and never repeats
+    /// once completed or skipped.
+    pub fn trigger_contextual_onboarding(&mut self, topic: &str) -> bool {
+        if !self.onboarding.contextual_auto_enabled
+            || self.onboarding.active
+            || self.has_seen_onboarding_topic(topic)
+        {
+            return false;
+        }
+        if self.onboarding.start_contextual(topic) {
+            self.bump_board();
+            true
+        } else {
+            false
         }
     }
 
     pub(crate) fn complete_onboarding(&mut self, skipped: bool) {
+        let mode = self.onboarding.mode.clone();
+        let lang = self.config.general.parsed_lang();
+        let ctx_label = match &mode {
+            crate::onboarding::OnboardingMode::Contextual(topic) => self
+                .onboarding
+                .guide
+                .contextual
+                .get(topic)
+                .and_then(|steps| steps.first())
+                .map(|step| self.onboarding.guide.step_badge(step, lang).into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| topic.clone()),
+            crate::onboarding::OnboardingMode::Global => String::new(),
+        };
         self.onboarding.active = false;
-        self.config.ui_state.onboarding_completed = true;
-        self.config.ui_state.onboarding_version = self.onboarding.guide.version;
-        self.persist_config();
-        if skipped {
-            self.set_status_bi(
-                "已跳过新手引导（可随时从「菜单 → 新手引导」重新打开）",
-                "Onboarding skipped (reopen anytime via Menu -> Onboarding Tour)",
-            );
-        } else {
-            self.set_status_bi(
-                "新手引导已完成，祝你对局愉快！（可从「菜单 → 新手引导」随时重温）",
-                "Onboarding completed! (Reopen anytime via Menu -> Onboarding Tour)",
-            );
+        self.onboarding.mode = crate::onboarding::OnboardingMode::Global;
+        self.onboarding.step_index = 0;
+
+        match mode {
+            crate::onboarding::OnboardingMode::Global => {
+                self.config.ui_state.onboarding_completed = true;
+                self.config.ui_state.onboarding_version = self.onboarding.guide.version;
+                self.persist_config();
+                if skipped {
+                    self.set_status_bi(
+                        "已跳过新手引导（可随时从「菜单 → 新手引导」重新打开）",
+                        "Onboarding skipped (reopen anytime via Menu -> Onboarding Tour)",
+                    );
+                } else {
+                    self.set_status_bi(
+                        "新手引导已完成，祝你对局愉快！（可从「菜单 → 新手引导」随时重温）",
+                        "Onboarding completed! (Reopen anytime via Menu -> Onboarding Tour)",
+                    );
+                }
+            }
+            crate::onboarding::OnboardingMode::Contextual(topic) => {
+                if !self.has_seen_onboarding_topic(&topic) {
+                    self.config.ui_state.onboarding_seen_topics.push(topic);
+                    self.config.ui_state.onboarding_seen_topics.sort();
+                    self.config.ui_state.onboarding_seen_topics.dedup();
+                }
+                self.persist_config();
+                let msg = kata_core::i18n::tr_format(
+                    lang,
+                    "onboarding:ctx_done",
+                    &[("topic", kata_core::i18n::FmtArg::Text(ctx_label))],
+                );
+                self.set_status(msg);
+            }
         }
+        self.bump_board();
+    }
+
+    pub(crate) fn reset_all_onboarding(&mut self) {
+        self.onboarding.active = false;
+        self.onboarding.mode = crate::onboarding::OnboardingMode::Global;
+        self.onboarding.step_index = 0;
+        self.config.ui_state.onboarding_completed = false;
+        self.config.ui_state.onboarding_version = 0;
+        self.config.ui_state.onboarding_seen_topics.clear();
+        self.persist_config();
+        let lang = self.config.general.parsed_lang();
+        let msg = crate::i18n::tr_ui(lang, "onboarding:reset_done");
+        self.set_status(msg.clone());
+        self.push_toast(ControllerToast {
+            key: Some("onboarding_reset"),
+            title: msg,
+            description: None,
+            tone: ToastTone::Info,
+            duration_secs: Some(4),
+        });
         self.bump_board();
     }
 

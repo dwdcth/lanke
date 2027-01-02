@@ -113,10 +113,19 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
     let (win_w, win_h) = ui.window_size();
     let accent = t.accent;
 
+    let is_contextual = ctrl.onboarding.is_contextual();
     let spot = step
         .anchor
         .as_deref()
         .and_then(|k| state.onboarding_anchors.get(k).copied())
+        .filter(|r| {
+            r.w >= 12.0
+                && r.h >= 12.0
+                && r.x >= -4.0
+                && r.y >= -4.0
+                && r.x + r.w <= win_w + 4.0
+                && r.y + r.h <= win_h + 4.0
+        })
         .map(|r| {
             let pad = 4.0;
             let x0 = (r.x - pad).max(0.0);
@@ -211,16 +220,23 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
         .rounded_lg()
         .shadow_lg()
         .children(|ui| {
-            // Header row: badge | spacer | step counter | close ×.
+            // Header row: badge | (once caption) | spacer | step counter | close ×.
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if !badge_text.is_empty() {
                     badge_pill(ui, &badge_text, t.accent, t.foreground);
                 }
+                if is_contextual {
+                    ui.text(tr_ui(lang, "onboarding:shown_once"))
+                        .text_size(11.0)
+                        .muted();
+                }
                 ui.spacer();
-                ui.text(format!("{} / {total}", idx + 1))
-                    .text_size(11.5)
-                    .mono()
-                    .muted();
+                if total > 1 {
+                    ui.text(format!("{} / {total}", idx + 1))
+                        .text_size(11.5)
+                        .mono()
+                        .muted();
+                }
                 if ui
                     .button("×")
                     .small()
@@ -264,27 +280,33 @@ pub fn overlay(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState
                 });
             }
 
-            // Footer buttons: Skip | spacer | Prev | Next / Finish.
+            // Footer buttons: Skip | spacer | Prev | Next / Finish / Got it.
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                if ui
-                    .button(tr_ui(lang, "onboarding:skip"))
-                    .small()
-                    .ghost()
-                    .clicked()
+                if !(is_contextual && total <= 1)
+                    && ui
+                        .button(tr_ui(lang, "onboarding:skip"))
+                        .small()
+                        .ghost()
+                        .clicked()
                 {
                     ctrl.dispatch(UserAction::OnboardingSkip);
                 }
                 ui.spacer();
-                if ui
-                    .button(tr_ui(lang, "onboarding:prev"))
-                    .small()
-                    .disabled(is_first)
-                    .clicked()
+                if !(is_contextual && total <= 1)
+                    && ui
+                        .button(tr_ui(lang, "onboarding:prev"))
+                        .small()
+                        .disabled(is_first)
+                        .clicked()
                 {
                     ctrl.dispatch(UserAction::OnboardingPrev);
                 }
                 let next_lbl = if is_last {
-                    tr_ui(lang, "onboarding:finish")
+                    if is_contextual {
+                        tr_ui(lang, "onboarding:got_it")
+                    } else {
+                        tr_ui(lang, "onboarding:finish")
+                    }
                 } else {
                     tr_ui(lang, "onboarding:next")
                 };

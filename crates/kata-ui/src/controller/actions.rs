@@ -737,8 +737,12 @@ impl AppController {
                 }
             }
             UserAction::ToggleDraftMode => {
+                let was_draft = self.game.is_in_draft();
                 self.stop_auto_replay();
                 self.toggle_draft_mode();
+                if !was_draft && self.game.is_in_draft() {
+                    self.trigger_contextual_onboarding("ctx_draft");
+                }
             }
             UserAction::UndoDeleteBranch => self.undo_delete_branch(),
             UserAction::PrevBlunder => self.jump_blunder(false),
@@ -788,7 +792,12 @@ impl AppController {
                 self.set_status_bi("快捷键配置已保存", "Shortcuts saved");
             }
             // --- Phase B (Joseki + Dojo + 3-tier Progressive Hints) ---
-            UserAction::RequestProgressiveHint => self.request_progressive_hint(),
+            UserAction::RequestProgressiveHint => {
+                self.request_progressive_hint();
+                if self.hint.tier == 1 {
+                    self.trigger_contextual_onboarding("ctx_hint");
+                }
+            }
             UserAction::ClearProgressiveHint => self.clear_progressive_hint(),
             UserAction::RefreshJoseki => self.refresh_joseki(),
             UserAction::PlayJosekiBranch(coord) => self.play_joseki_branch(coord),
@@ -881,14 +890,22 @@ impl AppController {
             UserAction::FetchOgsActiveGames => self.request_ogs_active_games(),
             // --- Phase E (Qidao Batch 1+2 & Clean-Room FoxWQ) ---
             UserAction::ToggleEditMode => {
-                let next = !self.edit.active;
+                let was_edit = self.edit.active;
+                let next = !was_edit;
                 self.set_edit_mode(next);
+                if !was_edit && self.edit.active {
+                    self.trigger_contextual_onboarding("ctx_edit");
+                }
             }
             UserAction::SetEditMode(active) => {
+                let was_edit = self.edit.active;
                 if active {
                     self.stop_auto_replay();
                 }
                 self.set_edit_mode(active);
+                if active && !was_edit && self.edit.active {
+                    self.trigger_contextual_onboarding("ctx_edit");
+                }
             }
             UserAction::SetEditTool(tool) => {
                 self.edit.tool = tool;
@@ -936,7 +953,13 @@ impl AppController {
             }
             UserAction::JumpToMoveNumber(depth) => self.jump_to_move_number(depth),
             UserAction::JumpToStoneMove(coord) => self.jump_to_stone_move(coord),
-            UserAction::StartGuessMode(side) => self.start_guess_mode(side),
+            UserAction::StartGuessMode(side) => {
+                let was_guess = self.guess.active;
+                self.start_guess_mode(side);
+                if !was_guess && self.guess.active {
+                    self.trigger_contextual_onboarding("ctx_guess");
+                }
+            }
             UserAction::StopGuessMode => self.stop_guess_mode(),
             UserAction::SetGuessSide(side) => self.set_guess_side(side),
             UserAction::SubmitGuessMove(coord) => self.submit_guess_move(coord),
@@ -991,14 +1014,18 @@ impl AppController {
             } => self.save_edited_to_dojo(title, topic, rank_label, open_after),
             UserAction::StartOnboardingTour => {
                 let warning = self.onboarding.reload_guide();
-                if !self.onboarding.guide.steps.is_empty() {
-                    self.onboarding.active = true;
-                    self.onboarding.step_index = 0;
+                if self.onboarding.start_global() {
                     self.bump_board();
                 }
                 if let Some((zh, en)) = warning {
                     self.set_status_bi(zh, en);
                 }
+            }
+            UserAction::TriggerContextualOnboarding(topic) => {
+                self.trigger_contextual_onboarding(topic);
+            }
+            UserAction::ResetAllOnboarding => {
+                self.reset_all_onboarding();
             }
             UserAction::OnboardingNext => {
                 let total = self.onboarding.total_steps();

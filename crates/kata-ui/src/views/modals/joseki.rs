@@ -34,7 +34,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
             ui.column().w_fill().h_fill().gap(10).children(|ui| {
                 ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
                     // Toolbar: import SGF + refresh.
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    let (_, tb_resp) = ui.row().w_fill().gap(6).items_center().children_with_response(|ui| {
                         ui.text(format!(
                             "{}: {}",
                             tr_ui(lang, "joseki:entries"),
@@ -90,6 +90,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             ctrl.dispatch(UserAction::RefreshJoseki);
                         }
                     });
+                    crate::views::onboarding::anchor(state, "joseki_toolbar", tb_resp.rect());
 
                     // Attribution & non-commercial resource pack notice (KJD / CC0).
                     ui.container(

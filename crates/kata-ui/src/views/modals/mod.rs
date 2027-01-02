@@ -525,6 +525,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     if state.modals.consume_open(ModalId::Records) {
         state.modals.records.reset();
         ctrl.dispatch(UserAction::RefreshRecords);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_records"));
         ui.open_dialog(DLG_RECORDS);
     }
     if state.modals.consume_open(ModalId::CoachSettings) {
@@ -532,6 +533,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         ui.open_dialog(DLG_COACH_SETTINGS);
     }
     if state.modals.consume_open(ModalId::CoachPanel) {
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_coach"));
         ui.open_dialog(DLG_COACH_PANEL);
     }
     if state.modals.consume_open(ModalId::Shortcuts) {
@@ -540,19 +542,23 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     }
     if state.modals.consume_open(ModalId::Joseki) {
         ctrl.dispatch(UserAction::RefreshJoseki);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_joseki"));
         ui.open_dialog(DLG_JOSEKI);
     }
     if state.modals.consume_open(ModalId::Dojo) {
         ctrl.dispatch(UserAction::RefreshDojo);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_dojo"));
         ui.open_dialog(DLG_DOJO);
     }
     if state.modals.consume_open(ModalId::Rating) {
         state.modals.rating.reset();
         ctrl.dispatch(UserAction::RefreshRatingProfile);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_rating"));
         ui.open_dialog(DLG_RATING);
     }
     if state.modals.consume_open(ModalId::Assessment) {
         ctrl.dispatch(UserAction::RefreshRatingProfile);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_assessment"));
         ui.open_dialog(DLG_ASSESSMENT);
     }
     if state.modals.consume_open(ModalId::BattleCard) {
@@ -561,6 +567,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
     }
     if state.modals.consume_open(ModalId::Ogs) {
         ogs::sync_from_config(ctrl, state);
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_ogs"));
         ui.open_dialog(DLG_OGS);
     }
     if state.modals.consume_open(ModalId::BatchAskReview) {
@@ -585,6 +592,7 @@ pub fn declare_all(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         }
     }
     if state.modals.consume_open(ModalId::TreeZoom) {
+        ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_tree_zoom"));
         ui.open_dialog(DLG_TREE_ZOOM);
     }
     if state.modals.consume_open(ModalId::Confirm) {

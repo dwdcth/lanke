@@ -1835,7 +1835,119 @@ fn visual_40_onboarding_tour() {
 }
 
 #[test]
-#[ignore]
+fn visual_42_contextual_onboarding_overlay() {
+    std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("kata_rs_vis_ctx_onb_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp records dir");
+    let _ = std::fs::write(
+        dir.join("AlphaGo_vs_Lee_G4.sgf"),
+        "(;GM[1]FF[4]SZ[19]RU[chinese]KM[7.5]PB[AlphaGo]PW[Lee Sedol]GN[神之一手复盘];B[pd];W[dp])",
+    );
+
+    let mut ctrl = build_midgame_controller();
+    ctrl.records.dir_override = Some(dir.clone());
+    ctrl.config.ui_state.onboarding_completed = true;
+    ctrl.config.ui_state.onboarding_version = ctrl.onboarding.guide.version;
+    ctrl.enable_contextual_onboarding();
+
+    let mut app = studio_app(ctrl, false);
+    let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
+    let mut theme = build_theme(false, 0x0D9488);
+    theme.motion = 0.0;
+    let mut ctx = Context::new(theme);
+    let mut clock = std::time::Instant::now();
+    let mut tick = |ms: u64| {
+        clock += std::time::Duration::from_millis(ms);
+        clock
+    };
+
+    // Open Records modal -> should trigger contextual guide `ctx_records` once.
+    app.ui.modals.request(crate::views::modals::ModalId::Records);
+    for _ in 0..10 {
+        ctx.input.time = Some(tick(60));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    assert!(
+        app.controller.onboarding.active,
+        "opening Records should trigger contextual onboarding"
+    );
+    assert_eq!(
+        app.controller.onboarding.mode,
+        crate::onboarding::OnboardingMode::Contextual("ctx_records".to_string())
+    );
+    let tabs_rect = app
+        .ui
+        .onboarding_anchors
+        .get("records_tabs")
+        .copied()
+        .expect("expected records_tabs spotlight anchor to be populated");
+    assert!(
+        tabs_rect.x >= 0.0 && tabs_rect.x + tabs_rect.w <= 1360.0 + 4.0,
+        "records_tabs should settle on-screen, got {tabs_rect:?}"
+    );
+    write_png(
+        &output_dir().join("42_contextual_onboarding_records.png"),
+        1360,
+        860,
+        &target.snapshot().pixels,
+    );
+
+    // Verify Escape dismisses ONLY the contextual guide, leaving DLG_RECORDS open.
+    ctx.input.keys.push(cpui::Key::Escape);
+    ctx.input.time = Some(tick(40));
+    let _ = ctx.frame(&mut target, &mut app);
+    ctx.input.keys.clear();
+    for _ in 0..2 {
+        ctx.input.time = Some(tick(40));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    assert!(
+        !app.controller.onboarding.active,
+        "Escape must dismiss contextual onboarding"
+    );
+    assert!(
+        app.controller.has_seen_onboarding_topic("ctx_records"),
+        "ctx_records must be marked seen after Escape"
+    );
+    assert!(
+        app.controller.ui_modal_open && app.ui.onboarding_anchors.contains_key("records_tabs"),
+        "DLG_RECORDS must remain open after dismissing the contextual guide"
+    );
+
+    // Close DLG_RECORDS and reopen it -> must NOT trigger `ctx_records` again.
+    ctx.input.keys.push(cpui::Key::Escape);
+    ctx.input.time = Some(tick(40));
+    let _ = ctx.frame(&mut target, &mut app);
+    ctx.input.keys.clear();
+    for _ in 0..2 {
+        ctx.input.time = Some(tick(40));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    assert!(
+        !app.controller.ui_modal_open,
+        "second Escape should close DLG_RECORDS"
+    );
+    app.ui.modals.request(crate::views::modals::ModalId::Records);
+    for _ in 0..3 {
+        ctx.input.time = Some(tick(40));
+        let _ = ctx.frame(&mut target, &mut app);
+    }
+    assert!(
+        app.controller.ui_modal_open,
+        "DLG_RECORDS should reopen cleanly"
+    );
+    assert!(
+        !app.controller.onboarding.active,
+        "ctx_records must not re-trigger after dismissal"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn visual_41_narrow_1024_playback() {
     std::fs::create_dir_all(output_dir()).expect("create visual-review dir");
     let mut ctrl = build_midgame_controller();
@@ -1843,18 +1955,43 @@ fn visual_41_narrow_1024_playback() {
     ctrl.move_number_mode = crate::actions::MoveNumberMode::Last(10);
     let mut app = studio_app(ctrl, false);
     let mut target = Offscreen::new(1024.0, 700.0, 1.0).expect("offscreen");
-    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    let mut theme = build_theme(false, 0x0D9488);
+    theme.motion = 0.0;
+    let mut ctx = Context::new(theme);
     let mut clock = std::time::Instant::now();
     for _ in 0..3 {
         clock += std::time::Duration::from_millis(40);
         ctx.input.time = Some(clock);
         let _ = ctx.frame(&mut target, &mut app);
     }
+    let snap = target.snapshot();
     write_png(
         &output_dir().join("41_narrow_1024_playback.png"),
         1024,
         700,
-        &target.snapshot().pixels,
+        &snap.pixels,
+    );
+    assert!(
+        app.ui.board.rect.w >= 400.0 && app.ui.board.rect.h >= 400.0,
+        "narrow 1024x700 layout must preserve a usable board rect: {:?}",
+        app.ui.board.rect
+    );
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut count = 0usize;
+    for &p in &snap.pixels {
+        let lum = 0.299 * ((p >> 16) & 0xff) as f64
+            + 0.587 * ((p >> 8) & 0xff) as f64
+            + 0.114 * (p & 0xff) as f64;
+        sum += lum;
+        sum_sq += lum * lum;
+        count += 1;
+    }
+    let mean = sum / count as f64;
+    let stddev = (sum_sq / count as f64 - mean * mean).max(0.0).sqrt();
+    assert!(
+        stddev > 10.0 && mean > 20.0 && mean < 235.0,
+        "narrow 1024x700 render must have rich non-blank content (mean={mean:.1}, stddev={stddev:.1})"
     );
 }
 
@@ -2809,37 +2946,58 @@ fn test_search_enter_key_submits_and_requests_repaint() {
 
     let mut app = studio_app(ctrl, false);
     let mut target = Offscreen::new(1360.0, 860.0, 1.0).expect("offscreen");
-    let mut ctx = Context::new(build_theme(false, 0x0D9488));
+    let mut theme = build_theme(false, 0x0D9488);
+    theme.motion = 0.0;
+    let mut ctx = Context::new(theme);
+    let vnow = std::cell::Cell::new(std::time::Instant::now());
+    let step = |ctx: &mut Context, target: &mut Offscreen, app: &mut KataApp, ms: u64| {
+        let t = vnow.get() + std::time::Duration::from_millis(ms);
+        vnow.set(t);
+        ctx.input.time = Some(t);
+        ctx.frame(target, app)
+    };
     app.ui.modals.request(ModalId::Records);
     for _ in 0..3 {
-        ctx.frame(&mut target, &mut app);
+        step(&mut ctx, &mut target, &mut app, 50);
     }
 
     // Focus top library search box inside the right sheet (x ~ 612..820, y ~ 65..100).
-    let click = |ctx: &mut Context, target: &mut Offscreen, app: &mut KataApp, x: f32, y: f32| {
-        ctx.input.pointer = Some((x, y));
-        ctx.input.pressed = true;
-        ctx.input.down = true;
-        ctx.frame(target, app);
-        ctx.input.pointer = Some((x, y));
-        ctx.input.released = true;
-        ctx.input.down = false;
-        ctx.frame(target, app);
-    };
+    let click =
+        |ctx: &mut Context, target: &mut Offscreen, app: &mut KataApp, x: f32, y: f32| {
+            let t1 = vnow.get() + std::time::Duration::from_millis(600);
+            vnow.set(t1);
+            ctx.input.time = Some(t1);
+            ctx.input.pointer = Some((x, y));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(target, app);
+            let t2 = vnow.get() + std::time::Duration::from_millis(50);
+            vnow.set(t2);
+            ctx.input.time = Some(t2);
+            ctx.input.pointer = Some((x, y));
+            ctx.input.released = true;
+            ctx.input.down = false;
+            ctx.frame(target, app);
+        };
     click(&mut ctx, &mut target, &mut app, 680.0, 80.0);
 
     // Switch to Tab 4 first to also verify submitting top search switches back to Tab 0.
     app.ui.modals.records.tab = 4;
-    ctx.frame(&mut target, &mut app);
+    ctx.input.pointer = None;
+    step(&mut ctx, &mut target, &mut app, 50);
     // Re-click top search to guarantee focus.
     click(&mut ctx, &mut target, &mut app, 680.0, 80.0);
     app.ui.modals.records.search = "KeJie".to_string();
     ctx.input.push_key(cpui::Key::Enter);
-    let out = ctx.frame(&mut target, &mut app);
-    assert!(out.repaint, "deferred RefreshDb after Enter must request repaint");
+    let out = step(&mut ctx, &mut target, &mut app, 50);
+    // CPUI runs a settle pass (`resume()` resets `self.repaint = false`) after
+    // Pass 1 dispatches deferred actions, so assert the drawn settled state
+    // rather than relying on transient `out.repaint` (which only stayed true
+    // while `ui.sheet`'s slide-in animation was still running).
+    assert!(out.drawn, "frame handling Enter in library search must draw");
     assert_eq!(app.ui.modals.records.tab, 0);
     assert_eq!(app.controller.records.db_query_text, "KeJie");
-    ctx.frame(&mut target, &mut app);
+    step(&mut ctx, &mut target, &mut app, 50);
     assert_eq!(app.controller.records.db_items.len(), 1);
     assert_eq!(app.controller.records.db_items[0].meta.pb_raw, "KeJie");
 
@@ -2849,17 +3007,20 @@ fn test_search_enter_key_submits_and_requests_repaint() {
     app.ui.modals.records.tab = 2;
     app.ui.modals.records.fox_page = 2;
     app.ui.modals.records.fox_query = "KeJie".to_string();
+    ctx.input.pointer = None;
     let prev_epoch = app.controller.fox.search_epoch;
     for _ in 0..3 {
-        ctx.frame(&mut target, &mut app);
+        step(&mut ctx, &mut target, &mut app, 50);
     }
     // Click FoxWQ query input inside right sheet below toolbar + segmented tabs.
     click(&mut ctx, &mut target, &mut app, 680.0, 165.0);
     ctx.input.push_key(cpui::Key::Enter);
-    let fox_out = ctx.frame(&mut target, &mut app);
+    let fox_out = step(&mut ctx, &mut target, &mut app, 50);
+    // Pass 1 dispatches `FoxStartSearch` and Pass 2 (`resume()` resets
+    // `repaint`) immediately renders the post-dispatch state in the same frame.
     assert!(
-        fox_out.repaint,
-        "deferred FoxStartSearch after Enter must request repaint"
+        fox_out.drawn,
+        "frame handling Enter in fox_query must draw"
     );
     assert_eq!(
         app.controller.fox.search_epoch,
@@ -2867,6 +3028,10 @@ fn test_search_enter_key_submits_and_requests_repaint() {
         "Enter in fox_query must dispatch FoxStartSearch"
     );
     assert_eq!(app.ui.modals.records.fox_page, 0);
+    assert!(
+        !app.controller.fox.search_status.is_empty(),
+        "FoxStartSearch must update search_status"
+    );
     app.controller.fox.cancel_all_threads();
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

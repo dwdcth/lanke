@@ -402,6 +402,7 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             let studio_visible = state.zen_mode == 0 && ui.window_size().0 >= 1020.0;
             if studio_visible {
                 state.set_info_tab_index(2);
+                ctrl.dispatch(UserAction::TriggerContextualOnboarding("ctx_coach"));
             } else {
                 state.set_info_tab_index(2);
                 state.modals.request(ModalId::CoachPanel);
@@ -432,6 +433,20 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         if menu_action_row(ui, IconName::Sparkle, &tr_ui(lang, "onboarding:menu"), "") {
             ui.close_dialog(DLG_MAIN_MENU);
             ctrl.dispatch(UserAction::StartOnboardingTour);
+        }
+        let seen_badge = format!(
+            "{}/{}",
+            ctrl.config.ui_state.onboarding_seen_topics.len(),
+            ctrl.onboarding.contextual_topic_count()
+        );
+        if menu_action_row(
+            ui,
+            IconName::RotateCcw,
+            &tr_ui(lang, "onboarding:reset_all"),
+            &seen_badge,
+        ) {
+            ui.close_dialog(DLG_MAIN_MENU);
+            ctrl.dispatch(UserAction::ResetAllOnboarding);
         }
     });
 }

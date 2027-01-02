@@ -827,13 +827,16 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                     tr_ui(lang, "records:db_tab_players"),
                     ctrl.records.db_stats.total_players
                 );
-                let switched = ui.segmented(&mut tab).small().w_fill().children(|g| {
-                    g.item(0, lib_label);
-                    g.item(3, coll_label);
-                    g.item(4, players_label);
-                    g.item(1, trash_label);
-                    g.item(2, fox_label);
+                let (switched, tabs_resp) = ui.row().w_fill().children_with_response(|ui| {
+                    ui.segmented(&mut tab).small().w_fill().children(|g| {
+                        g.item(0, lib_label);
+                        g.item(3, coll_label);
+                        g.item(4, players_label);
+                        g.item(1, trash_label);
+                        g.item(2, fox_label);
+                    })
                 });
+                crate::views::onboarding::anchor(state, "records_tabs", tabs_resp.rect());
                 if switched {
                     state.modals.records.tab = tab;
                     state.modals.records.selected_library = None;
@@ -1154,7 +1157,7 @@ fn records_tab_body(
                 if show_db_table {
                     let mut filter_changed = false;
                     let mut clear_player_filter = false;
-                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                    let (_, filter_resp) = ui.flow().w_fill().gap(4).items_center().children_with_response(|ui| {
                         let all_active = !ctrl.records.db_filter_commented
                             && !ctrl.records.db_filter_ai
                             && !ctrl.records.db_filter_coach
@@ -1305,6 +1308,7 @@ fn records_tab_body(
                             }
                         }
                     });
+                    crate::views::onboarding::anchor(state, "records_search", filter_resp.rect());
                     // Second filter row: result, era, sort direction, and compact DB stats.
                     ui.flow().w_fill().gap(6).items_center().children(|ui| {
                         let mut res_idx = match ctrl.records.db_filter_result {

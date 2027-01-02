@@ -1013,6 +1013,13 @@ fn settings_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
         {
             ctrl.dispatch(UserAction::StartOnboardingTour);
         }
+        if ui
+            .menu_item(tr_ui(lang, "onboarding:reset_all"))
+            .icon(IconName::RotateCcw)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::ResetAllOnboarding);
+        }
     }).is_some();
 }
 

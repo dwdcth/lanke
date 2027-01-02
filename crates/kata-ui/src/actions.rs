@@ -363,6 +363,8 @@ pub enum UserAction {
     },
     /// JSON-driven interactive onboarding tour controls.
     StartOnboardingTour,
+    TriggerContextualOnboarding(&'static str),
+    ResetAllOnboarding,
     OnboardingNext,
     OnboardingPrev,
     OnboardingSkip,

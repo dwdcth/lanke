@@ -989,6 +989,9 @@ pub struct UiStateConfig {
     /// Last completed/skipped onboarding guide version (bump JSON version to re-show).
     #[serde(default)]
     pub onboarding_version: u32,
+    /// Sorted, deduplicated contextual onboarding topic IDs already completed or skipped.
+    #[serde(default)]
+    pub onboarding_seen_topics: Vec<String>,
     /// Preferred move-number display mode (`""` / `"all"` or `"last10"`).
     #[serde(default)]
     pub move_number_mode: String,
@@ -1054,6 +1057,7 @@ impl Default for UiStateConfig {
             show_mini_eval_board: false,
             onboarding_completed: false,
             onboarding_version: 0,
+            onboarding_seen_topics: Vec::new(),
             move_number_mode: String::new(),
             auto_create_desktop_shortcut: false,
             desktop_shortcut_prompted: false,
