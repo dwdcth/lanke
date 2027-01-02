@@ -20,6 +20,9 @@ mod comment;
 
 pub(crate) use comment::node_comment;
 
+/// Maximum number of cached board snapshots kept on `Game::board_cache`.
+const MAX_BOARD_CACHE: usize = 256;
+
 /// 进程内单调递增的对局代号来源：每次构造 `Game`（及退出试下）都取一个
 /// 新值，保证 `game_gen` 跨实例唯一。
 static GAME_GEN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +84,8 @@ pub struct Game {
     /// by `play` / `set_current_node`, invalidated wholesale whenever the
     /// tree is mutated (AE clears, branch deletes, insert-mode tail copies).
     pub board_cache: HashMap<NodeId, BoardState>,
+    board_cache_lru: HashMap<NodeId, u64>,
+    board_cache_tick: u64,
     pub game_id: String,
     pub sgf_filename: Option<PathBuf>,
     pub insert_mode: bool,
@@ -119,6 +124,8 @@ impl Game {
             external_game: false,
             main_time_used: 0.0,
             board_cache: HashMap::new(),
+            board_cache_lru: HashMap::new(),
+            board_cache_tick: 0,
             players: [
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
@@ -129,6 +136,7 @@ impl Game {
         };
         let _ = game.board.rebuild_from_path(&game.tree, root);
         game.board_cache.insert(root, game.board.clone());
+        game.touch_board_cache(root);
         game
     }
 
@@ -173,21 +181,17 @@ impl Game {
         // restore shortcuts from KTSID/KTSF (upstream keys the map by the raw
         // string value, so non-numeric ids work too)
         let nodes = tree.nodes_in_tree();
-        let shortcut_ids: Vec<(String, NodeId)> = nodes
+        let shortcut_ids: HashMap<String, NodeId> = nodes
             .iter()
             .filter_map(|&n| {
                 tree.node(n)
                     .get_property("KTSID")
-                    .map(|v| v.trim().to_string())
-                    .map(|id| (id, n))
+                    .map(|v| (v.trim().to_string(), n))
             })
             .collect();
         for &n in &nodes {
-            if let Some(sid) = tree
-                .node(n)
-                .get_property("KTSF")
-                .map(|v| v.trim().to_string())
-                && let Some(&(_, from)) = shortcut_ids.iter().find(|(id, _)| *id == sid)
+            if let Some(sid) = tree.node(n).get_property("KTSF").map(str::trim)
+                && let Some(&from) = shortcut_ids.get(sid)
             {
                 tree.add_shortcut(from, n);
             }
@@ -206,6 +210,8 @@ impl Game {
             external_game,
             main_time_used: 0.0,
             board_cache: HashMap::new(),
+            board_cache_lru: HashMap::new(),
+            board_cache_tick: 0,
             players: [
                 PlayerInfo::human(Color::Black),
                 PlayerInfo::human(Color::White),
@@ -216,14 +222,46 @@ impl Game {
         };
         game.board.rebuild_from_path(&game.tree, root)?;
         game.board_cache.insert(root, game.board.clone());
+        game.touch_board_cache(root);
         Ok(game)
+    }
+
+    fn touch_board_cache(&mut self, id: NodeId) {
+        self.board_cache_tick = self.board_cache_tick.wrapping_add(1);
+        self.board_cache_lru.insert(id, self.board_cache_tick);
     }
 
     /// Drop all cached board snapshots (call after structural tree mutations
     /// such as branch deletion or insert-mode tail copies).
     pub fn invalidate_board_cache(&mut self) {
         self.board_cache.clear();
+        self.board_cache_lru.clear();
         self.board_cache.insert(self.current, self.board.clone());
+        self.touch_board_cache(self.current);
+    }
+
+    fn cache_board_snapshot(&mut self, id: NodeId, board: &BoardState) {
+        if self.board_cache.len() >= MAX_BOARD_CACHE && !self.board_cache.contains_key(&id) {
+            let root = self.tree.root;
+            let current = self.current;
+            let mut evictable: Vec<(NodeId, u64)> = self
+                .board_cache
+                .keys()
+                .copied()
+                .filter(|&k| k != root && k != current)
+                .map(|k| (k, self.board_cache_lru.get(&k).copied().unwrap_or(0)))
+                .collect();
+            let evict_count = (MAX_BOARD_CACHE / 2).min(evictable.len());
+            if evict_count > 0 {
+                evictable.select_nth_unstable_by_key(evict_count - 1, |&(_, t)| t);
+                for (k, _) in &evictable[..evict_count] {
+                    self.board_cache.remove(k);
+                    self.board_cache_lru.remove(k);
+                }
+            }
+        }
+        self.board_cache.insert(id, board.clone());
+        self.touch_board_cache(id);
     }
 
     pub fn player_info(&self, color: Color) -> &PlayerInfo {
@@ -249,8 +287,10 @@ impl Game {
             // child) would be stale — rebuild from scratch instead
             let _ = self.board.rebuild_from_path(&self.tree, child);
             self.board_cache.remove(&child);
+            self.board_cache_lru.remove(&child);
         }
-        self.board_cache.insert(child, self.board.clone());
+        let snap = self.board.clone();
+        self.cache_board_snapshot(child, &snap);
         self.current = child;
         self.tree_gen += 1;
         Ok(child)
@@ -265,8 +305,12 @@ impl Game {
                 "finish inserting before navigating",
             )));
         }
-        self.board_cache.insert(self.current, self.board.clone());
+        if !self.board_cache.contains_key(&self.current) {
+            let snap = self.board.clone();
+            self.cache_board_snapshot(self.current, &snap);
+        }
         if let Some(cached) = self.board_cache.get(&id).cloned() {
+            self.touch_board_cache(id);
             self.current = id;
             self.board = cached;
             return Ok(());
@@ -278,7 +322,8 @@ impl Game {
         if result.is_ok() {
             self.current = id;
             self.board = rebuilt;
-            self.board_cache.insert(id, self.board.clone());
+            let snap = self.board.clone();
+            self.cache_board_snapshot(id, &snap);
         }
         result
     }
@@ -487,7 +532,9 @@ impl Game {
         self.board = BoardState::new(self.tree.board_size);
         self.board.rebuild_from_path(&self.tree, current)?;
         self.board_cache.clear();
+        self.board_cache_lru.clear();
         self.board_cache.insert(current, self.board.clone());
+        self.touch_board_cache(current);
         self.tree_gen += 1;
         Ok(trash.branch_root)
     }
@@ -538,11 +585,13 @@ impl Game {
                 "cannot enter draft mode while inserting moves".into(),
             ));
         }
+        let mut minimal_cache = HashMap::new();
+        minimal_cache.insert(self.current, self.board.clone());
         self.draft = Some(Box::new(DraftSnapshot {
             tree: self.tree.clone(),
             current: self.current,
             board: self.board.clone(),
-            board_cache: self.board_cache.clone(),
+            board_cache: minimal_cache,
         }));
         Ok(())
     }
@@ -559,6 +608,8 @@ impl Game {
         self.current = draft.current;
         self.board = draft.board;
         self.board_cache = draft.board_cache;
+        self.board_cache_lru.clear();
+        self.touch_board_cache(self.current);
         self.game_gen = GAME_GEN_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
         self.tree_gen += 1;
         Ok(())

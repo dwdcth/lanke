@@ -644,6 +644,7 @@ pub struct PlayerRegistry {
     exact_aliases: HashMap<String, Vec<u32>>,
     phonetic_aliases: HashMap<String, Vec<u32>>,
     latin_buckets: HashMap<char, Vec<(String, u32)>>,
+    search_haystacks: HashMap<u32, String>,
 }
 
 impl PlayerRegistry {
@@ -733,6 +734,26 @@ impl PlayerRegistry {
         }
     }
 
+    fn build_search_haystack(e: &PlayerEntity) -> String {
+        let mut hay = e.canonical_name.to_lowercase();
+        for s in [&e.zh_hans, &e.zh_hant, &e.ja, &e.ko, &e.en]
+            .into_iter()
+            .flatten()
+        {
+            if !s.is_empty() {
+                hay.push('\0');
+                hay.push_str(&s.to_lowercase());
+            }
+        }
+        for a in &e.custom_aliases {
+            if !a.is_empty() {
+                hay.push('\0');
+                hay.push_str(&a.to_lowercase());
+            }
+        }
+        hay
+    }
+
     fn index_entity(&mut self, e: &PlayerEntity, extra: &[&str]) {
         let pid = e.player_id;
         self.insert_alias_str(&e.canonical_name, pid);
@@ -748,6 +769,8 @@ impl PlayerRegistry {
         for a in extra {
             self.insert_alias_str(a, pid);
         }
+        self.search_haystacks
+            .insert(pid, Self::build_search_haystack(e));
     }
 
     pub fn insert_dynamic_entity(&mut self, entity: PlayerEntity, norm_alias: &str) {
@@ -775,6 +798,8 @@ impl PlayerRegistry {
             }
             if let Some(ent) = self.entities.get_mut(&old_id) {
                 ent.custom_aliases.retain(|a| normalize_alias_key(a) != norm);
+                let hay = Self::build_search_haystack(ent);
+                self.search_haystacks.insert(old_id, hay);
             }
             if let Some(vec) = self.exact_aliases.get_mut(&norm) {
                 vec.retain(|&id| id != old_id);
@@ -805,8 +830,64 @@ impl PlayerRegistry {
         if !ent.custom_aliases.iter().any(|a| a == trimmed) {
             ent.custom_aliases.push(trimmed.to_string());
         }
+        let hay = Self::build_search_haystack(ent);
+        self.search_haystacks.insert(player_id, hay);
         self.insert_alias_str(trimmed, player_id);
         true
+    }
+
+    pub fn remove_custom_alias(&mut self, player_id: u32, raw_alias: &str) -> bool {
+        let Some(ent) = self.entities.get_mut(&player_id) else {
+            return false;
+        };
+        let trimmed = raw_alias.trim();
+        let norm = normalize_alias_key(trimmed);
+        let before = ent.custom_aliases.len();
+        ent.custom_aliases
+            .retain(|a| normalize_alias_key(a) != norm && a != trimmed);
+        if ent.custom_aliases.len() == before {
+            return false;
+        }
+        if !norm.is_empty()
+            && let Some(vec) = self.exact_aliases.get_mut(&norm)
+        {
+            vec.retain(|&id| id != player_id);
+        }
+        if !is_cjk_or_hangul(trimmed) && norm.is_ascii() {
+            for rk in latin_keys_with_rotations(trimmed) {
+                if let Some(vec) = self.exact_aliases.get_mut(&rk) {
+                    vec.retain(|&id| id != player_id);
+                }
+                let ph = phonetic_skeleton(&rk);
+                if let Some(vec) = self.phonetic_aliases.get_mut(&ph) {
+                    vec.retain(|&id| id != player_id);
+                }
+                if rk.len() >= 7
+                    && let Some(first) = rk.chars().next()
+                    && let Some(bucket) = self.latin_buckets.get_mut(&first)
+                {
+                    bucket.retain(|(s, id)| !(*id == player_id && s == &rk));
+                }
+            }
+        }
+        // Re-index any remaining names on this entity in case the removed alias matched one.
+        let ent_clone = ent.clone();
+        self.index_entity(&ent_clone, &[]);
+        true
+    }
+
+    /// Return all player IDs whose canonical name, localized names, or custom aliases match `needle_lower`.
+    pub fn matching_player_ids(&self, needle_lower: &str) -> std::collections::HashSet<u32> {
+        let mut out = std::collections::HashSet::new();
+        if needle_lower.is_empty() {
+            return out;
+        }
+        for (&pid, hay) in &self.search_haystacks {
+            if hay.contains(needle_lower) {
+                out.insert(pid);
+            }
+        }
+        out
     }
 
     pub fn get(&self, player_id: u32) -> Option<&PlayerEntity> {
@@ -983,4 +1064,51 @@ fn is_year_compatible(ent: &PlayerEntity, year: u16, tolerance: u16) -> bool {
         .active_to
         .is_none_or(|hi| year <= hi.saturating_add(tolerance));
     lo_ok && hi_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_custom_alias_prunes_latin_buckets() {
+        let mut idx = PlayerRegistry::default();
+        let ent = PlayerEntity {
+            player_id: 900_001,
+            canonical_name: "Alpha Player".into(),
+            ..PlayerEntity::default()
+        };
+        idx.insert_dynamic_entity(ent, "alpha player");
+        assert!(idx.bind_custom_alias("Shadowfoxman", 900_001));
+        assert_eq!(
+            idx.resolve_readonly("Shadowfoxmam", MatchContext::default()),
+            Some(900_001),
+            "1-edit typo should match via latin_buckets while alias exists"
+        );
+        assert!(idx.remove_custom_alias(900_001, "Shadowfoxman"));
+        assert_eq!(
+            idx.resolve_readonly("Shadowfoxmam", MatchContext::default()),
+            None,
+            "removed >=7-char alias must not fuzzy-match via stale latin_buckets"
+        );
+    }
+
+    #[test]
+    fn matching_player_ids_uses_cached_haystacks() {
+        let mut idx = PlayerRegistry::default();
+        let ent = PlayerEntity {
+            player_id: 900_002,
+            canonical_name: "Lee Sedol".into(),
+            zh_hans: Some("李世石".into()),
+            ..PlayerEntity::default()
+        };
+        idx.insert_dynamic_entity(ent, "lee sedol");
+        assert!(idx.matching_player_ids("sedol").contains(&900_002));
+        assert!(idx.matching_player_ids("李世石").contains(&900_002));
+        assert!(!idx.matching_player_ids("alphago").contains(&900_002));
+        assert!(idx.bind_custom_alias("AlphaKiller", 900_002));
+        assert!(idx.matching_player_ids("alphakiller").contains(&900_002));
+        assert!(idx.remove_custom_alias(900_002, "AlphaKiller"));
+        assert!(!idx.matching_player_ids("alphakiller").contains(&900_002));
+    }
 }

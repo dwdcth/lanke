@@ -44,6 +44,10 @@ pub struct QueryOptions {
     pub extra_settings: BTreeMap<String, serde_json::Value>,
     pub include_policy: bool,
     pub report_every: Option<f64>,
+    /// Opt-in per-move ownership arrays (`includeMovesOwnership`). Off by default
+    /// because only `ai:simple` / `ai:settle` strategies read `MoveInfo.ownership`,
+    /// saving ~10x-30x JSON payload & memory on regular analysis/pondering.
+    pub include_moves_ownership: Option<bool>,
 }
 
 impl QueryOptions {
@@ -214,7 +218,7 @@ pub fn build_analysis_query(
         board_x_size: tree.board_size.x,
         board_y_size: tree.board_size.y,
         include_ownership: ownership && !next_move_present,
-        include_moves_ownership: ownership && !next_move_present,
+        include_moves_ownership: opts.include_moves_ownership.unwrap_or(false) && !next_move_present,
         include_policy: opts.include_policy,
         initial_stones: initial_stones.iter().map(move_pair).collect(),
         initial_player: tree.initial_player.as_str().to_string(),
@@ -228,13 +232,45 @@ pub fn build_analysis_query(
 /// Canonical signature used to decide whether an active pondering query can be kept running
 /// (`engine.py:412-417`): identical modulo `id`, `maxVisits` and `reportDuringSearchEvery`.
 pub fn ponder_signature(query: &AnalysisQuery) -> String {
-    let mut value = serde_json::to_value(query).unwrap_or(serde_json::Value::Null);
-    if let serde_json::Value::Object(map) = &mut value {
-        map.remove("id");
-        map.remove("maxVisits");
-        map.remove("reportDuringSearchEvery");
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PonderKey<'a> {
+        rules: &'a serde_json::Value,
+        priority: i32,
+        analyze_turns: &'a [usize],
+        komi: f64,
+        board_x_size: u8,
+        board_y_size: u8,
+        include_ownership: bool,
+        include_moves_ownership: bool,
+        include_policy: bool,
+        initial_stones: &'a [[String; 2]],
+        initial_player: &'a str,
+        moves: &'a [[String; 2]],
+        override_settings: &'a BTreeMap<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "slice_is_empty")]
+        avoid_moves: &'a [AvoidMoves],
     }
-    value.to_string()
+    fn slice_is_empty<T>(s: &&[T]) -> bool {
+        s.is_empty()
+    }
+    let key = PonderKey {
+        rules: &query.rules,
+        priority: query.priority,
+        analyze_turns: &query.analyze_turns,
+        komi: query.komi,
+        board_x_size: query.board_x_size,
+        board_y_size: query.board_y_size,
+        include_ownership: query.include_ownership,
+        include_moves_ownership: query.include_moves_ownership,
+        include_policy: query.include_policy,
+        initial_stones: &query.initial_stones,
+        initial_player: &query.initial_player,
+        moves: &query.moves,
+        override_settings: &query.override_settings,
+        avoid_moves: &query.avoid_moves,
+    };
+    serde_json::to_string(&key).unwrap_or_default()
 }
 
 /// `{"action":"terminate","terminateId":"<id>"}` (`engine.py:233`).
@@ -289,7 +325,7 @@ mod tests {
         assert_eq!(v["boardXSize"], json!(19));
         assert_eq!(v["boardYSize"], json!(19));
         assert_eq!(v["includeOwnership"], json!(true));
-        assert_eq!(v["includeMovesOwnership"], json!(true));
+        assert_eq!(v["includeMovesOwnership"], json!(false));
         assert_eq!(v["includePolicy"], json!(true));
         assert_eq!(v["initialStones"], json!([]));
         assert_eq!(v["initialPlayer"], json!("B"));
@@ -418,6 +454,21 @@ mod tests {
         assert_eq!(v["analyzeTurns"], json!([3]));
         assert_eq!(v["includeOwnership"], json!(false));
         assert_eq!(v["includeMovesOwnership"], json!(false));
+    }
+
+    #[test]
+    fn explicit_moves_ownership_opt_in() {
+        let (tree, node) = tree_with_moves();
+        let opts = QueryOptions {
+            include_moves_ownership: Some(true),
+            ..QueryOptions::standard()
+        };
+        let q = build_analysis_query("Q".into(), &tree, node, &engine_config(), 0, &opts)
+            .unwrap()
+            .unwrap();
+        let v: serde_json::Value = serde_json::to_value(&q).unwrap();
+        assert_eq!(v["includeOwnership"], json!(true));
+        assert_eq!(v["includeMovesOwnership"], json!(true));
     }
 
     #[test]

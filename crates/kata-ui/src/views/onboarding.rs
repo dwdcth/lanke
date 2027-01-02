@@ -26,7 +26,7 @@ pub fn tip(
     id: &str,
     shortcut: &str,
 ) {
-    if ctrl.onboarding.active {
+    if ctrl.onboarding.active || !resp.hovered() {
         return;
     }
     let lang = ctrl.config.general.parsed_lang();

@@ -117,6 +117,16 @@ pub fn judge_from_solution_tree(
         .children
         .first()
         .and_then(|&rid| tree.node(rid).primary_move());
+    // An uncommented leaf node with no failure/ko marker terminates as Solved
+    // instead of stranding the solver on `Continue { reply: None }`.
+    if reply.is_none() && comment.is_empty() {
+        return Some((
+            child_id,
+            DojoVerdict::Solved {
+                note_zh: "正解！".into(),
+            },
+        ));
+    }
     let note = if comment.is_empty() {
         "继续应对。".into()
     } else {
@@ -146,14 +156,20 @@ pub fn judge_from_analysis(
         .first()
         .and_then(|c| Move::from_gtp(&c.info.move_gtp, solver.opponent()).ok());
 
-    let score_loss = match (before.score(), after.score()) {
-        (Some(p), Some(c)) => solver.sign() * (p - c),
-        _ => 0.0,
+    let (Some(b_score), Some(a_score), Some(b_wr), Some(a_wr)) = (
+        before.score(),
+        after.score(),
+        before.winrate(),
+        after.winrate(),
+    ) else {
+        return DojoVerdict::Failed {
+            refutation,
+            note_zh: "引擎分析数据不足，无法验证该手，请重试或等待分析完成。".into(),
+        };
     };
-    let wr_loss = match (before.winrate(), after.winrate()) {
-        (Some(p), Some(c)) => solver.sign() * (p - c),
-        _ => 0.0,
-    };
+
+    let score_loss = solver.sign() * (b_score - a_score);
+    let wr_loss = solver.sign() * (b_wr - a_wr);
     let own_shift = roi_ownership_shift(roi, before, after, solver, size);
 
     if score_loss >= 4.0 || wr_loss >= 0.15 || own_shift <= -0.25 {
@@ -177,6 +193,40 @@ pub fn judge_from_analysis(
             note_zh: "经引擎动态校验，此手守住了最优结果！".into(),
         }
     }
+}
+
+/// Multi-step dynamic judge wrapper: on bare positions without a preset solution
+/// tree, require at least `min_steps` sound solver moves when the opponent has
+/// a strong reply inside the ROI.
+pub fn judge_from_analysis_step(
+    roi: Option<RegionOfInterest>,
+    before: &AnalysisData,
+    after: &AnalysisData,
+    solver: Color,
+    size: BoardSize,
+    solver_moves_played: usize,
+    min_steps: usize,
+) -> DojoVerdict {
+    let refutation = after
+        .candidate_moves(solver.opponent(), size)
+        .first()
+        .and_then(|c| Move::from_gtp(&c.info.move_gtp, solver.opponent()).ok());
+    let verdict = judge_from_analysis(roi, before, after, solver, size);
+    if matches!(verdict, DojoVerdict::Solved { .. })
+        && solver_moves_played < min_steps
+        && let Some(reply) = refutation
+        && let Some(rc) = reply.coords
+        && roi.is_none_or(|r| r.contains(rc))
+    {
+        return DojoVerdict::Continue {
+            reply: Some(reply),
+            note_zh: format!(
+                "方向正确（第 {solver_moves_played}/{min_steps} 手），请继续应对对方的抵抗（{}）。",
+                reply.to_gtp()
+            ),
+        };
+    }
+    verdict
 }
 
 fn roi_ownership_shift(
@@ -319,5 +369,56 @@ mod tests {
             };
             assert_eq!(got, expected, "comment={comment:?} verdict={v:?}");
         }
+    }
+
+    #[test]
+    fn analysis_judge_rejects_missing_analysis_and_supports_multistep() {
+        let size = BoardSize::square(9);
+        let empty = AnalysisData::default();
+        assert!(matches!(
+            judge_from_analysis(None, &empty, &empty, Color::Black, size),
+            DojoVerdict::Failed { .. }
+        ));
+
+        let make = |score: f64, wr: f64, top_gtp: &str| {
+            let mut g = testkit::game(9);
+            let root = g.tree.root;
+            let resp = AnalysisResponse {
+                id: "ms".into(),
+                root_info: Some(RootInfo {
+                    current_player: "B".into(),
+                    score_lead: score,
+                    winrate: wr,
+                    visits: 100,
+                    ..RootInfo::default()
+                }),
+                move_infos: vec![MoveInfo {
+                    move_gtp: top_gtp.into(),
+                    order: 0,
+                    visits: 80,
+                    winrate: wr,
+                    score_lead: score,
+                    ..MoveInfo::default()
+                }],
+                ..AnalysisResponse::default()
+            };
+            g.tree.set_analysis(root, &resp, None, false, None, false);
+            g.tree.node(root).analysis.clone()
+        };
+        let before = make(0.0, 0.50, "B1");
+        let after = make(-0.1, 0.495, "C2");
+        let roi = RegionOfInterest::normalized(0, 4, 0, 4, size);
+        assert!(matches!(
+            judge_from_analysis_step(roi, &before, &after, Color::Black, size, 1, 2),
+            DojoVerdict::Continue { reply: Some(_), .. }
+        ));
+        assert!(matches!(
+            judge_from_analysis_step(roi, &before, &after, Color::Black, size, 2, 2),
+            DojoVerdict::Solved { .. }
+        ));
+
+        let bare_leaf = parse_sgf("(;GM[1]FF[4]SZ[9]PL[B](;B[bi]))").unwrap();
+        let (_, leaf_v) = judge_from_solution_tree(&bare_leaf, bare_leaf.root, Coord::new(1, 0)).unwrap();
+        assert!(matches!(leaf_v, DojoVerdict::Solved { .. }));
     }
 }

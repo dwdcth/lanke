@@ -11,9 +11,9 @@ use kata_ai::{AiMovePlan, AiRegistry, format_rank_label};
 use kata_core::types::GTP_COLS;
 use kata_core::{
     AnalysisData, AnalysisResponse, BoardSize, BranchTrash, Color, Config, Coord, DojoLibrary,
-    EngineConfig, Game, GameTree, JosekiIndex, Lang, Move, MoveInfo, NodeId, PlayerProfile,
-    PlayerType, RecordLibrary, RootInfo, Ruleset, SgfSaveOptions, format_visits, parse_sgf,
-    serialize_sgf,
+    DojoProblem, EngineConfig, Game, GameTree, JosekiIndex, Lang, Move, MoveInfo, NodeId,
+    PlayerProfile, PlayerType, RecordLibrary, RootInfo, Ruleset, SgfSaveOptions, format_visits,
+    parse_sgf, serialize_sgf,
 };
 use kata_engine::{
     AnalysisEngine, EngineError, EngineEvent, EngineStatus, ProtocolCapabilities, QueryId,
@@ -85,6 +85,16 @@ impl Default for McpConfig {
     }
 }
 
+/// Active Dojo problem solving state tracked inside [`McpGameSession`].
+#[derive(Debug, Clone)]
+pub struct ActiveDojoSession {
+    pub problem: DojoProblem,
+    pub solution_tree: Option<GameTree>,
+    pub solution_node: NodeId,
+    pub game_id: String,
+    pub solver_moves_played: usize,
+}
+
 pub struct McpGameSession {
     pub config: Config,
     pub games: BTreeMap<String, Game>,
@@ -103,6 +113,10 @@ pub struct McpGameSession {
     /// Most recent undoable branch deletion of the active slot (single undo
     /// slot for `branch_action`'s `undo_delete_branch`).
     pub last_trash: Option<BranchTrash>,
+    /// Game slot owning `last_trash` (prevents wrong-game undo from dropping it).
+    pub last_trash_game_id: Option<String>,
+    /// Active Dojo problem loaded via `dojo_load_problem`.
+    pub active_dojo: Option<ActiveDojoSession>,
     engine: Option<Arc<dyn AnalysisEngine>>,
     events_rx: Option<mpsc::Receiver<EngineEvent>>,
     analysis_timeout: Duration,
@@ -192,6 +206,8 @@ impl McpGameSession {
             profile,
             profile_path,
             last_trash: None,
+            last_trash_game_id: None,
+            active_dojo: None,
             engine,
             events_rx,
             analysis_timeout: mcp_cfg.analysis_timeout,
@@ -413,6 +429,12 @@ impl McpGameSession {
                 }
                 Ok(EngineEvent::EngineError { message, .. }) => {
                     return Err(McpError::Engine(EngineError::Transport(message)));
+                }
+                Ok(EngineEvent::QueriesRemaining(0)) if engine.is_idle() => {
+                    return Err(McpError::Engine(EngineError::Protocol(
+                        "engine returned no results for this position (e.g. AE clear-stone node)"
+                            .into(),
+                    )));
                 }
                 Ok(_) => continue,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,

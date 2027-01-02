@@ -41,6 +41,7 @@ pub enum ConfirmAction {
     },
     ClearBoardForEdit,
     TruncateToSetup,
+    Resign,
 }
 
 pub fn subtree_node_count(ctrl: &AppController, root: NodeId) -> usize {
@@ -77,6 +78,13 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     ui.text(tr_ui(lang, "tree:zoom_hint")).selectable().text_sm().muted();
                 });
 
+                let dots = std::sync::Arc::new(layout_scaled(
+                    &vm,
+                    ZOOM_PAD,
+                    ZOOM_STEP_X,
+                    ZOOM_STEP_Y,
+                    ZOOM_STONE,
+                ));
                 let (_, canvas_resp) = ui
                     .scroll()
                     .both_axes()
@@ -84,17 +92,11 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     .h_fill()
                     .children_with_response(|ui| {
                         let vm_paint = std::sync::Arc::clone(&vm);
+                        let dots_paint = std::sync::Arc::clone(&dots);
                         ui.canvas(Sizing::Fixed(content_w), content_h as u32)
                             .track_pointer()
                             .paint(move |p| {
-                                let dots = layout_scaled(
-                                    &vm_paint,
-                                    ZOOM_PAD,
-                                    ZOOM_STEP_X,
-                                    ZOOM_STEP_Y,
-                                    ZOOM_STONE,
-                                );
-                                paint_tree_scaled(&vm_paint, &dots, ZOOM_STONE, p);
+                                paint_tree_scaled(&vm_paint, &dots_paint, ZOOM_STONE, p);
                             });
                     });
 
@@ -104,7 +106,6 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     let rect = canvas_resp.rect();
                     let ox = ui.scroll_offset_x(&canvas_resp);
                     let oy = ui.scroll_offset(&canvas_resp);
-                    let dots = layout_scaled(&vm, ZOOM_PAD, ZOOM_STEP_X, ZOOM_STEP_Y, ZOOM_STONE);
                     if let Some(dot) = hit_scaled(&dots, px - rect.x + ox, py - rect.y + oy)
                         && dot.node != ctrl.game.current
                     {
@@ -117,7 +118,6 @@ pub fn tree_zoom_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut Ap
                     let rect = canvas_resp.rect();
                     let ox = ui.scroll_offset_x(&canvas_resp);
                     let oy = ui.scroll_offset(&canvas_resp);
-                    let dots = layout_scaled(&vm, ZOOM_PAD, ZOOM_STEP_X, ZOOM_STEP_Y, ZOOM_STONE);
                     state.tree.set_menu_node(
                         hit_scaled(&dots, px - rect.x + ox, py - rect.y + oy).map(|d| d.node),
                     );
@@ -242,6 +242,12 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
             tr_ui(lang, "edit:truncate_setup"),
             true,
         ),
+        Some(ConfirmAction::Resign) => (
+            tr_ui(lang, "confirm:resign_title"),
+            tr_ui(lang, "confirm:resign_desc"),
+            tr_ui(lang, "confirm:resign_ok"),
+            true,
+        ),
         None => (
             tr_ui(lang, "confirm:title"),
             String::new(),
@@ -306,6 +312,9 @@ pub fn confirm_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut App
                             }
                             ConfirmAction::TruncateToSetup => {
                                 ctrl.dispatch(UserAction::EditTruncateToSetup);
+                            }
+                            ConfirmAction::Resign => {
+                                ctrl.dispatch(UserAction::Resign);
                             }
                         }
                     }

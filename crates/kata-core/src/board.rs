@@ -84,9 +84,8 @@ impl BoardState {
     /// Reset to the empty board (upstream `_init_state`): clears chains,
     /// prisoners and the ko marker.
     fn init_state(&mut self) {
-        let len = self.size.len();
-        self.grid = vec![None; len];
-        self.chain_ids = vec![EMPTY_CHAIN; len];
+        self.grid.fill(None);
+        self.chain_ids.fill(EMPTY_CHAIN);
         self.chains.clear();
         self.prisoners_black = 0;
         self.prisoners_white = 0;
@@ -94,21 +93,26 @@ impl BoardState {
         self.last_capture_color = None;
     }
 
-    fn neighbours(&self, c: Coord) -> Vec<Coord> {
-        let mut out = Vec::with_capacity(4);
+    fn neighbours(&self, c: Coord) -> ([Coord; 4], usize) {
+        let mut out = [c; 4];
+        let mut len = 0usize;
         if c.x > 0 {
-            out.push(Coord::new(c.x - 1, c.y));
+            out[len] = Coord::new(c.x - 1, c.y);
+            len += 1;
         }
         if c.x + 1 < self.size.x {
-            out.push(Coord::new(c.x + 1, c.y));
+            out[len] = Coord::new(c.x + 1, c.y);
+            len += 1;
         }
         if c.y > 0 {
-            out.push(Coord::new(c.x, c.y - 1));
+            out[len] = Coord::new(c.x, c.y - 1);
+            len += 1;
         }
         if c.y + 1 < self.size.y {
-            out.push(Coord::new(c.x, c.y + 1));
+            out[len] = Coord::new(c.x, c.y + 1);
+            len += 1;
         }
-        out
+        (out, len)
     }
 
     fn chain_id_at(&self, c: Coord) -> Option<i32> {
@@ -127,9 +131,8 @@ impl BoardState {
 
     fn chain_has_liberty(&self, chain: &[Coord]) -> bool {
         chain.iter().any(|&s| {
-            self.neighbours(s)
-                .iter()
-                .any(|&n| self.chain_id_at(n).is_none())
+            let (nbs, nlen) = self.neighbours(s);
+            nbs[..nlen].iter().any(|&n| self.chain_id_at(n).is_none())
         })
     }
 
@@ -185,29 +188,38 @@ impl BoardState {
         }
 
         // merge chains connected by this move, or create a new one
-        let nbs = self.neighbours(c);
-        let mut nb_chains: Vec<i32> = Vec::new();
-        for &n in &nbs {
+        let (nbs_arr, nbs_len) = self.neighbours(c);
+        let nbs = &nbs_arr[..nbs_len];
+        let mut nb_chains = [EMPTY_CHAIN; 4];
+        let mut nb_len = 0usize;
+        for &n in nbs {
             if let Some(id) = self.chain_id_at(n)
                 && self.chain_color(&self.chains[id as usize]) == Some(mv.player)
-                && !nb_chains.contains(&id)
+                && !nb_chains[..nb_len].contains(&id)
             {
-                nb_chains.push(id);
+                nb_chains[nb_len] = id;
+                nb_len += 1;
             }
         }
-        let this_chain = if let Some(&first) = nb_chains.first() {
-            let merged: HashSet<i32> = nb_chains.iter().copied().collect();
-            for cell in self.chain_ids.iter_mut() {
-                if merged.contains(cell) {
-                    *cell = first;
+        let this_chain = if nb_len > 0 {
+            let first = nb_chains[0];
+            if nb_len > 1 {
+                let merged = &nb_chains[1..nb_len];
+                for cell in self.chain_ids.iter_mut() {
+                    if merged.contains(cell) {
+                        *cell = first;
+                    }
                 }
-            }
-            for &id in nb_chains.iter().skip(1) {
-                let extra = std::mem::take(&mut self.chains[id as usize]);
-                self.chains[first as usize].extend(extra);
+                for &id in merged {
+                    let extra = std::mem::take(&mut self.chains[id as usize]);
+                    self.chains[first as usize].extend(extra);
+                }
             }
             self.chains[first as usize].push(c);
             first
+        } else if let Some(reuse_ix) = self.chains.iter().position(Vec::is_empty) {
+            self.chains[reuse_ix].push(c);
+            reuse_ix as i32
         } else {
             let id = self.chains.len() as i32;
             self.chains.push(vec![c]);
@@ -218,16 +230,18 @@ impl BoardState {
         self.chain_ids[ci] = this_chain;
 
         // check captures of opponent chains adjacent to the played stone
-        let mut opp_ids: Vec<i32> = Vec::new();
-        for &n in &nbs {
+        let mut opp_ids = [EMPTY_CHAIN; 4];
+        let mut opp_len = 0usize;
+        for &n in nbs {
             if let Some(id) = self.chain_id_at(n)
                 && self.chain_color(&self.chains[id as usize]) != Some(mv.player)
-                && !opp_ids.contains(&id)
+                && !opp_ids[..opp_len].contains(&id)
             {
-                opp_ids.push(id);
+                opp_ids[opp_len] = id;
+                opp_len += 1;
             }
         }
-        for id in opp_ids {
+        for &id in &opp_ids[..opp_len] {
             let chain = std::mem::take(&mut self.chains[id as usize]);
             if !self.chain_has_liberty(&chain) {
                 self.remove_stones(&chain);

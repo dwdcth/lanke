@@ -54,7 +54,8 @@ pub use rating::{
     CampaignKind, CampaignOutcome, CampaignPreset, CampaignStage, CampaignState, DEFAULT_RATING,
     DEFAULT_RD, DEFAULT_TAU, DEFAULT_VOLATILITY, GLICKO2_SCALE, Glicko2Match, Glicko2Rating,
     MAX_HISTORY_ENTRIES, PROFILE_SCHEMA_VERSION, PlayerProfile, RatedGameEntry, SkillRadarPoint,
-    builtin_campaigns, find_campaign, format_go_rank_en, format_go_rank_zh, rating_to_kyu_rank,
+    builtin_campaigns, find_campaign, format_go_rank, format_go_rank_en, format_go_rank_zh,
+    rating_to_kyu_rank,
 };
 pub use records::{RecordEntry, RecordLibrary, RecordText, TrashedRecordEntry};
 pub use sgf::formats::{

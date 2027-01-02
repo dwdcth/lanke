@@ -42,6 +42,13 @@ impl AssessmentMode {
             Self::PlacementMatch => "Placement Match",
         }
     }
+
+    pub fn label(self, lang: crate::Lang) -> &'static str {
+        match lang {
+            crate::Lang::ZhCn | crate::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
 }
 
 /// Ability dimensions evaluated across the three assessment tracks.
@@ -110,6 +117,13 @@ impl AssessmentConfidence {
             Self::High => "High Confidence",
             Self::Medium => "Medium Confidence",
             Self::Low => "Preliminary",
+        }
+    }
+
+    pub fn label(self, lang: crate::Lang) -> &'static str {
+        match lang {
+            crate::Lang::ZhCn | crate::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
         }
     }
 }

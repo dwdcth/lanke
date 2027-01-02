@@ -247,6 +247,14 @@ pub fn format_go_rank_en(rating: f64) -> String {
     }
 }
 
+/// Format a Glicko-2 rating according to `lang` (Chinese for ZH locales, English otherwise).
+pub fn format_go_rank(lang: crate::Lang, rating: f64) -> String {
+    match lang {
+        crate::Lang::ZhCn | crate::Lang::ZhTw => format_go_rank_zh(rating),
+        _ => format_go_rank_en(rating),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,6 +21,10 @@ pub const FD_RECORDS_IMPORT: &str = "records-import";
 pub const FD_RECORDS_MIGRATE: &str = "records-migrate";
 /// File-dialog key for importing files/ZIP archives into `GoDatabase`.
 pub const FD_DB_IMPORT: &str = "db-import";
+/// File-dialog key for importing a folder of SGFs into `GoDatabase`.
+pub const FD_DB_IMPORT_FOLDER: &str = "db-import-folder";
+/// File-dialog key for exporting a collection as `.zip`.
+pub const FD_DB_EXPORT_COLL_ZIP: &str = "db-export-coll-zip";
 /// File-dialog key for selecting an external `fjall` database folder.
 pub const FD_DB_OPEN_FOLDER: &str = "db-open-folder";
 /// File-dialog key for selecting an external `fjall` database `.zip` archive.
@@ -61,6 +65,12 @@ pub struct RecordsDraft {
     pub show_db_manager: bool,
     pub shelf_filter: String,
     pub shelf_sort_by_name: bool,
+    pub new_coll_name: String,
+    pub renaming_coll_id: Option<u32>,
+    pub rename_coll_draft: String,
+    pub pending_export_coll_id: Option<u32>,
+    pub l2_backfill_batch: usize,
+    pub l2_backfill_visits: u32,
 }
 
 impl RecordsDraft {
@@ -330,6 +340,28 @@ pub fn records_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         .clicked()
                     {
                         state.file.db_import_request = true;
+                    }
+                    if ui
+                        .button("")
+                        .icon(IconName::FolderOpen)
+                        .small()
+                        .ghost()
+                        .disabled(is_busy)
+                        .tooltip(crate::i18n::tr_bi(lang, "导入棋谱文件夹", "Import SGF folder"))
+                        .clicked()
+                    {
+                        state.file.db_import_folder_request = true;
+                    }
+                    if ui
+                        .button("")
+                        .icon(IconName::Layers)
+                        .small()
+                        .ghost()
+                        .disabled(is_busy)
+                        .tooltip(crate::i18n::tr_bi(lang, "压缩整理棋谱库", "Compact database"))
+                        .clicked()
+                    {
+                        ctrl.dispatch(UserAction::CompactDb);
                     }
                     let mgr_btn = ui
                         .button(tr_ui(lang, "records:db_manage_btn"))
@@ -1431,6 +1463,7 @@ fn records_tab_body(
                     let col_tags = tr_ui(lang, "records:col_tags");
                     let col_ops = tr_ui(lang, "records:col_ops");
                     let columns = [
+                        TableColumn::new("").w(30.0),
                         TableColumn::new(&col_name).w(176.0),
                         TableColumn::new(&col_players).w(128.0),
                         TableColumn::new(&col_note),
@@ -1445,6 +1478,9 @@ fn records_tab_body(
                     let tip_trash = tr_ui(lang, "records:delete");
                     let badge_review = tr_ui(lang, "records:badge_review");
                     let badge_coach = tr_ui(lang, "records:badge_coach");
+                    let mut pending_toggle_leg: Option<(String, bool)> = None;
+                    let leg_sel_set = &ctrl.records.selected_legacy_names;
+                    let visible_leg_names: Vec<String> = filtered.iter().map(|e| e.name.clone()).collect();
 
                     let mut selected = state
                         .modals
@@ -1474,6 +1510,16 @@ fn records_tab_body(
                                 ("", "") => "-".to_string(),
                                 (b, w) => format!("{b} / {w}"),
                             };
+                            row.cell(|ui| {
+                                let is_checked = leg_sel_set.contains(&entry.name);
+                                let mut checked = is_checked;
+                                ui.key(format!("leg-chk-{}", entry.name), |ui| {
+                                    ui.checkbox(&mut checked, "");
+                                });
+                                if checked != is_checked {
+                                    pending_toggle_leg = Some((entry.name.clone(), checked));
+                                }
+                            });
                             row.cell(|ui| {
                                 ui.key(format!("rec-name-{}", entry.name), |ui| {
                                     let label = ui.text(entry.name.clone()).text_sm().mono().truncate();
@@ -1536,6 +1582,12 @@ fn records_tab_body(
                             });
                         });
                     state.modals.records.selected_library = selected;
+                    if let Some((nm, sel)) = pending_toggle_leg {
+                        ctrl.dispatch(UserAction::SelectLegacyRecordNames {
+                            names: vec![nm],
+                            selected: sel,
+                        });
+                    }
                     if pending_open.is_none()
                         && pending_edit.is_none()
                         && pending_delete.is_none()
@@ -1544,6 +1596,54 @@ fn records_tab_body(
                     {
                         pending_open = Some(entry.name.clone());
                     }
+                    let l_sel = ctrl.records.selected_legacy_names.len();
+                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                        ui.text(tr_format(
+                            lang,
+                            "batch:selected_items",
+                            &[("count", FmtArg::Int(l_sel as i64))],
+                        ))
+                        .text_size(11.5)
+                        .mono()
+                        .muted();
+                        if ui.button(tr_ui(lang, "batch:add_visible")).small().ghost().clicked() {
+                            ctrl.dispatch(UserAction::SelectLegacyRecordNames {
+                                names: visible_leg_names.clone(),
+                                selected: true,
+                            });
+                        }
+                        if l_sel > 0 && ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+                            ctrl.dispatch(UserAction::ClearLegacyRecordSelection);
+                        }
+                        ui.spacer();
+                        if ui
+                            .button(tr_format(
+                                lang,
+                                "batch:export_zip_n",
+                                &[("count", FmtArg::Int(l_sel as i64))],
+                            ))
+                            .icon(IconName::Download)
+                            .small()
+                            .disabled(l_sel == 0)
+                            .clicked()
+                        {
+                            let names: Vec<String> = ctrl.records.selected_legacy_names.iter().cloned().collect();
+                            state.file.batch_export_zip_request = Some((
+                                crate::app::BatchExportKind::LegacyRecords(names),
+                                format!("lanke_records_{l_sel}.zip"),
+                            ));
+                        }
+                        if ui
+                            .button(tr_ui(lang, "batch:export_folder"))
+                            .icon(IconName::FolderOpen)
+                            .small()
+                            .disabled(l_sel == 0)
+                            .clicked()
+                        {
+                            let names: Vec<String> = ctrl.records.selected_legacy_names.iter().cloned().collect();
+                            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::LegacyRecords(names));
+                        }
+                    });
                 }
 
                 // Deferred actions executed outside `table.show(...)`.
@@ -1691,6 +1791,7 @@ fn db_games_table(
     let col_tags = tr_ui(lang, "records:col_tags");
     let col_ops = tr_ui(lang, "records:col_ops");
     let columns = [
+        TableColumn::new("").w(30.0),
         TableColumn::new(&col_players).w(158.0),
         TableColumn::new(&col_note),
         TableColumn::new(&col_date).w(86.0),
@@ -1711,6 +1812,9 @@ fn db_games_table(
     let mut pending_edit: Option<kata_db::GameMeta> = None;
     let mut pending_export: Option<(u64, u16)> = None;
     let mut pending_trash: Option<u64> = None;
+    let mut pending_toggle_sel: Option<u64> = None;
+    let sel_set = &ctrl.records.selected_db_game_ids;
+    let page_ids: Vec<u64> = items.iter().map(|it| it.meta.game_id).collect();
 
     let mut selected = state
         .modals
@@ -1756,6 +1860,16 @@ fn db_games_table(
             } else {
                 "-".to_string()
             };
+            row.cell(|ui| {
+                let is_checked = sel_set.contains(&m.game_id);
+                let mut checked = is_checked;
+                ui.key(format!("db-chk-{}", m.game_id), |ui| {
+                    ui.checkbox(&mut checked, "");
+                });
+                if checked != is_checked {
+                    pending_toggle_sel = Some(m.game_id);
+                }
+            });
             row.cell(|ui| {
                 ui.key(format!("db-p-{}", m.game_id), |ui| {
                     let lbl = ui.text(players).text_sm().truncate();
@@ -1823,10 +1937,14 @@ fn db_games_table(
         && pending_edit.is_none()
         && pending_export.is_none()
         && pending_trash.is_none()
+        && pending_toggle_sel.is_none()
         && let Some(idx) = table_resp.activated()
         && let Some(item) = items.get(idx)
     {
         pending_open = Some((item.meta.game_id, item.edition_id));
+    }
+    if let Some(gid) = pending_toggle_sel {
+        ctrl.dispatch(UserAction::ToggleDbGameSelection(gid));
     }
     if let Some((gid, ed)) = pending_open {
         ctrl.dispatch(UserAction::OpenDbGame {
@@ -1852,6 +1970,67 @@ fn db_games_table(
         }
         ctrl.dispatch(UserAction::TrashDbGame(gid));
     }
+    // Persistent cross-filter multi-select & batch export bar (below table so row 0 y stays fixed).
+    let sel_total = ctrl.records.selected_db_game_ids.len();
+    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+        ui.text(tr_format(
+            lang,
+            "batch:selected_games",
+            &[("count", FmtArg::Int(sel_total as i64))],
+        ))
+        .text_size(11.5)
+        .mono()
+        .muted();
+        if ui.button(tr_ui(lang, "batch:select_page")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::SelectDbGameIds {
+                ids: page_ids.clone(),
+                selected: true,
+            });
+        }
+        if ui.button(tr_ui(lang, "batch:add_filtered")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::SelectAllFilteredDbGames { only_trashed: false });
+        }
+        if sel_total > 0 {
+            if ui.button(tr_ui(lang, "batch:unselect_page")).small().ghost().clicked() {
+                ctrl.dispatch(UserAction::SelectDbGameIds {
+                    ids: page_ids.clone(),
+                    selected: false,
+                });
+            }
+            if ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+                ctrl.dispatch(UserAction::ClearDbGameSelection);
+            }
+        }
+        ui.spacer();
+        if ui
+            .button(tr_format(
+                lang,
+                "batch:export_zip_n",
+                &[("count", FmtArg::Int(sel_total as i64))],
+            ))
+            .icon(IconName::Download)
+            .small()
+            .variant(if sel_total > 0 { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+            .disabled(sel_total == 0)
+            .clicked()
+        {
+            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+            state.file.batch_export_zip_request = Some((
+                crate::app::BatchExportKind::DbGames(ids),
+                format!("lanke_games_{sel_total}.zip"),
+            ));
+        }
+        if ui
+            .button(tr_ui(lang, "batch:export_folder"))
+            .icon(IconName::FolderOpen)
+            .small()
+            .disabled(sel_total == 0)
+            .clicked()
+        {
+            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbGames(ids));
+        }
+    });
     let (new_page, new_size) = render_pagination_bar(
         ui,
         lang,
@@ -2181,12 +2360,98 @@ fn db_collections_tab(
         }
     });
 
+    // Collection CRUD row: create new collection & manage currently active collection.
+    let mut pending_create: Option<String> = None;
+    let mut pending_rename: Option<(u32, String)> = None;
+    let mut pending_delete: Option<u32> = None;
+    ui.row().w_fill().gap(6).items_center().children(|ui| {
+        let create_sub = ui
+            .text_input(&mut state.modals.records.new_coll_name)
+            .w(150.0)
+            .placeholder(crate::i18n::tr_bi(lang, "新建棋谱集名称", "New collection name"))
+            .submitted();
+        let create_clicked = ui
+            .button(crate::i18n::tr_bi(lang, "新建", "Create"))
+            .icon(IconName::Plus)
+            .small()
+            .clicked();
+        if create_sub || create_clicked {
+            let nm = state.modals.records.new_coll_name.trim().to_string();
+            if !nm.is_empty() {
+                state.modals.records.new_coll_name.clear();
+                pending_create = Some(nm);
+            }
+        }
+        if let Some(cid) = active_coll
+            && let Some(cmeta) = colls.iter().find(|c| c.id == cid)
+        {
+            ui.spacer();
+            if state.modals.records.renaming_coll_id == Some(cid) {
+                let ren_sub = ui
+                    .text_input(&mut state.modals.records.rename_coll_draft)
+                    .w(130.0)
+                    .submitted();
+                let ren_ok = ui.button(tr_ui(lang, "confirm:proceed")).small().primary().clicked();
+                if ren_sub || ren_ok {
+                    let next_name = state.modals.records.rename_coll_draft.trim().to_string();
+                    state.modals.records.renaming_coll_id = None;
+                    if !next_name.is_empty() {
+                        pending_rename = Some((cid, next_name));
+                    }
+                }
+                if ui.button(tr_ui(lang, "cancel")).small().ghost().clicked() {
+                    state.modals.records.renaming_coll_id = None;
+                }
+            } else {
+                if ui
+                    .button(crate::i18n::tr_bi(lang, "重命名", "Rename"))
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.modals.records.renaming_coll_id = Some(cid);
+                    state.modals.records.rename_coll_draft = cmeta.name.clone();
+                }
+                if ui
+                    .button(tr_ui(lang, "batch:export_zip"))
+                    .icon(IconName::Download)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.file.db_export_coll_zip_request = Some((cid, cmeta.name.clone()));
+                }
+                if ui
+                    .button(tr_ui(lang, "records:db_confirm_delete"))
+                    .icon(IconName::Trash)
+                    .small()
+                    .variant(ButtonVariant::Danger)
+                    .clicked()
+                {
+                    pending_delete = Some(cid);
+                }
+            }
+        }
+    });
+
+    if let Some(nm) = pending_create {
+        ctrl.dispatch(UserAction::CreateDbCollection(nm));
+    }
+    if let Some((cid, next_name)) = pending_rename {
+        ctrl.dispatch(UserAction::RenameDbCollection { id: cid, name: next_name });
+    }
+    if let Some(cid) = pending_delete {
+        ctrl.dispatch(UserAction::DeleteDbCollection(cid));
+    }
+
     if clear_active {
         ctrl.records.db_filter_collection = None;
         ctrl.records.db_page = 0;
         ctrl.dispatch(UserAction::RefreshDb);
         return;
     }
+
+    let colls = &ctrl.records.db_collections;
 
     let q = state.modals.records.shelf_filter.trim().to_lowercase();
     let sort_by_name = state.modals.records.shelf_sort_by_name;
@@ -2226,6 +2491,7 @@ fn db_collections_tab(
     }
 
     let mut picked: Option<u32> = None;
+    let mut pending_toggle_colls: Vec<u32> = Vec::new();
     for group in ShelfGroup::ALL {
         let mut group_items: Vec<&(u32, String, u64, CollectionDisplay)> = entries
             .iter()
@@ -2303,8 +2569,17 @@ fn db_collections_tab(
                             )
                             .hover(|s| s.border(1, cat_col.alpha(0.75)).bg(hover_bg))
                             .active(|s| s.bg(t.muted));
+                        let mut picked_coll_toggle: Option<u32> = None;
+                        let is_coll_sel = ctrl.records.selected_db_collection_ids.contains(cid);
                         let (_, resp) = card.children_with_response(|ui| {
                             ui.row().w_fill().gap(9).items_center().children(|ui| {
+                                ui.key(format!("coll-sel-{cid}"), |ui| {
+                                    let mut chk = is_coll_sel;
+                                    ui.checkbox(&mut chk, "");
+                                    if chk != is_coll_sel {
+                                        picked_coll_toggle = Some(*cid);
+                                    }
+                                });
                                 ui.container(
                                     Style::row()
                                         .size(30, 30)
@@ -2356,7 +2631,9 @@ fn db_collections_tab(
                         if resp.hovered() {
                             ui.set_cursor(cpui::CursorIcon::Pointer);
                         }
-                        if resp.clicked() {
+                        if let Some(tcid) = picked_coll_toggle {
+                            pending_toggle_colls.push(tcid);
+                        } else if resp.clicked() {
                             picked = Some(*cid);
                         }
                     });
@@ -2365,6 +2642,59 @@ fn db_collections_tab(
         });
     }
     entries.clear();
+
+    for tcid in pending_toggle_colls {
+        ctrl.dispatch(UserAction::ToggleDbCollectionSelection(tcid));
+    }
+
+    let cs_n = ctrl.records.selected_db_collection_ids.len();
+    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+        ui.text(tr_format(
+            lang,
+            "batch:selected_collections",
+            &[("count", FmtArg::Int(cs_n as i64))],
+        ))
+        .text_size(11.5)
+        .mono()
+        .muted();
+        if ui.button(tr_ui(lang, "batch:select_all")).small().ghost().clicked() {
+            for c in &ctrl.records.db_collections {
+                ctrl.records.selected_db_collection_ids.insert(c.id);
+            }
+        }
+        if cs_n > 0 && ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::ClearDbCollectionSelection);
+        }
+        ui.spacer();
+        if ui
+            .button(tr_format(
+                lang,
+                "batch:export_zip_n",
+                &[("count", FmtArg::Int(cs_n as i64))],
+            ))
+            .icon(IconName::Download)
+            .small()
+            .variant(if cs_n > 0 { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+            .disabled(cs_n == 0)
+            .clicked()
+        {
+            let cids: Vec<u32> = ctrl.records.selected_db_collection_ids.iter().copied().collect();
+            state.file.batch_export_zip_request = Some((
+                crate::app::BatchExportKind::DbCollections(cids),
+                format!("lanke_collections_{cs_n}.zip"),
+            ));
+        }
+        if ui
+            .button(tr_ui(lang, "batch:export_folder"))
+            .icon(IconName::FolderOpen)
+            .small()
+            .disabled(cs_n == 0)
+            .clicked()
+        {
+            let cids: Vec<u32> = ctrl.records.selected_db_collection_ids.iter().copied().collect();
+            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbCollections(cids));
+        }
+    });
 
     if let Some(cid) = picked {
         ctrl.records.db_filter_collection = Some(cid);
@@ -2534,6 +2864,15 @@ fn db_players_tab(
                 filter_white: ctrl.records.db_player_filter_white,
                 era: era_idx as u8,
                 std19_only: ctrl.records.db_player_std19_only,
+            });
+        }
+        let mut std19 = ctrl.records.db_player_std19_only;
+        ui.switch(&mut std19, crate::i18n::tr_bi(lang, "仅19路", "19×19"));
+        if std19 != ctrl.records.db_player_std19_only {
+            ctrl.dispatch(UserAction::SetDbPlayerStyleFilters {
+                filter_white: ctrl.records.db_player_filter_white,
+                era: ctrl.records.db_player_era,
+                std19_only: std19,
             });
         }
         ui.spacer();
@@ -2922,20 +3261,77 @@ fn db_selected_player_card(
                         ctrl.dispatch(UserAction::StopDbL2Backfill);
                     }
                 } else {
-                    const L2_BACKFILL_BATCH: usize = 20;
                     if prof.sharpness.is_none() {
                         badge_pill(ui, &tr_ui(lang, "style:l2_pending"), t.warning, t.foreground);
                     }
+                    let batch_val = if state.modals.records.l2_backfill_batch == 0 {
+                        20
+                    } else {
+                        state.modals.records.l2_backfill_batch
+                    };
+                    let visits_val = if state.modals.records.l2_backfill_visits == 0 {
+                        50
+                    } else {
+                        state.modals.records.l2_backfill_visits
+                    };
+                    let mut b_idx = match batch_val {
+                        5 => 0,
+                        50 => 2,
+                        100 => 3,
+                        _ => 1,
+                    };
+                    if ui.segmented(&mut b_idx).small().children(|g| {
+                        g.item(0, "5");
+                        g.item(1, "20");
+                        g.item(2, "50");
+                        g.item(3, "100");
+                    }) {
+                        state.modals.records.l2_backfill_batch = match b_idx {
+                            0 => 5,
+                            2 => 50,
+                            3 => 100,
+                            _ => 20,
+                        };
+                    }
+                    let mut v_idx = match visits_val {
+                        100 => 1,
+                        200 => 2,
+                        400 => 3,
+                        _ => 0,
+                    };
+                    if ui.segmented(&mut v_idx).small().children(|g| {
+                        g.item(0, "50v");
+                        g.item(1, "100v");
+                        g.item(2, "200v");
+                        g.item(3, "400v");
+                    }) {
+                        state.modals.records.l2_backfill_visits = match v_idx {
+                            1 => 100,
+                            2 => 200,
+                            3 => 400,
+                            _ => 50,
+                        };
+                    }
+                    let eff_batch = if state.modals.records.l2_backfill_batch == 0 {
+                        20
+                    } else {
+                        state.modals.records.l2_backfill_batch
+                    };
+                    let eff_visits = if state.modals.records.l2_backfill_visits == 0 {
+                        50
+                    } else {
+                        state.modals.records.l2_backfill_visits
+                    };
                     let bf_lbl = tr_format(
                         lang,
                         "style:l2_backfill_btn",
-                        &[("n", FmtArg::Int(L2_BACKFILL_BATCH as i64))],
+                        &[("n", FmtArg::Int(eff_batch as i64))],
                     );
                     if ui.button(bf_lbl).small().ghost().clicked() {
                         ctrl.dispatch(UserAction::StartDbL2Backfill {
                             player_id: Some(prof.player_id),
-                            limit: L2_BACKFILL_BATCH,
-                            visits: 20,
+                            limit: eff_batch,
+                            visits: eff_visits,
                         });
                     }
                 }
@@ -2976,6 +3372,41 @@ fn db_selected_player_card(
                             .selectable()
                             .text_sm()
                             .muted();
+                    }
+                    if let Some(ent) = ctrl
+                        .records
+                        .db_players
+                        .iter()
+                        .find(|e| e.entity.player_id == prof.player_id)
+                        .map(|e| e.entity.custom_aliases.clone())
+                        && !ent.is_empty()
+                    {
+                        let mut remove_alias: Option<String> = None;
+                        ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                            for alias in &ent {
+                                ui.key(format!("rm-alias-{}-{alias}", prof.player_id), |ui| {
+                                    if ui
+                                        .button(format!("{alias} ×"))
+                                        .small()
+                                        .ghost()
+                                        .tooltip(crate::i18n::tr_bi(
+                                            lang,
+                                            "点击移除自定义别名",
+                                            "Click to remove custom alias",
+                                        ))
+                                        .clicked()
+                                    {
+                                        remove_alias = Some(alias.clone());
+                                    }
+                                });
+                            }
+                        });
+                        if let Some(alias) = remove_alias {
+                            ctrl.dispatch(UserAction::RemoveDbPlayerAlias {
+                                player_id: prof.player_id,
+                                alias,
+                            });
+                        }
                     }
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
                         let bind_sub = ui
@@ -3255,11 +3686,49 @@ fn db_selected_player_card(
 
             // Inline Recent Games list (kept BELOW the Career Trend sparkline).
             let recent = &ctrl.records.db_player_recent_games;
+            let mut pending_toggle_recent: Option<u64> = None;
+            let mut pending_select_all_player = false;
             if !recent.is_empty() {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(tr_ui(lang, "records:db_player_recent_games"))
                         .text_sm()
                         .font_semibold();
+                    if ui
+                        .button(tr_ui(lang, "batch:select_player_games"))
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        pending_select_all_player = true;
+                    }
+                    let psel = ctrl.records.selected_db_game_ids.len();
+                    if psel > 0 {
+                        if ui
+                            .button(tr_format(
+                                lang,
+                                "batch:export_zip_n",
+                                &[("count", FmtArg::Int(psel as i64))],
+                            ))
+                            .icon(IconName::Download)
+                            .small()
+                            .clicked()
+                        {
+                            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+                            state.file.batch_export_zip_request = Some((
+                                crate::app::BatchExportKind::DbGames(ids),
+                                format!("lanke_player_games_{psel}.zip"),
+                            ));
+                        }
+                        if ui
+                            .button(tr_ui(lang, "batch:folder_short"))
+                            .icon(IconName::FolderOpen)
+                            .small()
+                            .clicked()
+                        {
+                            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+                            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbGames(ids));
+                        }
+                    }
                     ui.spacer();
                     if total_player_games > recent.len() as u64
                         && ui.button(&view_games_lbl).small().ghost().clicked()
@@ -3273,6 +3742,7 @@ fn db_selected_player_card(
                 let col_ev = tr_ui(lang, "records:col_note");
                 let tip_open = tr_ui(lang, "records:open");
                 let cols = [
+                    TableColumn::new("").w(30.0),
                     TableColumn::new(&col_date).w(86.0),
                     TableColumn::new(&col_match),
                     TableColumn::new(&col_res).w(72.0),
@@ -3286,6 +3756,7 @@ fn db_selected_player_card(
                     .records
                     .selected_player_recent_row
                     .filter(|&i| i < recent.len());
+                let sel_set_recent = &ctrl.records.selected_db_game_ids;
                 let recent_resp = ui
                     .table(&cols, recent.len())
                     .h(tbl_h)
@@ -3294,6 +3765,16 @@ fn db_selected_player_card(
                     .show(|row, idx| {
                         let item = &recent[idx];
                         let m = &item.meta;
+                        row.cell(|ui| {
+                            let is_checked = sel_set_recent.contains(&m.game_id);
+                            let mut checked = is_checked;
+                            ui.key(format!("pl-rg-chk-{}", m.game_id), |ui| {
+                                ui.checkbox(&mut checked, "");
+                            });
+                            if checked != is_checked {
+                                pending_toggle_recent = Some(m.game_id);
+                            }
+                        });
                         let date_str = if m.played_date > 0 {
                             let y = m.played_date / 10_000;
                             let mo = (m.played_date / 100) % 100;
@@ -3339,11 +3820,18 @@ fn db_selected_player_card(
                     });
                 state.modals.records.selected_player_recent_row = recent_sel;
                 if pending_open_recent.is_none()
+                    && pending_toggle_recent.is_none()
                     && let Some(idx) = recent_resp.activated()
                     && let Some(item) = recent.get(idx)
                 {
                     pending_open_recent = Some((item.meta.game_id, item.edition_id));
                 }
+            }
+            if pending_select_all_player {
+                ctrl.dispatch(UserAction::SelectPlayerFilteredDbGames(prof.player_id));
+            }
+            if let Some(gid) = pending_toggle_recent {
+                ctrl.dispatch(UserAction::ToggleDbGameSelection(gid));
             }
         });
 
@@ -3377,7 +3865,7 @@ fn db_trash_section(
         ui.text(format!(
             "{} ({})",
             tr_ui(lang, "records:tab_trash"),
-            ctrl.records.db_trash.len()
+            ctrl.records.db_trash_total
         ))
         .text_sm()
         .muted();
@@ -3412,12 +3900,16 @@ fn db_trash_section(
     let mut pending_restore: Option<u64> = None;
     let mut pending_purge_click: Option<u64> = None;
     let mut pending_purge_exec: Option<u64> = None;
+    let mut pending_toggle_trash: Option<u64> = None;
+    let trash_sel_set = &ctrl.records.selected_db_game_ids;
+    let trash_page_ids: Vec<u64> = trash.iter().map(|it| it.meta.game_id).collect();
     let restore_lbl = tr_ui(lang, "records:trash_restore");
     let purge_lbl = tr_ui(lang, "records:trash_purge");
     let col_id = tr_ui(lang, "records:db_col_id");
     let col_players = tr_ui(lang, "records:col_players");
     let col_ops = tr_ui(lang, "records:col_ops");
     let columns = [
+        TableColumn::new("").w(30.0),
         TableColumn::new(&col_id).w(68.0),
         TableColumn::new(&col_players),
         TableColumn::new(&col_ops).w(170.0),
@@ -3432,6 +3924,16 @@ fn db_trash_section(
     tbl.show(|row, idx| {
             let m = &trash[idx].meta;
             let is_confirming = confirm_purge_id == Some(m.game_id);
+            row.cell(|ui| {
+                let is_checked = trash_sel_set.contains(&m.game_id);
+                let mut checked = is_checked;
+                ui.key(format!("tr-chk-{}", m.game_id), |ui| {
+                    ui.checkbox(&mut checked, "");
+                });
+                if checked != is_checked {
+                    pending_toggle_trash = Some(m.game_id);
+                }
+            });
             row.text(format!("#{}", m.game_id)).text_sm().mono().muted();
             row.text(format!("{} / {}", m.pb_raw, m.pw_raw)).text_sm().truncate();
             row.cell(|ui| {
@@ -3475,6 +3977,60 @@ fn db_trash_section(
         state.modals.records.confirm_purge_db_id = None;
         ctrl.dispatch(UserAction::PurgeDbGame(id));
     }
+    if let Some(gid) = pending_toggle_trash {
+        ctrl.dispatch(UserAction::ToggleDbGameSelection(gid));
+    }
+    let tr_sel_n = ctrl.records.selected_db_game_ids.len();
+    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+        ui.text(tr_format(
+            lang,
+            "batch:selected_games",
+            &[("count", FmtArg::Int(tr_sel_n as i64))],
+        ))
+        .text_size(11.5)
+        .mono()
+        .muted();
+        if ui.button(tr_ui(lang, "batch:select_page")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::SelectDbGameIds {
+                ids: trash_page_ids.clone(),
+                selected: true,
+            });
+        }
+        if ui.button(tr_ui(lang, "batch:add_trash")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::SelectAllFilteredDbGames { only_trashed: true });
+        }
+        if tr_sel_n > 0 && ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+            ctrl.dispatch(UserAction::ClearDbGameSelection);
+        }
+        ui.spacer();
+        if ui
+            .button(tr_format(
+                lang,
+                "batch:export_zip_n",
+                &[("count", FmtArg::Int(tr_sel_n as i64))],
+            ))
+            .icon(IconName::Download)
+            .small()
+            .disabled(tr_sel_n == 0)
+            .clicked()
+        {
+            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+            state.file.batch_export_zip_request = Some((
+                crate::app::BatchExportKind::DbGames(ids),
+                format!("lanke_trash_{tr_sel_n}.zip"),
+            ));
+        }
+        if ui
+            .button(tr_ui(lang, "batch:export_folder"))
+            .icon(IconName::FolderOpen)
+            .small()
+            .disabled(tr_sel_n == 0)
+            .clicked()
+        {
+            let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbGames(ids));
+        }
+    });
     let (tr_new_page, _) = render_pagination_bar(
         ui,
         lang,
@@ -3489,7 +4045,7 @@ fn db_trash_section(
     );
     if let Some(p) = tr_new_page {
         ctrl.records.db_trash_page = p;
-        ctrl.dispatch(UserAction::RefreshDb);
+        ctrl.dispatch(UserAction::RefreshDbTrash);
     }
 }
 
@@ -3622,6 +4178,42 @@ fn fox_records_tab(
             }
         } else {
             let dl_label = format!("{} ({sel_count})", tr_ui(lang, "fox:download_sel"));
+            let fox_dl_ids: Vec<String> = ctrl
+                .fox
+                .selected_ids
+                .iter()
+                .filter(|id| ctrl.fox.downloaded_chessids.contains(*id))
+                .cloned()
+                .collect();
+            let fox_dl_n = fox_dl_ids.len();
+            if fox_dl_n > 0 {
+                if ui
+                    .button(crate::i18n::tr_bi(
+                        lang,
+                        &format!("导出已下载 ZIP ({fox_dl_n})"),
+                        &format!("Export ZIP ({fox_dl_n})"),
+                    ))
+                    .icon(IconName::Download)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.file.batch_export_zip_request = Some((
+                        crate::app::BatchExportKind::FoxDownloaded(fox_dl_ids.clone()),
+                        format!("lanke_fox_{fox_dl_n}.zip"),
+                    ));
+                }
+                if ui
+                    .button(crate::i18n::tr_bi(lang, "文件夹", "Folder"))
+                    .icon(IconName::FolderOpen)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    state.file.batch_export_dir_request =
+                        Some(crate::app::BatchExportKind::FoxDownloaded(fox_dl_ids));
+                }
+            }
             if ui
                 .button(dl_label)
                 .icon(IconName::Download)

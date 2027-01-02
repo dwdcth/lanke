@@ -319,6 +319,15 @@ impl AiStrategy for SimpleOwnershipStrategy {
         _rng: &mut dyn RngCore,
     ) -> Result<AiMovePlan, AiError> {
         let analysis = node_analysis(ctx)?;
+        if !analysis.moves.values().any(|m| m.ownership.is_some()) {
+            let mut opts = kata_engine::QueryOptions::standard();
+            opts.ownership = Some(true);
+            opts.include_moves_ownership = Some(true);
+            return Ok(AiMovePlan::NeedQuery {
+                opts,
+                strategy_key: "ai:simple",
+            });
+        }
         let bundle = SettledKindBundle {
             strategy_key: "ai:simple",
             kind: SettlednessKind::TerritorySum,
@@ -368,6 +377,15 @@ impl AiStrategy for SettleStonesStrategy {
         _rng: &mut dyn RngCore,
     ) -> Result<AiMovePlan, AiError> {
         let analysis = node_analysis(ctx)?;
+        if !analysis.moves.values().any(|m| m.ownership.is_some()) {
+            let mut opts = kata_engine::QueryOptions::standard();
+            opts.ownership = Some(true);
+            opts.include_moves_ownership = Some(true);
+            return Ok(AiMovePlan::NeedQuery {
+                opts,
+                strategy_key: "ai:settle",
+            });
+        }
         let bundle = SettledKindBundle {
             strategy_key: "ai:settle",
             kind: SettlednessKind::StonesOnBoard,
@@ -605,8 +623,20 @@ mod tests {
         );
         let settings = json!({});
         let mut rng = StdRng::seed_from_u64(1);
-        let err = SimpleOwnershipStrategy
+        let plan = SimpleOwnershipStrategy
             .plan(&ctx(&game, &settings), &mut rng)
+            .unwrap();
+        assert!(matches!(
+            plan,
+            AiMovePlan::NeedQuery { opts, strategy_key: "ai:simple" }
+                if opts.include_moves_ownership == Some(true)
+        ));
+        let err = SimpleOwnershipStrategy
+            .select_from_analysis(
+                &ctx(&game, &settings),
+                &game.tree.node(root).analysis,
+                &mut rng,
+            )
             .unwrap_err();
         assert!(
             matches!(err, AiError::InvalidSettings(ref msg) if msg.contains("per-move ownership"))
@@ -731,9 +761,11 @@ mod rectangular_tests {
             let settings = json!({});
             let mut rng = StdRng::seed_from_u64(3);
             let _ = SettleStonesStrategy
-                .plan(&ctx(&game, &settings), &mut rng)
-                .unwrap()
-                .ready()
+                .select_from_analysis(
+                    &ctx(&game, &settings),
+                    &game.tree.node(root).analysis,
+                    &mut rng,
+                )
                 .unwrap();
         }
     }

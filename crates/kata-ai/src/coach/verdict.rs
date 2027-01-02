@@ -40,6 +40,24 @@ impl VerdictGrade {
             VerdictGrade::Blunder => "恶手",
         }
     }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            VerdictGrade::Great => "Great",
+            VerdictGrade::Good => "Good",
+            VerdictGrade::Ok => "OK",
+            VerdictGrade::Inaccuracy => "Inaccuracy",
+            VerdictGrade::Mistake => "Mistake",
+            VerdictGrade::Blunder => "Blunder",
+        }
+    }
+
+    pub fn label(self, lang: kata_core::Lang) -> &'static str {
+        match lang {
+            kata_core::Lang::ZhCn | kata_core::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
 }
 
 /// 由引擎数据判定一手棋的等级。

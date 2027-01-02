@@ -29,7 +29,7 @@ use crate::schema::{
     CollectionKind, CollectionMeta, DB_SCHEMA_VERSION, DEDUP_CANONICAL, DEDUP_PREFIX60, DEDUP_RAW,
     DbStats, EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, EditionSummary, FLAG_AI_ANALYZED,
     FLAG_HAS_COACH, FLAG_HAS_COMMENTS, FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP,
-    FLAG_TRASHED, GameEdition, GameListItem, GameMeta, GamePage, GameQuery, GameResultCode,
+    FLAG_TRASHED, FLAG_USER_EDITED, GameEdition, GameListItem, GameMeta, GamePage, GameQuery, GameResultCode,
     GameResultFilter, GameSource, GameTranslation, IN_MEMORY_SUMMARY_CAP, KS_DEDUP_IDX,
     KS_GAMES_EXT, KS_GAMES_META, KS_GAMES_SGF, KS_PLAYER_GAMES, KS_PLAYERS, KS_SYS_IDX,
     OPENING_UNKNOWN, PerGameStyleVec, PlayerEntity, PlayerListEntry, PlayerPage, PlayerQuery,
@@ -179,7 +179,7 @@ impl SummaryRow {
         }
     }
 
-    fn matches(&self, q: &GameQuery, needle: &str) -> bool {
+    fn matches(&self, q: &GameQuery, needle: &str, matched_pids: &HashSet<u32>) -> bool {
         let trashed = self.flags & FLAG_TRASHED != 0;
         if q.only_trashed {
             if !trashed {
@@ -285,7 +285,167 @@ impl SummaryRow {
             || self.pw_lower.contains(needle)
             || self.ev_lower.contains(needle)
             || self.gn_lower.contains(needle)
+            || matched_pids.contains(&self.black_id)
+            || matched_pids.contains(&self.white_id)
     }
+}
+
+fn record_distinct_pcount_delta(
+    pcounts: &mut HashMap<u32, i64>,
+    old_bid: u32,
+    old_wid: u32,
+    new_bid: u32,
+    new_wid: u32,
+) {
+    let mut old_uniq = [UNKNOWN_PLAYER_ID; 2];
+    let mut old_len = 0;
+    if old_bid != UNKNOWN_PLAYER_ID {
+        old_uniq[old_len] = old_bid;
+        old_len += 1;
+    }
+    if old_wid != UNKNOWN_PLAYER_ID && old_wid != old_bid {
+        old_uniq[old_len] = old_wid;
+        old_len += 1;
+    }
+    let mut new_uniq = [UNKNOWN_PLAYER_ID; 2];
+    let mut new_len = 0;
+    if new_bid != UNKNOWN_PLAYER_ID {
+        new_uniq[new_len] = new_bid;
+        new_len += 1;
+    }
+    if new_wid != UNKNOWN_PLAYER_ID && new_wid != new_bid {
+        new_uniq[new_len] = new_wid;
+        new_len += 1;
+    }
+    for &p in &old_uniq[..old_len] {
+        if !new_uniq[..new_len].contains(&p) {
+            *pcounts.entry(p).or_insert(0) -= 1;
+        }
+    }
+    for &p in &new_uniq[..new_len] {
+        if !old_uniq[..old_len].contains(&p) {
+            *pcounts.entry(p).or_insert(0) += 1;
+        }
+    }
+}
+
+/// Zero-allocation filter check directly against `GameMeta` (avoids cloning
+/// `collections` and 4x `to_lowercase()` when `needle` is empty).
+fn meta_matches_query(
+    meta: &GameMeta,
+    q: &GameQuery,
+    needle: &str,
+    matched_pids: &HashSet<u32>,
+) -> bool {
+    let trashed = meta.flags & FLAG_TRASHED != 0;
+    if q.only_trashed {
+        if !trashed {
+            return false;
+        }
+    } else if !q.include_trashed && trashed {
+        return false;
+    }
+    if q.only_commented && meta.flags & FLAG_HAS_COMMENTS == 0 {
+        return false;
+    }
+    if q.only_ai && meta.flags & FLAG_AI_ANALYZED == 0 {
+        return false;
+    }
+    if q.only_variations && meta.flags & FLAG_HAS_VARIATIONS == 0 {
+        return false;
+    }
+    if q.only_coach && meta.flags & FLAG_HAS_COACH == 0 {
+        return false;
+    }
+    if q.only_i18n && meta.flags & FLAG_HAS_I18N == 0 {
+        return false;
+    }
+    match q.result_filter {
+        GameResultFilter::All => {}
+        GameResultFilter::BlackWin => {
+            if !matches!(
+                meta.result,
+                GameResultCode::BlackResign
+                    | GameResultCode::BlackTime
+                    | GameResultCode::BlackForfeit
+                    | GameResultCode::BlackPoints(_)
+            ) {
+                return false;
+            }
+        }
+        GameResultFilter::WhiteWin => {
+            if !matches!(
+                meta.result,
+                GameResultCode::WhiteResign
+                    | GameResultCode::WhiteTime
+                    | GameResultCode::WhiteForfeit
+                    | GameResultCode::WhitePoints(_)
+            ) {
+                return false;
+            }
+        }
+        GameResultFilter::Jigo => {
+            if !matches!(meta.result, GameResultCode::Jigo) {
+                return false;
+            }
+        }
+        GameResultFilter::Resign => {
+            if !matches!(
+                meta.result,
+                GameResultCode::BlackResign | GameResultCode::WhiteResign
+            ) {
+                return false;
+            }
+        }
+        GameResultFilter::Counted => {
+            if !matches!(
+                meta.result,
+                GameResultCode::BlackPoints(_) | GameResultCode::WhitePoints(_)
+            ) {
+                return false;
+            }
+        }
+    }
+    if let Some(dmin) = q.date_min
+        && meta.played_date < dmin
+    {
+        return false;
+    }
+    if let Some(dmax) = q.date_max
+        && (meta.played_date == 0 || meta.played_date > dmax)
+    {
+        return false;
+    }
+    if let Some(sz) = q.board_size
+        && meta.board_x != sz
+    {
+        return false;
+    }
+    if let Some(cid) = q.collection_id
+        && !meta.collections.contains(&cid)
+    {
+        return false;
+    }
+    if let Some(pid) = q.player_id
+        && meta.black_id != pid
+        && meta.white_id != pid
+    {
+        return false;
+    }
+    if let Some(oc) = q.opening_code
+        && meta.opening_code != oc
+    {
+        return false;
+    }
+    if needle.is_empty() {
+        return true;
+    }
+    meta.pb_raw.to_lowercase().contains(needle)
+        || meta.pw_raw.to_lowercase().contains(needle)
+        || meta.event.to_lowercase().contains(needle)
+        || meta.game_name.to_lowercase().contains(needle)
+        || matched_pids.contains(&meta.black_id)
+        || matched_pids.contains(&meta.white_id)
 }
 
 pub struct GoDatabase {
@@ -484,8 +644,9 @@ impl GoDatabase {
             None => StyleBaseline::default(),
         };
 
-        // Populate in-memory active player game counts (exact when <= cap, key-count fallback otherwise).
+        // Populate in-memory active player game counts (deduplicated per `(pid, game_id)` so self-play counts once).
         let mut player_game_counts: HashMap<u32, u64> = HashMap::new();
+        let mut seen_pid_gid: HashSet<(u32, u64)> = HashSet::new();
         let scan_values = stat_total_games.unwrap_or(0) as usize <= IN_MEMORY_SUMMARY_CAP;
         for guard in ks_player_games.iter() {
             let (k, v) = guard.into_inner()?;
@@ -501,7 +662,12 @@ impl GoDatabase {
             let mut pid_b = [0u8; 4];
             pid_b.copy_from_slice(&k[0..4]);
             let pid = u32::from_be_bytes(pid_b);
-            *player_game_counts.entry(pid).or_insert(0) += 1;
+            let mut gid_b = [0u8; 8];
+            gid_b.copy_from_slice(&k[9..17]);
+            let gid = u64::from_be_bytes(gid_b);
+            if seen_pid_gid.insert((pid, gid)) {
+                *player_game_counts.entry(pid).or_insert(0) += 1;
+            }
         }
 
         // Populate in-memory summary index when below IN_MEMORY_SUMMARY_CAP.
@@ -817,7 +983,7 @@ impl GoDatabase {
                 player_game_key(meta.white_id, meta.played_date, true, meta.game_id),
                 postcard::to_allocvec(&sw)?,
             );
-            if !meta.is_trashed() {
+            if !meta.is_trashed() && meta.white_id != meta.black_id {
                 *pcounts.entry(meta.white_id).or_insert(0) += 1;
             }
         }
@@ -957,6 +1123,159 @@ impl GoDatabase {
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         out
+    }
+
+    pub fn rename_collection(&self, collection_id: u32, new_name: &str) -> DbResult<()> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(DbError::Invalid("collection name must not be empty".into()));
+        }
+        let _g = self.lock_write();
+        let mut meta = {
+            let cache = self.coll_cache.read().unwrap_or_else(|e| e.into_inner());
+            if cache.values().any(|c| c.id != collection_id && c.name == trimmed) {
+                return Err(DbError::Invalid(format!(
+                    "collection '{trimmed}' already exists"
+                )));
+            }
+            cache
+                .get(&collection_id)
+                .cloned()
+                .ok_or_else(|| DbError::NotFound(format!("collection {collection_id}")))?
+        };
+        meta.name = trimmed.to_string();
+        let mut batch = self.db.batch();
+        batch.insert(
+            &self.ks_sys,
+            coll_meta_key(collection_id),
+            postcard::to_allocvec(&meta)?,
+        );
+        batch.commit()?;
+        self.coll_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(collection_id, meta);
+        Ok(())
+    }
+
+    /// Delete a collection, unlinking it from all member games without deleting the games.
+    pub fn delete_collection(&self, collection_id: u32) -> DbResult<usize> {
+        let _g = self.lock_write();
+        {
+            let cache = self.coll_cache.read().unwrap_or_else(|e| e.into_inner());
+            if !cache.contains_key(&collection_id) {
+                return Err(DbError::NotFound(format!("collection {collection_id}")));
+            }
+        }
+        let mut batch = self.db.batch();
+        batch.remove(&self.ks_sys, coll_meta_key(collection_id));
+        let mut member_keys = Vec::new();
+        let mut gids = Vec::new();
+        for guard in self.ks_sys.prefix(coll_member_prefix(collection_id)) {
+            let (k, _) = guard.into_inner()?;
+            if k.len() == 17 {
+                let mut gid_b = [0u8; 8];
+                gid_b.copy_from_slice(&k[9..17]);
+                gids.push(u64::from_be_bytes(gid_b));
+            }
+            member_keys.push(k.to_vec());
+        }
+        for k in member_keys {
+            batch.remove(&self.ks_sys, k);
+        }
+        let mut updated_metas = Vec::new();
+        for gid in gids {
+            if let Some(mut meta) = self.get_game_meta(gid)?
+                && meta.collections.contains(&collection_id)
+            {
+                meta.collections.retain(|&c| c != collection_id);
+                meta.updated_ms = now_unix_ms();
+                batch.insert(&self.ks_meta, game_key(gid), postcard::to_allocvec(&meta)?);
+                updated_metas.push(meta);
+            }
+        }
+        let unlinked = updated_metas.len();
+        batch.commit()?;
+        self.coll_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&collection_id);
+        for m in &updated_metas {
+            self.insert_summary_row(m, None);
+        }
+        Ok(unlinked)
+    }
+
+    pub fn add_game_to_collection(
+        &self,
+        game_id: u64,
+        edition_id: u16,
+        collection_id: u32,
+    ) -> DbResult<()> {
+        let _g = self.lock_write();
+        {
+            let cache = self.coll_cache.read().unwrap_or_else(|e| e.into_inner());
+            if !cache.contains_key(&collection_id) {
+                return Err(DbError::NotFound(format!("collection {collection_id}")));
+            }
+        }
+        let mut meta = self
+            .get_game_meta(game_id)?
+            .ok_or_else(|| DbError::NotFound(format!("game {game_id}")))?;
+        let mut batch = self.db.batch();
+        let mut pending_colls = HashMap::new();
+        let newly_added = if meta.collections.contains(&collection_id) {
+            false
+        } else {
+            meta.collections.push(collection_id);
+            meta.updated_ms = now_unix_ms();
+            batch.insert(&self.ks_meta, game_key(game_id), postcard::to_allocvec(&meta)?);
+            true
+        };
+        batch.insert(
+            &self.ks_sys,
+            coll_member_key(collection_id, meta.played_date, game_id),
+            edition_id.to_be_bytes(),
+        );
+        if newly_added && !meta.is_trashed() {
+            self.stage_collection_delta(&mut batch, &mut pending_colls, collection_id, 1)?;
+        }
+        batch.commit()?;
+        self.apply_collection_updates(pending_colls);
+        if newly_added {
+            self.insert_summary_row(&meta, None);
+        }
+        Ok(())
+    }
+
+    pub fn remove_game_from_collection(
+        &self,
+        game_id: u64,
+        collection_id: u32,
+    ) -> DbResult<()> {
+        let _g = self.lock_write();
+        let mut meta = self
+            .get_game_meta(game_id)?
+            .ok_or_else(|| DbError::NotFound(format!("game {game_id}")))?;
+        if !meta.collections.contains(&collection_id) {
+            return Ok(());
+        }
+        meta.collections.retain(|&c| c != collection_id);
+        meta.updated_ms = now_unix_ms();
+        let mut batch = self.db.batch();
+        let mut pending_colls = HashMap::new();
+        batch.remove(
+            &self.ks_sys,
+            coll_member_key(collection_id, meta.played_date, game_id),
+        );
+        batch.insert(&self.ks_meta, game_key(game_id), postcard::to_allocvec(&meta)?);
+        if !meta.is_trashed() {
+            self.stage_collection_delta(&mut batch, &mut pending_colls, collection_id, -1)?;
+        }
+        batch.commit()?;
+        self.apply_collection_updates(pending_colls);
+        self.insert_summary_row(&meta, None);
+        Ok(())
     }
 
     fn stage_collection_delta(
@@ -1100,8 +1419,18 @@ impl GoDatabase {
     }
 
     /// List all non-trashed FoxWQ `chessid`s stored in this database.
+    /// Uses the in-memory summary index when available to avoid N+1 `ks_meta` reads.
     pub fn list_fox_chessids(&self) -> DbResult<HashSet<String>> {
         let mut out = HashSet::new();
+        let active_gids: Option<HashSet<u64>> = {
+            let guard = self.summaries.read().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|map| {
+                map.values()
+                    .filter(|r| (r.flags & FLAG_TRASHED) == 0)
+                    .map(|r| r.game_id)
+                    .collect()
+            })
+        };
         for guard in self.ks_sys.prefix([SYS_FOX_CHESSID]) {
             let (k, v) = guard.into_inner()?;
             if k.len() <= 1 || v.len() != 10 {
@@ -1110,10 +1439,13 @@ impl GoDatabase {
             let mut gid_b = [0u8; 8];
             gid_b.copy_from_slice(&v[0..8]);
             let gid = u64::from_be_bytes(gid_b);
-            if let Some(meta) = self.get_game_meta(gid)?
-                && (meta.flags & FLAG_TRASHED) == 0
-                && let Ok(id) = std::str::from_utf8(&k[1..])
-            {
+            let is_live = match &active_gids {
+                Some(set) => set.contains(&gid),
+                None => self
+                    .get_game_meta(gid)?
+                    .is_some_and(|m| (m.flags & FLAG_TRASHED) == 0),
+            };
+            if is_live && let Ok(id) = std::str::from_utf8(&k[1..]) {
                 out.insert(id.to_string());
             }
         }
@@ -1603,7 +1935,7 @@ impl GoDatabase {
                             &self.ks_player_games,
                             player_game_key(old_wid, old_date, true, gid),
                         );
-                        if !meta.is_trashed() {
+                        if !meta.is_trashed() && old_wid != old_bid {
                             *pending_pcounts.entry(old_wid).or_insert(0) -= 1;
                         }
                     }
@@ -2058,9 +2390,6 @@ impl GoDatabase {
                     moved_blob = Some(val.to_vec());
                 }
                 batch.remove(&self.ks_player_games, old_k);
-                if !meta.is_trashed() {
-                    *pcounts.entry(old_id).or_insert(0) -= 1;
-                }
             }
             if new_id != UNKNOWN_PLAYER_ID {
                 let bytes = match moved_blob {
@@ -2076,10 +2405,10 @@ impl GoDatabase {
                     player_game_key(new_id, meta.played_date, is_white, meta.game_id),
                     bytes,
                 );
-                if !meta.is_trashed() {
-                    *pcounts.entry(new_id).or_insert(0) += 1;
-                }
             }
+        }
+        if !meta.is_trashed() {
+            record_distinct_pcount_delta(pcounts, old_bid, old_wid, meta.black_id, meta.white_id);
         }
         Ok(())
     }
@@ -2157,6 +2486,7 @@ impl GoDatabase {
         if let Some(ev) = event {
             meta.event = ev;
         }
+        meta.flags |= FLAG_USER_EDITED;
         let mut batch = self.db.batch();
         let mut pending_players = HashMap::new();
         let mut pending_pcounts = HashMap::new();
@@ -2351,6 +2681,7 @@ impl GoDatabase {
         if fp.branch_count > 0 {
             meta.flags |= FLAG_HAS_VARIATIONS;
         }
+        meta.flags |= FLAG_USER_EDITED;
         // Clear cached translations for this game so edited SGFs never show stale text.
         let mut tr_prefix = [0u8; 9];
         tr_prefix[0] = EXT_TRANSLATION;
@@ -2412,6 +2743,7 @@ impl GoDatabase {
             return Ok(());
         }
         let mut batch = self.db.batch();
+        let mut pending_colls = HashMap::new();
         let mut pending_pcounts = HashMap::new();
         if trashed {
             meta.flags |= FLAG_TRASHED;
@@ -2419,6 +2751,10 @@ impl GoDatabase {
         } else {
             meta.flags &= !FLAG_TRASHED;
             batch.remove(&self.ks_sys, trash_idx_key(meta.played_date, game_id));
+        }
+        let d_coll: i64 = if trashed { -1 } else { 1 };
+        for &cid in &meta.collections {
+            self.stage_collection_delta(&mut batch, &mut pending_colls, cid, d_coll)?;
         }
         for (pid, is_white) in [(meta.black_id, false), (meta.white_id, true)] {
             if pid == UNKNOWN_PLAYER_ID {
@@ -2434,7 +2770,9 @@ impl GoDatabase {
                     sv.flags &= !STYLE_FLAG_TRASHED;
                 }
                 batch.insert(&self.ks_player_games, pk, postcard::to_allocvec(&sv)?);
-                *pending_pcounts.entry(pid).or_insert(0) += if trashed { -1 } else { 1 };
+                if !is_white || pid != meta.black_id {
+                    *pending_pcounts.entry(pid).or_insert(0) += d_coll;
+                }
             }
         }
         meta.updated_ms = now_unix_ms();
@@ -2443,6 +2781,7 @@ impl GoDatabase {
         let next_stats = self.save_stats_delta(&mut batch, 0, d_trash, 0);
         batch.commit()?;
         self.commit_stats(next_stats);
+        self.apply_collection_updates(pending_colls);
         self.apply_player_count_deltas(pending_pcounts);
         self.insert_summary_row(&meta, None);
         Ok(())
@@ -2498,7 +2837,7 @@ impl GoDatabase {
                 &self.ks_player_games,
                 player_game_key(pid, meta.played_date, is_white, game_id),
             );
-            if !was_trashed {
+            if !was_trashed && (!is_white || pid != meta.black_id) {
                 *pending_pcounts.entry(pid).or_insert(0) -= 1;
             }
         }
@@ -2514,7 +2853,9 @@ impl GoDatabase {
 
         for &cid in &meta.collections {
             batch.remove(&self.ks_sys, coll_member_key(cid, meta.played_date, game_id));
-            self.stage_collection_delta(batch, pending_colls, cid, -1)?;
+            if !was_trashed {
+                self.stage_collection_delta(batch, pending_colls, cid, -1)?;
+            }
         }
 
         let mut ed_count = 0u64;
@@ -2611,6 +2952,14 @@ impl GoDatabase {
     pub fn list_games(&self, q: &GameQuery) -> DbResult<Vec<GameListItem>> {
         let limit = if q.limit == 0 { 200 } else { q.limit };
         let needle = q.text.trim().to_lowercase();
+        let matched_pids = if needle.is_empty() {
+            HashSet::new()
+        } else {
+            self.players
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .matching_player_ids(&needle)
+        };
 
         // Fast trash path: secondary index `sys_idx[b'T']` (P0-2).
         if q.only_trashed {
@@ -2627,7 +2976,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     continue;
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     continue;
                 }
                 if skipped < q.offset {
@@ -2664,7 +3013,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     continue;
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     continue;
                 }
                 if skipped < q.offset {
@@ -2702,7 +3051,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     continue;
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     continue;
                 }
                 if skipped < q.offset {
@@ -2750,7 +3099,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     continue;
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     continue;
                 }
                 if skipped < q.offset {
@@ -2775,7 +3124,7 @@ impl GoDatabase {
             guard.as_ref().map(|map| {
                 map.values()
                     .rev()
-                    .filter(|r| r.matches(q, &needle))
+                    .filter(|r| r.matches(q, &needle, &matched_pids))
                     .skip(q.offset)
                     .take(limit)
                     .map(|r| r.game_id)
@@ -2810,7 +3159,7 @@ impl GoDatabase {
             let Some(meta) = self.get_game_meta(gid)? else {
                 continue;
             };
-            if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+            if !SummaryRow::from_meta(&meta).matches(q, &needle, &matched_pids) {
                 continue;
             }
             if skipped < q.offset {
@@ -2835,6 +3184,14 @@ impl GoDatabase {
         const STREAM_COUNT_CAP: usize = 5_000;
         let limit = if q.limit == 0 { 50 } else { q.limit };
         let needle = q.text.trim().to_lowercase();
+        let matched_pids = if needle.is_empty() {
+            HashSet::new()
+        } else {
+            self.players
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .matching_player_ids(&needle)
+        };
         let has_secondary = !needle.is_empty()
             || q.only_commented
             || q.only_ai
@@ -2858,6 +3215,7 @@ impl GoDatabase {
             } else if let Some(cid) = q.collection_id
                 && q.player_id.is_none()
                 && !q.only_trashed
+                && !q.include_trashed
             {
                 self.coll_cache
                     .read()
@@ -2904,13 +3262,21 @@ impl GoDatabase {
                 if k.len() != 13 {
                     return Ok(true);
                 }
+                if !has_secondary
+                    && q.player_id.is_none()
+                    && q.collection_id.is_none()
+                    && matched < q.offset
+                {
+                    matched += 1;
+                    return Ok(true);
+                }
                 let mut gid_b = [0u8; 8];
                 gid_b.copy_from_slice(&k[5..13]);
                 let gid = u64::from_be_bytes(gid_b);
                 let Some(meta) = self.get_game_meta(gid)? else {
                     return Ok(true);
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     return Ok(true);
                 }
                 if !need_more_for_page(items.len(), matched) {
@@ -2924,15 +3290,17 @@ impl GoDatabase {
                 matched += 1;
                 Ok(need_more_for_page(items.len(), matched))
             };
+            let t_start = trash_idx_key(q.date_min.unwrap_or(0), 0);
+            let t_end = trash_idx_key(q.date_max.unwrap_or(u32::MAX), u64::MAX);
             if q.sort_asc {
-                for guard in self.ks_sys.prefix([SYS_TRASH_IDX]) {
+                for guard in self.ks_sys.range(t_start..=t_end) {
                     let (k, _) = guard.into_inner()?;
                     if !handle(&k)? {
                         break;
                     }
                 }
             } else {
-                for guard in self.ks_sys.prefix([SYS_TRASH_IDX]).rev() {
+                for guard in self.ks_sys.range(t_start..=t_end).rev() {
                     let (k, _) = guard.into_inner()?;
                     if !handle(&k)? {
                         break;
@@ -2968,7 +3336,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     return Ok(true);
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     return Ok(true);
                 }
                 if matched >= q.offset && items.len() < limit {
@@ -3030,7 +3398,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     return Ok(true);
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     return Ok(true);
                 }
                 if matched >= q.offset && items.len() < limit {
@@ -3095,7 +3463,7 @@ impl GoDatabase {
                 let Some(meta) = self.get_game_meta(gid)? else {
                     return Ok(true);
                 };
-                if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+                if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                     return Ok(true);
                 }
                 if matched >= q.offset && items.len() < limit {
@@ -3140,10 +3508,33 @@ impl GoDatabase {
             let guard = self.summaries.read().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|map| {
                 let mut ids = Vec::with_capacity(limit);
+                if let Some(exact_total) = o1_total
+                    && !has_secondary
+                {
+                    if q.sort_asc {
+                        ids.extend(
+                            map.values()
+                                .filter(|r| r.matches(q, &needle, &matched_pids))
+                                .skip(q.offset)
+                                .take(limit)
+                                .map(|r| r.game_id),
+                        );
+                    } else {
+                        ids.extend(
+                            map.values()
+                                .rev()
+                                .filter(|r| r.matches(q, &needle, &matched_pids))
+                                .skip(q.offset)
+                                .take(limit)
+                                .map(|r| r.game_id),
+                        );
+                    }
+                    return (ids, exact_total);
+                }
                 let mut total = 0usize;
                 if q.sort_asc {
                     for r in map.values() {
-                        if r.matches(q, &needle) {
+                        if r.matches(q, &needle, &matched_pids) {
                             if total >= q.offset && ids.len() < limit {
                                 ids.push(r.game_id);
                             }
@@ -3152,7 +3543,7 @@ impl GoDatabase {
                     }
                 } else {
                     for r in map.values().rev() {
-                        if r.matches(q, &needle) {
+                        if r.matches(q, &needle, &matched_pids) {
                             if total >= q.offset && ids.len() < limit {
                                 ids.push(r.game_id);
                             }
@@ -3192,7 +3583,7 @@ impl GoDatabase {
             let Some(meta) = self.get_game_meta(gid)? else {
                 return Ok(true);
             };
-            if !SummaryRow::from_meta(&meta).matches(q, &needle) {
+            if !meta_matches_query(&meta, q, &needle, &matched_pids) {
                 return Ok(true);
             }
             if matched >= q.offset && items.len() < limit {
@@ -3206,15 +3597,17 @@ impl GoDatabase {
             }
             Ok(need_more_for_page(items.len(), matched))
         };
+        let d_start = date_idx_key(q.date_min.unwrap_or(0), 0);
+        let d_end = date_idx_key(q.date_max.unwrap_or(u32::MAX), u64::MAX);
         if q.sort_asc {
-            for guard in self.ks_sys.prefix([SYS_DATE_IDX]) {
+            for guard in self.ks_sys.range(d_start..=d_end) {
                 let (k, _) = guard.into_inner()?;
                 if !handle(&k)? {
                     break;
                 }
             }
         } else {
-            for guard in self.ks_sys.prefix([SYS_DATE_IDX]).rev() {
+            for guard in self.ks_sys.range(d_start..=d_end).rev() {
                 let (k, _) = guard.into_inner()?;
                 if !handle(&k)? {
                     break;
@@ -3230,6 +3623,30 @@ impl GoDatabase {
             total_matching,
             total_capped,
         })
+    }
+
+    /// Return up to `max_ids` matching game IDs for persistent cross-page batch selection.
+    pub fn list_matching_game_ids(&self, q: &GameQuery, max_ids: usize) -> DbResult<Vec<u64>> {
+        let cap = if max_ids == 0 { 10_000 } else { max_ids };
+        let page_size = 500usize.min(cap);
+        let mut ids = Vec::new();
+        let mut offset = 0usize;
+        while ids.len() < cap {
+            let mut pq = q.clone();
+            pq.offset = offset;
+            pq.limit = page_size.min(cap - ids.len());
+            let page = self.list_games_paged(&pq)?;
+            if page.items.is_empty() {
+                break;
+            }
+            let fetched = page.items.len();
+            ids.extend(page.items.into_iter().map(|it| it.meta.game_id));
+            if fetched < pq.limit {
+                break;
+            }
+            offset += fetched;
+        }
+        Ok(ids)
     }
     pub fn stats(&self) -> DbResult<DbStats> {
         let total_collections = self
@@ -3545,7 +3962,7 @@ impl GoDatabase {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let reg = self.players.read().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<PlayerListEntry> = reg
+        let mut matched: Vec<(u64, &PlayerEntity)> = reg
             .all_entities()
             .filter_map(|e| {
                 let count = counts.get(&e.player_id).copied().unwrap_or(0);
@@ -3579,35 +3996,34 @@ impl GoDatabase {
                         return None;
                     }
                 }
-                Some(PlayerListEntry {
-                    game_count: count,
-                    entity: e.clone(),
-                })
+                Some((count, e))
             })
             .collect();
         match q.sort {
             PlayerSort::GamesDesc => {
-                out.sort_by(|a, b| {
-                    b.game_count
-                        .cmp(&a.game_count)
-                        .then_with(|| a.entity.player_id.cmp(&b.entity.player_id))
+                matched.sort_by(|a, b| {
+                    b.0.cmp(&a.0)
+                        .then_with(|| a.1.player_id.cmp(&b.1.player_id))
                 });
             }
             PlayerSort::NameAsc => {
-                out.sort_by(|a, b| {
-                    a.entity
-                        .canonical_name
-                        .to_lowercase()
-                        .cmp(&b.entity.canonical_name.to_lowercase())
-                        .then_with(|| a.entity.player_id.cmp(&b.entity.player_id))
+                matched.sort_by_cached_key(|(_, e)| {
+                    (e.canonical_name.to_lowercase(), e.player_id)
                 });
             }
         }
-        let total_matching = out.len();
+        let total_matching = matched.len();
         let start = q.offset.min(total_matching);
         let end = start.saturating_add(limit).min(total_matching);
+        let items = matched[start..end]
+            .iter()
+            .map(|(count, e)| PlayerListEntry {
+                game_count: *count,
+                entity: (*e).clone(),
+            })
+            .collect();
         PlayerPage {
-            items: out[start..end].to_vec(),
+            items,
             total_matching,
         }
     }
@@ -3704,8 +4120,13 @@ impl GoDatabase {
                 meta.updated_ms = now_unix_ms();
                 batch.insert(&self.ks_meta, game_key(gid), postcard::to_allocvec(&meta)?);
                 if !meta.is_trashed() {
-                    *pending_pcounts.entry(old_pid).or_insert(0) -= 1;
-                    *pending_pcounts.entry(player_id).or_insert(0) += 1;
+                    record_distinct_pcount_delta(
+                        &mut pending_pcounts,
+                        old_bid,
+                        old_wid,
+                        meta.black_id,
+                        meta.white_id,
+                    );
                 }
                 updated_metas.push(meta);
                 migrated += 1;
@@ -3739,6 +4160,49 @@ impl GoDatabase {
             self.insert_summary_row(m, None);
         }
         Ok(migrated)
+    }
+
+    pub fn remove_player_alias(&self, player_id: u32, raw_alias: &str) -> DbResult<bool> {
+        let trimmed = raw_alias.trim();
+        let norm = normalize_alias_key(trimmed);
+        if trimmed.is_empty() || norm.is_empty() {
+            return Ok(false);
+        }
+        let _g = self.lock_write();
+        let mut entity = {
+            let reg = self.players.read().unwrap_or_else(|e| e.into_inner());
+            reg.get(player_id)
+                .cloned()
+                .ok_or_else(|| DbError::NotFound(format!("player {player_id}")))?
+        };
+        let before = entity.custom_aliases.len();
+        entity
+            .custom_aliases
+            .retain(|a| normalize_alias_key(a) != norm && a != trimmed);
+        if entity.custom_aliases.len() == before {
+            return Ok(false);
+        }
+        let mut batch = self.db.batch();
+        batch.insert(
+            &self.ks_players,
+            player_key(player_id),
+            postcard::to_allocvec(&entity)?,
+        );
+        if let Some(bytes) = self.ks_sys.get(player_alias_key(&norm))?
+            && bytes.len() == 4
+        {
+            let mut id_b = [0u8; 4];
+            id_b.copy_from_slice(&bytes);
+            if u32::from_be_bytes(id_b) == player_id {
+                batch.remove(&self.ks_sys, player_alias_key(&norm));
+            }
+        }
+        batch.commit()?;
+        self.players
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove_custom_alias(player_id, trimmed);
+        Ok(true)
     }
 
     /// One-time Phase-1 -> Phase-2 backfill resolving missing `black_id`/`white_id`
@@ -4138,7 +4602,12 @@ pub fn merge_user_db_onto_bundled(
                     .collections
                     .iter()
                     .all(|cid| old_bundled_cids.contains(cid))
-                && (meta.flags & (FLAG_HAS_COACH | FLAG_AI_ANALYZED | FLAG_HAS_I18N | FLAG_TRASHED))
+                && (meta.flags
+                    & (FLAG_HAS_COACH
+                        | FLAG_AI_ANALYZED
+                        | FLAG_HAS_I18N
+                        | FLAG_TRASHED
+                        | FLAG_USER_EDITED))
                     == 0;
             if is_unmodified_bundled {
                 continue;
@@ -4224,6 +4693,14 @@ pub fn merge_user_db_onto_bundled(
                 if meta.is_trashed() {
                     let _ = new_db.trash_game(gid);
                 }
+                if (meta.flags & FLAG_USER_EDITED) != 0
+                    && let Some(mut new_meta) = new_db.get_game_meta(gid)?
+                    && (new_meta.flags & FLAG_USER_EDITED) == 0
+                {
+                    new_meta.flags |= FLAG_USER_EDITED;
+                    let bytes = postcard::to_allocvec(&new_meta)?;
+                    new_db.ks_meta.insert(game_key(gid), bytes)?;
+                }
                 preserved_games += 1;
             }
         }
@@ -4278,6 +4755,31 @@ pub fn merge_user_db_onto_bundled(
                     }
                 }
                 None => {}
+            }
+        }
+
+        // Preserve user-bound custom player aliases across bundled DB upgrades.
+        let alias_pairs: Vec<(u32, String, Vec<String>)> = {
+            let reg = old_db.players.read().unwrap_or_else(|e| e.into_inner());
+            reg.all_entities()
+                .filter(|e| !e.custom_aliases.is_empty())
+                .map(|e| (e.player_id, e.canonical_name.clone(), e.custom_aliases.clone()))
+                .collect()
+        };
+        for (old_pid, canonical, aliases) in alias_pairs {
+            let target_pid = if new_db.get_player(old_pid).is_some_and(|e| e.canonical_name == canonical) {
+                Some(old_pid)
+            } else {
+                let reg = new_db.players.read().unwrap_or_else(|e| e.into_inner());
+                let norm = normalize_alias_key(&canonical);
+                reg.all_entities()
+                    .find(|e| normalize_alias_key(&e.canonical_name) == norm)
+                    .map(|e| e.player_id)
+            };
+            if let Some(pid) = target_pid {
+                for alias in aliases {
+                    let _ = new_db.bind_player_alias(&alias, pid);
+                }
             }
         }
 

@@ -156,11 +156,17 @@ impl AppController {
         if user.is_some() {
             self.fox.user = user;
         }
+        let mut seen: std::collections::HashSet<String> = self
+            .fox
+            .results
+            .iter()
+            .map(|e| e.chessid.clone())
+            .collect();
         for entry in entries {
             if !matches_opponent_filter(&entry, &self.fox.opponent_filter) {
                 continue;
             }
-            if !self.fox.results.iter().any(|e| e.chessid == entry.chessid) {
+            if seen.insert(entry.chessid.clone()) {
                 self.fox.results.push(entry);
             }
         }

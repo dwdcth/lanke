@@ -393,19 +393,26 @@ fn cp1252_or_latin1_byte(ch: char) -> Option<u8> {
 /// and re-encoded as UTF-8 (e.g., `2025éŸ©å›½...` -> `2025韩国...`). Returns
 /// `None` when no clear CJK/Hangul double-encoding signature is present.
 fn try_repair_double_utf8(text: &str) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let has_pair = chars.windows(2).any(|w| {
-        let Some(a) = cp1252_or_latin1_byte(w[0]) else {
-            return false;
-        };
-        let Some(b) = cp1252_or_latin1_byte(w[1]) else {
-            return false;
-        };
-        (0xC2..=0xF4).contains(&a) && (0x80..=0xBF).contains(&b)
-    });
+    if !text.bytes().any(|b| b >= 0x80) {
+        return None;
+    }
+    let mut prev_b: Option<u8> = None;
+    let mut has_pair = false;
+    for ch in text.chars() {
+        let cur_b = cp1252_or_latin1_byte(ch);
+        if let (Some(a), Some(b)) = (prev_b, cur_b)
+            && (0xC2..=0xF4).contains(&a)
+            && (0x80..=0xBF).contains(&b)
+        {
+            has_pair = true;
+            break;
+        }
+        prev_b = cur_b;
+    }
     if !has_pair {
         return None;
     }
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     let mut i = 0usize;

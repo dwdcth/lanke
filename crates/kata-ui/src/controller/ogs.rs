@@ -130,7 +130,12 @@ impl AppController {
             return;
         }
         if self.config.ogs.client_id.trim().is_empty() {
-            self.ogs.error = Some("请先填写 OGS OAuth Client ID 并保存".into());
+            let lang = self.config.general.parsed_lang();
+            self.ogs.error = Some(crate::i18n::tr_bi(
+                lang,
+                "请先填写 OGS OAuth Client ID 并保存",
+                "Enter and save the OGS OAuth Client ID first",
+            ));
             return;
         }
         if let Err(e) = validate_ogs_base_url(&self.config.ogs.base_url) {
@@ -177,7 +182,12 @@ impl AppController {
                 );
             }
             Ok(_) => {
-                self.ogs.error = Some("OGS OAuth2 返回了空令牌".into());
+                let lang = self.config.general.parsed_lang();
+                self.ogs.error = Some(crate::i18n::tr_bi(
+                    lang,
+                    "OGS OAuth2 返回了空令牌",
+                    "OGS OAuth2 returned an empty token",
+                ));
             }
             Err(e) => {
                 let safe = redact_secrets(&e);
@@ -192,7 +202,12 @@ impl AppController {
 
     pub(crate) fn request_ogs_active_games(&mut self) {
         if !self.has_ogs_auth() {
-            self.ogs.error = Some("请先完成 OGS OAuth2 登录或配置环境变量令牌".into());
+            let lang = self.config.general.parsed_lang();
+            self.ogs.error = Some(crate::i18n::tr_bi(
+                lang,
+                "请先完成 OGS OAuth2 登录或配置环境变量令牌",
+                "Complete OGS OAuth2 login or configure a token env var first",
+            ));
             return;
         }
         if self.ogs.loading {
@@ -237,7 +252,12 @@ impl AppController {
             return;
         }
         if game_id == 0 {
-            self.ogs.error = Some("请输入有效的 OGS 对局 ID".into());
+            let lang = self.config.general.parsed_lang();
+            self.ogs.error = Some(crate::i18n::tr_bi(
+                lang,
+                "请输入有效的 OGS 对局 ID",
+                "Enter a valid OGS game ID",
+            ));
             return;
         }
         self.ogs.loading = true;
@@ -265,13 +285,35 @@ impl AppController {
                 self.rating.campaign_ai_kyu_override = None;
                 match self.load_sgf_content(&sgf) {
                     Ok(()) => {
+                        if let Ok(db) = self.records_db() {
+                            let label = if summary.trim().is_empty() {
+                                "ogs_game.sgf".to_string()
+                            } else {
+                                format!("{summary}.sgf")
+                            };
+                            let prepared = kata_db::PreparedGame::from_tree(
+                                &self.game.tree,
+                                sgf.as_bytes(),
+                                sgf.clone(),
+                                kata_db::GameSource::Ogs,
+                                label,
+                            );
+                            if db.ingest_game(prepared, None).is_ok() {
+                                let _ = db.persist();
+                            }
+                        }
                         self.set_status_bi(
                             format!("已载入 OGS 观战棋谱：{summary}"),
                             format!("Loaded OGS spectator game: {summary}"),
                         );
                     }
                     Err(e) => {
-                        self.ogs.error = Some(format!("解析 OGS SGF 失败: {e}"));
+                        let lang = self.config.general.parsed_lang();
+                        self.ogs.error = Some(crate::i18n::tr_bi(
+                            lang,
+                            &format!("解析 OGS SGF 失败: {e}"),
+                            &format!("Failed to parse OGS SGF: {e}"),
+                        ));
                         self.set_status_bi(
                             format!("解析 OGS SGF 失败: {e}"),
                             format!("Failed to parse OGS SGF: {e}"),

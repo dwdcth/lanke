@@ -23,6 +23,7 @@ mod engine_log;
 mod fox;
 mod hint;
 mod joseki;
+pub use joseki::joseki_catalog_key;
 mod ogs;
 mod rating;
 mod records;
@@ -509,27 +510,30 @@ impl AppController {
         let backend = self.config.engine.resolve_backend();
         let lang = self.config.general.parsed_lang();
         if backend == kata_core::EngineBackend::Local {
-            if let Err(e) = kata_engine::local::find_katago(&self.config.engine.katago) {
-                self.engine_log.push(
-                    EngineLogCategory::Error,
-                    format!("Engine not installed / not found: {e}"),
-                    None,
-                );
-                self.engine_status = EngineStatus::Stopped;
-                self.status_message = crate::i18n::tr_ui(lang, "engine_setup:status_missing");
-                if !self.engine_missing_prompt_suppressed {
-                    self.engine_missing_prompt_suppressed = true;
-                    let explicit = self.config.engine.katago.trim().to_string();
-                    self.engine_recovery = Some(EngineRecovery {
-                        kind: EngineRecoveryKind::NotInstalled,
-                        message: explicit,
-                        code: None,
-                        engine_type: "local".into(),
-                        allow_recovery: true,
-                    });
+            let katago_path = match kata_engine::local::find_katago(&self.config.engine.katago) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.engine_log.push(
+                        EngineLogCategory::Error,
+                        format!("Engine not installed / not found: {e}"),
+                        None,
+                    );
+                    self.engine_status = EngineStatus::Stopped;
+                    self.status_message = crate::i18n::tr_ui(lang, "engine_setup:status_missing");
+                    if !self.engine_missing_prompt_suppressed {
+                        self.engine_missing_prompt_suppressed = true;
+                        let explicit = self.config.engine.katago.trim().to_string();
+                        self.engine_recovery = Some(EngineRecovery {
+                            kind: EngineRecoveryKind::NotInstalled,
+                            message: explicit,
+                            code: None,
+                            engine_type: "local".into(),
+                            allow_recovery: true,
+                        });
+                    }
+                    return false;
                 }
-                return false;
-            }
+            };
             let model_resolved =
                 kata_engine::local::resolve_default_model(&self.config.engine.model);
             if model_resolved.trim().is_empty() || !std::path::Path::new(&model_resolved).is_file()
@@ -558,7 +562,13 @@ impl AppController {
             if cfg_resolved.trim().is_empty() && !cfg!(test) && self.epoch_sink.is_some() {
                 let target_cfg = kata_engine::local::lanke_data_dir()
                     .join(kata_engine::download::DEFAULT_CONFIG_FILENAME);
-                if let Err(e) = kata_engine::download::write_default_analysis_config(&target_cfg) {
+                let is_cpu = katago_path
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("eigen");
+                if let Err(e) =
+                    kata_engine::download::write_default_analysis_config_for(&target_cfg, is_cpu)
+                {
                     self.engine_log.push(
                         EngineLogCategory::Error,
                         format!("Failed to write default analysis_config.cfg: {e}"),

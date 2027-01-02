@@ -139,7 +139,7 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         .w_fill()
                         .h_fill()
                         .children_with_response(|ui| {
-                            tabbed_card(ui, ctrl, state, shared_info.as_ref(), true);
+                            tabbed_card(ui, ctrl, state, shared_info.as_deref(), true);
                         });
                     crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
                 });
@@ -147,7 +147,7 @@ pub fn studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 ui.scroll().w_fill().h_fill().gap(6).children(|ui| {
                     let shared_info = studio_upper_sections(ui, ctrl, state, &anns, tree_vm);
                     let (_, tabs_r) = ui.column().w_fill().children_with_response(|ui| {
-                        tabbed_card(ui, ctrl, state, shared_info.as_ref(), false);
+                        tabbed_card(ui, ctrl, state, shared_info.as_deref(), false);
                     });
                     crate::views::onboarding::anchor(state, "studio_tabs", tabs_r.rect());
                 });
@@ -161,7 +161,7 @@ fn studio_upper_sections(
     state: &mut AppUiState,
     anns: &[kata_ai::AnnotatedMove],
     tree_vm: std::sync::Arc<crate::view_model::MoveTreeViewModel>,
-) -> Option<InfoViewModel> {
+) -> Option<std::sync::Arc<InfoViewModel>> {
     // Compact Placement Match banner while Mode C is running.
     if ctrl.assessment.placement_active {
         assessment_placement_banner(ui, ctrl);
@@ -172,12 +172,39 @@ fn studio_upper_sections(
     } else if ctrl.joseki.explore_mode {
         joseki_explore_banner(ui, ctrl, state);
     }
-    // 1. Side-by-side player cards (equal 2-column grid, stretched height).
+    // 1. Side-by-side player cards (equal 2-column grid, stretched height) + quick swap button.
     let (_, players_r) = ui
-        .container(Style::grid_cols(2).gap(6).items_stretch())
+        .row()
+        .w_fill()
+        .gap(4)
+        .items_center()
         .children_with_response(|ui| {
-            player_card(ui, ctrl, state, kata_core::Color::Black);
-            player_card(ui, ctrl, state, kata_core::Color::White);
+            ui.container(Style::grid_cols(2).w_fill().gap(6).items_stretch())
+                .children(|ui| {
+                    player_card(ui, ctrl, state, kata_core::Color::Black);
+                    player_card(ui, ctrl, state, kata_core::Color::White);
+                });
+            if ui
+                .button("")
+                .icon(IconName::ArrowLeftRight)
+                .small()
+                .ghost()
+                .tooltip(tr_ui(ctrl.config.general.parsed_lang(), "menu:swapplayers"))
+                .clicked()
+            {
+                let black = ctrl.game.player_info(kata_core::Color::Black).clone();
+                let white = ctrl.game.player_info(kata_core::Color::White).clone();
+                ctrl.dispatch(UserAction::UpdatePlayer {
+                    color: kata_core::Color::Black,
+                    player_type: white.player_type,
+                    subtype: white.subtype,
+                });
+                ctrl.dispatch(UserAction::UpdatePlayer {
+                    color: kata_core::Color::White,
+                    player_type: black.player_type,
+                    subtype: black.subtype,
+                });
+            }
         });
     crate::views::onboarding::anchor_tip(ui, &players_r, ctrl, state, "studio_players", "");
     // 1b. Phase D: side-by-side Draft vs Actual / AI comparison bar.
@@ -200,24 +227,23 @@ fn studio_upper_sections(
         crate::views::movetree::declare_arc(ui, ctrl, tree_vm, &mut state.tree, &mut state.modals);
     });
     crate::views::onboarding::anchor(state, "studio_movetree", mt_r.rect());
-    // 3. Dual-curve graph (collapsible, M10-21).
-    let graph_vm = crate::view_model::GraphViewModel::build(ctrl);
+    // 3. Dual-curve graph (collapsible, M10-21; cached & skipped when closed).
     let (_, gr_r) = ui.column().w_fill().children_with_response(|ui| {
-        crate::views::graph::declare(ui, ctrl, graph_vm, &mut state.graph);
+        crate::views::graph::declare_cached(ui, ctrl, &mut state.graph);
     });
     crate::views::onboarding::anchor(state, "studio_graph", gr_r.rect());
-    // Build InfoViewModel ONCE per frame (shared by stats + tabbed card).
+    // Build InfoViewModel ONCE per change (cached on AppUiState, shared by stats + tabbed card).
     let stats_open = panel_open(ctrl, PANEL_STATS);
     let notes_open = panel_open(ctrl, PANEL_NOTES);
     let details = panel_option(ctrl, PANEL_NOTES, "info-details").unwrap_or(false);
     let need_details = notes_open && state.info_tab_index() == 0 && details;
     let shared_info = (stats_open || notes_open || ctrl.config.ui_state.show_mini_eval_board)
-        .then(|| InfoViewModel::build_with_annotations(ctrl, anns, need_details));
+        .then(|| state.info_for(ctrl, anns, need_details));
     // 4. Stats strip (collapsible, M10-21).
-    stats_panel(ui, ctrl, shared_info.as_ref());
+    stats_panel(ui, ctrl, shared_info.as_deref());
     // 4b. Optional collapsible Mini Eval Board (pure CPU canvas).
     if ctrl.config.ui_state.show_mini_eval_board {
-        mini_eval_board_card(ui, ctrl, shared_info.as_ref());
+        mini_eval_board_card(ui, ctrl, shared_info.as_deref());
     }
     shared_info
 }
@@ -316,7 +342,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
     .children(|ui| {
         ui.text(prob_title).selectable().text_sm().font_semibold();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            badge_pill(ui, prob_topic.label_zh(), t.accent, t.foreground);
+            badge_pill(ui, prob_topic.label(lang), t.accent, t.foreground);
             ui.text(prob_rank_label).selectable().text_sm().mono();
             ui.spacer();
             ui.text(format!(
@@ -702,7 +728,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                 kata_core::ReviewRating::Good,
                 kata_core::ReviewRating::Easy,
             ] {
-                ui.key(format!("st-dojo-rate-{}", rating.label_zh()), |ui| {
+                ui.key(format!("st-dojo-rate-{rating:?}"), |ui| {
                     let tip_key = match rating {
                         kata_core::ReviewRating::Again => "dojo:rate_again_tip",
                         kata_core::ReviewRating::Hard => "dojo:rate_hard_tip",
@@ -710,7 +736,7 @@ fn dojo_studio_panel(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppU
                         kata_core::ReviewRating::Easy => "dojo:rate_easy_tip",
                     };
                     if ui
-                        .button(rating.label_zh())
+                        .button(rating.label(lang))
                         .small()
                         .disabled(ctrl.dojo.rated_this_attempt)
                         .tooltip(tr_ui(lang, tip_key))
@@ -1940,12 +1966,14 @@ fn candidates_tab(
 ) {
     let lang = ctrl.config.general.parsed_lang();
     if ctrl.guess.active {
+        state.board.table_hover_pv = None;
         ui.text(tr_ui(lang, "guess:spoiler_hidden"))
             .text_sm()
             .muted();
         return;
     }
     if info.candidates.is_empty() {
+        state.board.table_hover_pv = None;
         ui.text(tr_ui(lang, "no_analysis_yet")).text_sm().muted();
         return;
     }
@@ -2010,6 +2038,10 @@ fn candidates_tab(
             })
         });
         let clicked = resp.activated().or(selected.filter(|_| resp.changed()));
+        state.board.table_hover_pv = resp
+            .hovered()
+            .and_then(|idx| info.candidates.get(idx))
+            .and_then(|cand| cand.coord);
         if let Some(index) = clicked
             && let Some(coord) = info.candidates.get(index).and_then(|c| c.coord)
         {
@@ -2963,7 +2995,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                         kata_ai::VerdictGrade::Inaccuracy => t.warning,
                         kata_ai::VerdictGrade::Mistake | kata_ai::VerdictGrade::Blunder => t.danger,
                     };
-                    badge_pill(ui, grade.label_zh(), color, t.foreground);
+                    badge_pill(ui, grade.label(lang), color, t.foreground);
                 }
             });
         }
@@ -2988,7 +3020,7 @@ fn coach_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) 
                 ui.text(format!(
                     "{}: {} ({})",
                     tr_ui(lang, "coach:facts_pos"),
-                    facts.position_kind.label_zh(),
+                    facts.position_kind.label(lang),
                     facts.gtp
                 )).selectable()
                 .text_sm();
@@ -3073,7 +3105,7 @@ fn joseki_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState)
         }
         ui.scroll().w_fill().max_h(180.0).gap(4).children(|ui| {
             for m in matches {
-                ui.key(format!("st-jos-{}", m.quadrant.label_zh()), |ui| {
+                ui.key(format!("st-jos-{:?}", m.quadrant), |ui| {
                     ui.container(
                         Style::column()
                             .w_fill()
@@ -3406,7 +3438,7 @@ fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, 
         };
         let cache_key = (
             ctrl.game.game_gen,
-            ctrl.board_rev,
+            ctrl.tree_view_rev,
             ctrl.tree_analysis_rev,
             anchor,
             mode,
@@ -3502,73 +3534,51 @@ fn moves_tab(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState, 
         }
         let cur = ctrl.game.current;
         let t = ui.theme();
-        let scroll = if pinned {
-            ui.scroll().w_fill().h_fill().gap(2)
-        } else {
-            ui.scroll().w_fill().max_h(190.0).gap(2)
-        };
-        scroll.children(|ui| {
-            for row in rows.iter() {
-                ui.key(row.nid.0, |ui| {
-                    let active = row.nid == cur;
-                    let stone_dot = match row.color {
-                        Some(kata_core::Color::Black) => "●",
-                        Some(kata_core::Color::White) => "○",
-                        None => "·",
-                    };
-                    let row_bg = if active {
-                        t.accent.alpha(0.18)
-                    } else {
-                        t.surface.alpha(0.0)
-                    };
-                    let (_, resp) = ui
-                        .container(
-                            Style::row()
-                                .w_fill()
-                                .px(6)
-                                .py(3)
-                                .gap(6)
-                                .items_center()
-                                .bg(row_bg)
-                                .rounded(t.radius_sm),
-                        )
-                        .children_with_response(|ui| {
-                            ui.text(format!("#{:<3}", row.depth))
-                                .text_size(11.5)
-                                .mono()
-                                .muted()
-                                .w(34.0);
-                            ui.text(format!("{stone_dot} {}", row.coord_lbl))
-                                .text_size(11.5)
-                                .mono()
-                                .font_semibold();
-                            if let Some(loss) = row.loss {
-                                ui.text(format!("-{loss:.1}"))
-                                    .text_size(11.0)
-                                    .mono()
-                                    .text_color(t.danger);
-                            }
-                            if row.bookmarked {
-                                ui.text("★")
-                                    .text_size(11.0)
-                                    .text_color(cpui::Color::hex(0xD97706));
-                            }
-                            if !row.snippet.is_empty() {
-                                ui.text(row.snippet.clone())
-                                    .text_size(11.0)
-                                    .muted()
-                                    .truncate();
-                            }
-                        });
-                    if resp.hovered() {
-                        ui.set_cursor(cpui::CursorIcon::Pointer);
-                    }
-                    if resp.clicked() {
-                        ctrl.dispatch(UserAction::JumpToNode(row.nid));
-                    }
-                });
-            }
+        let col_move = tr_ui(lang, "move_col");
+        let col_note = tr_ui(lang, "moves:filter_notes");
+        let columns = [
+            cpui::TableColumn::new("#").w(42.0),
+            cpui::TableColumn::new(&col_move).w(66.0),
+            cpui::TableColumn::new("Δ").w(46.0),
+            cpui::TableColumn::new(&col_note),
+        ];
+        let mut selected = rows.iter().position(|r| r.nid == cur);
+        let resp = ui.key("moves-table", |ui| {
+            let mut table = ui.table(&columns, rows.len()).row_height(22).selected(&mut selected);
+            table = if pinned {
+                table.h_fill()
+            } else {
+                table.h(((rows.len() as f32) * 22.0 + 28.0).clamp(90.0, 190.0))
+            };
+            table.show(|trow, idx| {
+                let row = &rows[idx];
+                let stone_dot = match row.color {
+                    Some(kata_core::Color::Black) => "●",
+                    Some(kata_core::Color::White) => "○",
+                    None => "·",
+                };
+                trow.text(format!("#{}", row.depth)).mono().muted();
+                trow.text(format!("{stone_dot} {}", row.coord_lbl)).mono();
+                if let Some(loss) = row.loss {
+                    trow.text(format!("-{loss:.1}")).mono().text_color(t.danger);
+                } else {
+                    trow.text("").muted();
+                }
+                if row.bookmarked && !row.snippet.is_empty() {
+                    trow.text(format!("★ {}", row.snippet)).truncate().muted();
+                } else if row.bookmarked {
+                    trow.text("★").text_color(cpui::Color::hex(0xD97706));
+                } else {
+                    trow.text(row.snippet.clone()).truncate().muted();
+                }
+            })
         });
+        if let Some(idx) = resp.activated().or(selected.filter(|_| resp.changed()))
+            && let Some(row) = rows.get(idx)
+            && row.nid != cur
+        {
+            ctrl.dispatch(UserAction::JumpToNode(row.nid));
+        }
     });
 }
 
@@ -3578,7 +3588,7 @@ fn assessment_exam_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     let t = ui.theme();
     let (cur_idx, total, est_lbl) = match ctrl.assessment.cat.as_ref() {
         Some(cat) => {
-            let est = kata_core::format_go_rank_zh(cat.theta.rating);
+            let est = kata_core::format_go_rank(lang, cat.theta.rating);
             (cat.current_index(), cat.target_count.max(1), est)
         }
         None => (0, 1, String::new()),
@@ -3619,7 +3629,7 @@ fn assessment_exam_panel(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             } else {
                 tr_ui(lang, "assess:item_dojo")
             };
-            let diff_lbl = kata_core::format_go_rank_zh(kata_core::kyu_to_glicko_rating(
+            let diff_lbl = kata_core::format_go_rank(lang, kata_core::kyu_to_glicko_rating(
                 item.difficulty_kyu(),
             ));
             ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -3685,7 +3695,7 @@ fn assessment_placement_banner(ui: &mut Ui<'_>, ctrl: &mut AppController) {
     let Some(s) = ctrl.assessment.placement.as_ref() else {
         return;
     };
-    let ai_lbl = kata_core::format_go_rank_zh(kata_core::kyu_to_glicko_rating(s.current_ai_kyu));
+    let ai_lbl = kata_core::format_go_rank(lang, kata_core::kyu_to_glicko_rating(s.current_ai_kyu));
     let round = s.current_round + 1;
     let total = s.total_games;
     ui.container(

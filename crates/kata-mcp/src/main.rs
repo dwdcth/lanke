@@ -118,8 +118,19 @@ fn parse_args() -> Result<Option<McpConfig>, String> {
         || !config.engine.altcommand.trim().is_empty()
         || !config.engine.model.trim().is_empty();
 
-    let has_bundled_engine = kata_engine::local::find_bundled_model().is_some()
-        && kata_engine::local::find_katago("").is_ok();
+    let user_models_dir = Config::default_config_path()
+        .parent()
+        .map(|p| p.join("models"))
+        .unwrap_or_else(|| PathBuf::from(".lanke/models"));
+    let discovered_model = kata_engine::local::find_bundled_model()
+        .or_else(|| kata_engine::local::find_bundled_model_in(&[user_models_dir]));
+    let discovered_katago = kata_engine::local::find_katago(&config.engine.katago).ok();
+    if config.engine.model.trim().is_empty()
+        && let Some(ref m) = discovered_model
+    {
+        config.engine.model = m.to_string_lossy().into_owned();
+    }
+    let has_bundled_engine = discovered_model.is_some() && discovered_katago.is_some();
 
     let engine_mode = if use_mock {
         EngineMode::Mock

@@ -301,13 +301,7 @@ pub fn download_resource_pack_from_urls(
             errors.push(format!("{url}: 响应超过 16 MiB 安全上限"));
             continue;
         }
-        let text = match String::from_utf8(bytes) {
-            Ok(t) => t,
-            Err(_) => {
-                errors.push(format!("{url}: 内容不是有效的 UTF-8 SGF"));
-                continue;
-            }
-        };
+        let text = kata_core::sgf::decode_sgf_bytes(&bytes);
         let trimmed = text.trim_start_matches('\u{feff}').trim_start();
         if !trimmed.starts_with('(') {
             errors.push(format!("{url}: 内容不是有效的 SGF（未以 '(' 开头）"));
@@ -979,8 +973,59 @@ fn build_download_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Write the embedded default `analysis_config.cfg` to `path` atomically.
+/// Build an adaptive `analysis_config.cfg` tuned to the host CPU thread count
+/// and whether a CPU (Eigen) backend is selected.
+pub fn adaptive_analysis_config(cpu_threads: usize, is_cpu_backend: bool) -> String {
+    let cores = cpu_threads.max(1);
+    let (analysis_threads, search_threads, batch_size, cache_pow) = if is_cpu_backend {
+        let search = (cores / 2).clamp(2, 6);
+        let analysis = (cores / search).clamp(1, 2);
+        (analysis, search, 16, 18)
+    } else if cores <= 8 {
+        (2, 4, 32, 18)
+    } else if cores <= 16 {
+        (4, 6, 64, 19)
+    } else {
+        (6, 6, 64, 20)
+    };
+    format!(
+        "# Default KataGo analysis configuration for LanKe (adaptive for {cores} CPU threads, cpu_backend={is_cpu_backend})\n\
+         \n\
+         # Report winrates as BLACK (required by LanKe).\n\
+         reportAnalysisWinratesAs = BLACK\n\
+         \n\
+         # Do not assume passing ends the game under Tromp-Taylor scoring.\n\
+         conservativePass = true\n\
+         \n\
+         # Default search limits when omitted by an individual query.\n\
+         maxVisits = 500\n\
+         \n\
+         # Threading and batching defaults (adaptive for host hardware).\n\
+         numAnalysisThreads = {analysis_threads}\n\
+         numSearchThreads = {search_threads}\n\
+         nnMaxBatchSize = {batch_size}\n\
+         \n\
+         # Neural net cache and symmetry randomization.\n\
+         nnCacheSizePowerOfTwo = {cache_pow}\n\
+         nnMutexPoolSizePowerOfTwo = 16\n\
+         nnRandomize = true\n"
+    )
+}
+
+/// Write an adaptive `analysis_config.cfg` to `path` atomically for a GPU backend.
 pub fn write_default_analysis_config(path: &Path) -> Result<(), EngineError> {
+    write_default_analysis_config_for(path, false)
+}
+
+/// Write an adaptive `analysis_config.cfg` to `path` atomically for either a CPU (`eigen`) or GPU backend.
+pub fn write_default_analysis_config_for(path: &Path, is_cpu: bool) -> Result<(), EngineError> {
+    let cores = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(4);
+    write_analysis_config_str(path, &adaptive_analysis_config(cores, is_cpu))
+}
+
+fn write_analysis_config_str(path: &Path, content: &str) -> Result<(), EngineError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             EngineError::Transport(format!(
@@ -990,7 +1035,7 @@ pub fn write_default_analysis_config(path: &Path) -> Result<(), EngineError> {
         })?;
     }
     let tmp = path.with_extension("cfg.part");
-    fs::write(&tmp, DEFAULT_ANALYSIS_CONFIG)
+    fs::write(&tmp, content)
         .map_err(|e| EngineError::Transport(format!("failed to write `{}`: {e}", tmp.display())))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -1472,7 +1517,11 @@ where
             phase: DownloadPhase::WritingConfig,
             is_cn_ip: Some(is_cn),
         });
-        write_default_analysis_config(&config_path)?;
+        let is_cpu_asset = asset.id.contains("eigen");
+        let cores = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(4);
+        write_analysis_config_str(&config_path, &adaptive_analysis_config(cores, is_cpu_asset))?;
     }
 
     on_progress(DownloadProgress {

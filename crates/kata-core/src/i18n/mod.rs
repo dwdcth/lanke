@@ -172,6 +172,14 @@ pub fn tr_opt(lang: Lang, key: &str) -> Option<&'static str> {
     store::lookup(lang, key).or_else(|| store::lookup(Lang::En, key))
 }
 
+/// Translate `key` for `lang` without allocating on cache hit.
+pub fn tr_str(lang: Lang, key: &str) -> std::borrow::Cow<'static, str> {
+    match tr_opt(lang, key) {
+        Some(s) => std::borrow::Cow::Borrowed(s),
+        None => std::borrow::Cow::Owned(key.to_string()),
+    }
+}
+
 /// Translate `key` for `lang`. Priority: user override JSON -> bundled
 /// locale JSON -> English override/bundled JSON -> raw key.
 pub fn tr(lang: Lang, key: &str) -> String {
@@ -288,7 +296,7 @@ mod tests {
         use std::collections::BTreeSet;
         let en_table = store::bundled_table(Lang::En);
         let en_keys: BTreeSet<&str> = en_table.keys().map(String::as_str).collect();
-        assert_eq!(en_keys.len(), 1671);
+        assert_eq!(en_keys.len(), 1699);
         for lang in Lang::ALL {
             let table = store::bundled_table(lang);
             let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();

@@ -11,6 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::controller::AppController;
 
+fn era_date_bounds(era: u8) -> (Option<u32>, Option<u32>) {
+    match era {
+        1 => (Some(20_200_101), Some(20_991_231)),
+        2 => (Some(20_100_101), Some(20_191_231)),
+        3 => (Some(20_000_101), Some(20_091_231)),
+        4 => (Some(1), Some(19_991_231)),
+        _ => (None, None),
+    }
+}
+
 #[derive(Debug)]
 pub struct PendingTranslationJob {
     pub epoch: u64,
@@ -38,6 +48,7 @@ pub enum DbImportJobKind {
 pub enum DbLocationOpMode {
     ExtractZipInPlace,
     ImportToDefault,
+    MergeBundled,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +219,10 @@ pub struct RecordsControllerState {
     pub db_items: Vec<kata_db::GameListItem>,
     pub db_trash: Vec<kata_db::GameListItem>,
     pub db_collections: Vec<kata_db::CollectionMeta>,
+    /// Persistent cross-filter/cross-page selection sets (keyed by stable IDs, never row index).
+    pub selected_db_game_ids: std::collections::BTreeSet<u64>,
+    pub selected_db_collection_ids: std::collections::BTreeSet<u32>,
+    pub selected_legacy_names: std::collections::BTreeSet<String>,
     pub db_stats: kata_db::DbStats,
     pub active_db_game: Option<(u64, u16)>,
     pub active_editions: Vec<kata_db::EditionSummary>,
@@ -294,6 +309,11 @@ pub struct RecordsControllerState {
     // --- Memoization key for player analytics so Tab 0 pagination skips recomputation ---
     pub style_baseline_rev: u64,
     pub db_analytics_key: Option<DbAnalyticsKey>,
+    /// Lazy-refresh dirty flags so Tab 0 pagination/search skips unrelated scans.
+    pub db_aux_dirty: bool,
+    /// Pending background style-baseline calibration job (consumed by `app.rs`).
+    pub pending_calibrate_db: Option<Arc<kata_db::GoDatabase>>,
+    pub db_calibrating: bool,
 }
 
 /// Tuple memoization key guarding `refresh_player_analytics` inside `refresh_db`.
@@ -312,6 +332,9 @@ impl Default for RecordsControllerState {
             db_items: Vec::new(),
             db_trash: Vec::new(),
             db_collections: Vec::new(),
+            selected_db_game_ids: std::collections::BTreeSet::new(),
+            selected_db_collection_ids: std::collections::BTreeSet::new(),
+            selected_legacy_names: std::collections::BTreeSet::new(),
             db_stats: kata_db::DbStats::default(),
             active_db_game: None,
             active_editions: Vec::new(),
@@ -383,6 +406,9 @@ impl Default for RecordsControllerState {
             db_async_l2_io: false,
             style_baseline_rev: 0,
             db_analytics_key: None,
+            db_aux_dirty: true,
+            pending_calibrate_db: None,
+            db_calibrating: false,
         }
     }
 }
@@ -494,6 +520,7 @@ impl AppController {
             Ok(db) => {
                 self.records.db = Some(db);
                 self.records.db_analytics_key = None;
+                self.records.db_aux_dirty = true;
                 self.records.last_error = None;
                 if seeded {
                     self.set_status_bi(
@@ -514,7 +541,92 @@ impl AppController {
         }
     }
 
+    /// Fast game-list-only refresh for Tab 0 pagination, search & filter toggles.
+    /// Avoids cascading Fox N+1 scans, full player sorts, trash queries, and `db.stats()`.
+    /// Intentionally skips auxiliary caches (`db_trash`, `db_collections`, `db_stats`).
+    pub(crate) fn refresh_db_games_only(&mut self) {
+        if self.records.db.is_none()
+            && (self.records.db_opening || self.maybe_start_async_db_open())
+        {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let (date_min, date_max) = era_date_bounds(self.records.db_filter_era);
+        let page_size = self.records.db_page_size.clamp(10, 200);
+        self.records.db_page_size = page_size;
+        let query = kata_db::GameQuery {
+            text: self.records.db_query_text.clone(),
+            collection_id: self.records.db_filter_collection,
+            player_id: self.records.db_filter_player,
+            opening_code: self.records.db_filter_opening,
+            only_commented: self.records.db_filter_commented,
+            only_ai: self.records.db_filter_ai,
+            only_variations: self.records.db_filter_variations,
+            only_coach: self.records.db_filter_coach,
+            only_i18n: self.records.db_filter_i18n,
+            result_filter: self.records.db_filter_result,
+            date_min,
+            date_max,
+            board_size: self.records.db_filter_board,
+            sort_asc: self.records.db_sort_asc,
+            offset: self.records.db_page.saturating_mul(page_size),
+            limit: page_size,
+            ..kata_db::GameQuery::default()
+        };
+        match db.list_games_paged(&query) {
+            Ok(mut page) => {
+                if page.items.is_empty() && self.records.db_page > 0 && page.total_matching > 0 {
+                    let last_page = page.total_matching.saturating_sub(1) / page_size;
+                    self.records.db_page = last_page;
+                    let mut clamped_q = query;
+                    clamped_q.offset = last_page * page_size;
+                    if let Ok(retry) = db.list_games_paged(&clamped_q) {
+                        page = retry;
+                    }
+                }
+                self.records.db_items = page.items;
+                self.records.db_total_matching = page.total_matching;
+                self.records.db_total_capped = page.total_capped;
+            }
+            Err(e) => self.records.last_error = Some(e.to_string()),
+        }
+    }
+
+    /// Refresh only the trashed-games page (`db_trash` and `db_trash_total`).
+    pub(crate) fn refresh_db_trash_only(&mut self) {
+        if self.records.db.is_none()
+            && (self.records.db_opening || self.maybe_start_async_db_open())
+        {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let trash_page_size = 50usize;
+        let trash_q = kata_db::GameQuery {
+            only_trashed: true,
+            offset: self.records.db_trash_page.saturating_mul(trash_page_size),
+            limit: trash_page_size,
+            ..kata_db::GameQuery::default()
+        };
+        if let Ok(mut trash_page) = db.list_games_paged(&trash_q) {
+            if trash_page.items.is_empty()
+                && self.records.db_trash_page > 0
+                && trash_page.total_matching > 0
+            {
+                let last_page = trash_page.total_matching.saturating_sub(1) / trash_page_size;
+                self.records.db_trash_page = last_page;
+                let mut retry_q = trash_q;
+                retry_q.offset = last_page * trash_page_size;
+                if let Ok(retry) = db.list_games_paged(&retry_q) {
+                    trash_page = retry;
+                }
+            }
+            self.records.db_trash = trash_page.items;
+            self.records.db_trash_total = trash_page.total_matching;
+        }
+    }
+
     pub(crate) fn refresh_db(&mut self) {
+        self.records.db_aux_dirty = true;
         if self.records.db.is_none()
             && (self.records.db_opening || self.maybe_start_async_db_open())
         {
@@ -535,13 +647,7 @@ impl AppController {
                 return;
             }
         };
-        let (date_min, date_max) = match self.records.db_filter_era {
-            1 => (Some(20_200_101), Some(20_991_231)),
-            2 => (Some(20_100_101), Some(20_191_231)),
-            3 => (Some(20_000_101), Some(20_091_231)),
-            4 => (Some(1), Some(19_991_231)),
-            _ => (None, None),
-        };
+        let (date_min, date_max) = era_date_bounds(self.records.db_filter_era);
         let page_size = self.records.db_page_size.clamp(10, 200);
         self.records.db_page_size = page_size;
         let query = kata_db::GameQuery {
@@ -619,6 +725,7 @@ impl AppController {
             });
         self.refresh_fox_downloaded_ids();
         self.refresh_db_players();
+        self.records.db_aux_dirty = false;
         let analytics_key = (
             self.records.db_selected_player,
             self.records.db_compare_player,
@@ -692,6 +799,16 @@ impl AppController {
             self.records.db_player_l2_deep = None;
             self.records.db_player_recent_games.clear();
         }
+        self.records.db_analytics_key = Some((
+            self.records.db_selected_player,
+            self.records.db_compare_player,
+            self.records.db_player_filter_white,
+            self.records.db_player_era,
+            self.records.db_player_std19_only,
+            self.records.db_stats.total_games,
+            self.records.db_stats.trashed_games,
+            self.records.style_baseline_rev,
+        ));
     }
 
     pub(crate) fn refresh_db_players(&mut self) {
@@ -731,12 +848,34 @@ impl AppController {
     }
 
     pub(crate) fn calibrate_db_style_baseline(&mut self) {
+        if self.records.db_calibrating {
+            return;
+        }
         let Ok(db) = self.records_db() else { return };
+        if self.records.db_async_open {
+            self.records.db_calibrating = true;
+            self.records.pending_calibrate_db = Some(db);
+            self.set_status_bi(
+                "正在后台校准风格百分位基准…",
+                "Calibrating style percentile baseline in background…",
+            );
+            return;
+        }
         match db.calibrate_style_baseline() {
             Ok(_) => {
                 if let Err(e) = db.persist() {
                     self.records.last_error = Some(e.to_string());
                 }
+                self.on_db_style_calibrated(Ok(()));
+            }
+            Err(e) => self.on_db_style_calibrated(Err(e.to_string())),
+        }
+    }
+
+    pub fn on_db_style_calibrated(&mut self, result: Result<(), String>) {
+        self.records.db_calibrating = false;
+        match result {
+            Ok(()) => {
                 self.records.style_baseline_rev =
                     self.records.style_baseline_rev.wrapping_add(1);
                 self.records.db_analytics_key = None;
@@ -747,7 +886,7 @@ impl AppController {
                 );
             }
             Err(e) => {
-                self.records.last_error = Some(e.to_string());
+                self.records.last_error = Some(e);
                 self.set_status_bi(
                     "校准基准失败，请查看日志",
                     "Failed to calibrate baseline; check logs",
@@ -788,7 +927,10 @@ impl AppController {
     }
 
     pub(crate) fn merge_bundled_seed_db(&mut self) {
-        if self.records.dir_override.is_some() || !self.is_using_default_db_dir() {
+        if self.records.dir_override.is_some()
+            || !self.is_using_default_db_dir()
+            || self.records.db_location_busy
+        {
             return;
         }
         let Some(bundled) = kata_engine::local::find_bundled_seed_db() else {
@@ -797,6 +939,21 @@ impl AppController {
         let dir = self.records_db_dir();
         // Release active `fjall` & `.lanke.lock` handles before swapping directories.
         self.records.db = None;
+        if self.records.db_async_open {
+            self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
+            self.records.db_location_busy = true;
+            self.records.pending_db_location_job = Some(PendingDbLocationJob {
+                epoch: self.records.db_location_epoch,
+                mode: DbLocationOpMode::MergeBundled,
+                source: bundled,
+                dest_dir: dir,
+            });
+            self.set_status_bi(
+                "正在后台合并内置棋谱库…",
+                "Merging bundled database in background…",
+            );
+            return;
+        }
         match kata_db::merge_user_db_onto_bundled(&dir, &bundled) {
             Ok(rep) => {
                 self.records.last_error = None;
@@ -876,6 +1033,9 @@ impl AppController {
         self.records.db_items.clear();
         self.records.db_trash.clear();
         self.records.db_collections.clear();
+        self.records.selected_db_game_ids.clear();
+        self.records.selected_db_collection_ids.clear();
+        self.records.selected_legacy_names.clear();
         self.records.db_players.clear();
         self.records.db_stats = kata_db::DbStats::default();
         self.records.bundled_seed_available = false;
@@ -962,7 +1122,6 @@ impl AppController {
                 return;
             }
             let dest_dir = unique_sibling_extract_dir(path);
-            self.clear_active_db_view_state();
             self.records.pending_db_source = None;
             self.records.db_location_busy = true;
             self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
@@ -1066,7 +1225,9 @@ impl AppController {
             return;
         }
 
-        self.clear_active_db_view_state();
+        if self.config.records.db_dir.trim().is_empty() {
+            self.clear_active_db_view_state();
+        }
         self.records.pending_db_source = None;
         self.records.db_location_busy = true;
         self.records.db_location_epoch = self.records.db_location_epoch.wrapping_add(1);
@@ -1132,6 +1293,9 @@ impl AppController {
         }
         self.records.db_location_busy = false;
         if let Some(err) = error {
+            if self.records.db.is_none() {
+                self.refresh_db();
+            }
             self.records.last_error = Some(err.clone());
             self.set_status_bi(
                 format!("棋谱库操作失败: {err}"),
@@ -1142,6 +1306,7 @@ impl AppController {
         let lang = self.config.general.parsed_lang();
         match mode {
             DbLocationOpMode::ExtractZipInPlace => {
+                self.clear_active_db_view_state();
                 self.config.records.db_dir = result_dir.to_string_lossy().into_owned();
                 self.record_recent_db_dir(&result_dir);
                 self.records.db_path_missing = None;
@@ -1170,6 +1335,7 @@ impl AppController {
                 );
             }
             DbLocationOpMode::ImportToDefault => {
+                self.clear_active_db_view_state();
                 self.config.records.db_dir.clear();
                 self.records.db_path_missing = None;
                 self.records.last_error = None;
@@ -1204,6 +1370,25 @@ impl AppController {
                     ),
                 );
             }
+            DbLocationOpMode::MergeBundled => {
+                let rep = report.unwrap_or_default();
+                self.records.last_error = None;
+                self.refresh_db();
+                self.dojo.db_total_all = rep.total_dojo as usize;
+                if self.dojo.use_db_source {
+                    self.refresh_dojo_db();
+                }
+                self.set_status_bi(
+                    format!(
+                        "已合并内置棋谱库（共 {} 局 / {} 题，保留原有 {} 局）",
+                        rep.total_games, rep.total_dojo, rep.preserved_games
+                    ),
+                    format!(
+                        "Merged bundled DB ({} games / {} dojo, preserved {} existing games)",
+                        rep.total_games, rep.total_dojo, rep.preserved_games
+                    ),
+                );
+            }
         }
     }
 
@@ -1233,23 +1418,34 @@ impl AppController {
             return;
         };
         let cap = limit.clamp(1, 200);
-        let q = kata_db::GameQuery {
-            player_id,
-            limit: cap.saturating_mul(4).max(200),
-            ..kata_db::GameQuery::default()
-        };
-        let Ok(items) = db.list_games(&q) else {
-            return;
-        };
+        let page_size = 200usize;
+        let max_pages = 20usize;
         let mut queue = VecDeque::new();
-        for it in items {
-            if !it.meta.is_trashed()
-                && (it.meta.flags & kata_db::FLAG_AI_ANALYZED) == 0
-            {
-                queue.push_back(it.meta.game_id);
-                if queue.len() >= cap {
-                    break;
+        for page_idx in 0..max_pages {
+            let q = kata_db::GameQuery {
+                player_id,
+                offset: page_idx * page_size,
+                limit: page_size,
+                ..kata_db::GameQuery::default()
+            };
+            let Ok(page) = db.list_games_paged(&q) else {
+                break;
+            };
+            if page.items.is_empty() {
+                break;
+            }
+            for it in &page.items {
+                if !it.meta.is_trashed()
+                    && (it.meta.flags & kata_db::FLAG_AI_ANALYZED) == 0
+                {
+                    queue.push_back(it.meta.game_id);
+                    if queue.len() >= cap {
+                        break;
+                    }
                 }
+            }
+            if queue.len() >= cap || page.items.len() < page_size {
+                break;
             }
         }
         if queue.is_empty() {
@@ -1696,6 +1892,7 @@ impl AppController {
             }
         };
         let _ = db.persist();
+        self.records.db_analytics_key = None;
         self.refresh_db();
         let lang = self.config.general.parsed_lang();
         let msg = crate::i18n::tr_ui(lang, "records:db_alias_bound");
@@ -1704,6 +1901,354 @@ impl AppController {
         } else {
             self.set_status(format!("{msg}: {trimmed} -> #{player_id}"));
         }
+    }
+
+    pub(crate) fn remove_db_player_alias(&mut self, player_id: u32, alias: &str) {
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        match db.remove_player_alias(player_id, trimmed) {
+            Ok(true) => {
+                let _ = db.persist();
+                self.records.db_analytics_key = None;
+                self.refresh_db();
+                self.set_status_bi(
+                    format!("已移除别名：{trimmed}"),
+                    format!("Removed alias: {trimmed}"),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn create_db_collection(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        match db.create_or_get_collection(trimmed, kata_db::CollectionKind::UserFolder) {
+            Ok(_) => {
+                let _ = db.persist();
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi(
+                    format!("已创建棋谱集：{trimmed}"),
+                    format!("Created collection: {trimmed}"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn rename_db_collection(&mut self, id: u32, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        match db.rename_collection(id, trimmed) {
+            Ok(()) => {
+                let _ = db.persist();
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi(
+                    format!("已重命名棋谱集：{trimmed}"),
+                    format!("Renamed collection: {trimmed}"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn delete_db_collection(&mut self, id: u32) {
+        let Ok(db) = self.records_db() else { return };
+        match db.delete_collection(id) {
+            Ok(unlinked) => {
+                let _ = db.persist();
+                if self.records.db_filter_collection == Some(id) {
+                    self.records.db_filter_collection = None;
+                }
+                self.records.selected_db_collection_ids.remove(&id);
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi(
+                    format!("已删除棋谱集（解除 {unlinked} 局关联）"),
+                    format!("Deleted collection ({unlinked} game(s) unlinked)"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn add_game_to_db_collection(
+        &mut self,
+        game_id: u64,
+        edition_id: u16,
+        collection_id: u32,
+    ) {
+        let Ok(db) = self.records_db() else { return };
+        match db.add_game_to_collection(game_id, edition_id, collection_id) {
+            Ok(()) => {
+                let _ = db.persist();
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi("已加入棋谱集", "Added game to collection");
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn remove_game_from_db_collection(&mut self, game_id: u64, collection_id: u32) {
+        let Ok(db) = self.records_db() else { return };
+        match db.remove_game_from_collection(game_id, collection_id) {
+            Ok(()) => {
+                let _ = db.persist();
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi("已移出棋谱集", "Removed game from collection");
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn export_db_collection_zip(&mut self, collection_id: u32, path: &std::path::Path) {
+        let Ok(db) = self.records_db() else { return };
+        match kata_db::export_collection_zip(&db, collection_id, path) {
+            Ok(count) => self.set_status_bi(
+                format!("已导出棋谱集 ZIP（{count} 局）：{}", path.display()),
+                format!("Exported collection ZIP ({count} game(s)): {}", path.display()),
+            ),
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(format!("导出 ZIP 失败: {e}"), format!("ZIP export failed: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn compact_db(&mut self) {
+        let Ok(db) = self.records_db() else { return };
+        match db.compact() {
+            Ok(()) => {
+                self.records.last_error = None;
+                self.refresh_db();
+                self.set_status_bi("棋谱库压缩整理完成", "Database compaction complete");
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(format!("压缩失败: {e}"), format!("Compaction failed: {e}"));
+            }
+        }
+    }
+
+    // --- Persistent cross-filter multi-select & batch export ---
+
+    fn current_db_filter_query(&self, only_trashed: bool) -> kata_db::GameQuery {
+        if only_trashed {
+            return kata_db::GameQuery {
+                only_trashed: true,
+                ..kata_db::GameQuery::default()
+            };
+        }
+        let (date_min, date_max) = era_date_bounds(self.records.db_filter_era);
+        kata_db::GameQuery {
+            text: self.records.db_query_text.clone(),
+            collection_id: self.records.db_filter_collection,
+            player_id: self.records.db_filter_player,
+            opening_code: self.records.db_filter_opening,
+            only_commented: self.records.db_filter_commented,
+            only_ai: self.records.db_filter_ai,
+            only_variations: self.records.db_filter_variations,
+            only_coach: self.records.db_filter_coach,
+            only_i18n: self.records.db_filter_i18n,
+            result_filter: self.records.db_filter_result,
+            date_min,
+            date_max,
+            board_size: self.records.db_filter_board,
+            sort_asc: self.records.db_sort_asc,
+            ..kata_db::GameQuery::default()
+        }
+    }
+
+    pub(crate) fn select_all_filtered_db_games(&mut self, only_trashed: bool) {
+        let Ok(db) = self.records_db() else { return };
+        let q = self.current_db_filter_query(only_trashed);
+        match db.list_matching_game_ids(&q, 10_000) {
+            Ok(ids) => {
+                let added = ids.len();
+                for id in ids {
+                    self.records.selected_db_game_ids.insert(id);
+                }
+                let total = self.records.selected_db_game_ids.len();
+                self.set_status_bi(
+                    format!("已加入筛选结果 {added} 局（当前累计已选 {total} 局）"),
+                    format!("Added {added} filtered game(s) ({total} selected total)"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn select_player_filtered_db_games(&mut self, player_id: u32) {
+        let Ok(db) = self.records_db() else { return };
+        let q = kata_db::GameQuery {
+            player_id: Some(player_id),
+            ..kata_db::GameQuery::default()
+        };
+        match db.list_matching_game_ids(&q, 10_000) {
+            Ok(ids) => {
+                let added = ids.len();
+                for id in ids {
+                    self.records.selected_db_game_ids.insert(id);
+                }
+                let total = self.records.selected_db_game_ids.len();
+                self.set_status_bi(
+                    format!("已加入该棋手 {added} 局对局（当前累计已选 {total} 局）"),
+                    format!("Added {added} player game(s) ({total} selected total)"),
+                );
+            }
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_db_games(
+        &mut self,
+        game_ids: &[u64],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if game_ids.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let res = if as_zip {
+            kata_db::export_games_zip(&db, game_ids, path)
+        } else {
+            kata_db::export_games_dir(&db, game_ids, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已批量导出 {n} 局棋谱：{}", path.display()),
+                format!("Exported {n} game(s): {}", path.display()),
+            ),
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_db_collections(
+        &mut self,
+        collection_ids: &[u32],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if collection_ids.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let res = if as_zip {
+            kata_db::export_collections_zip(&db, collection_ids, path)
+        } else {
+            kata_db::export_collections_dir(&db, collection_ids, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已从 {} 个棋谱集导出 {n} 局（已去重）：{}", collection_ids.len(), path.display()),
+                format!("Exported {n} unique game(s) from {} collection(s): {}", collection_ids.len(), path.display()),
+            ),
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_legacy_records(
+        &mut self,
+        names: &[String],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let lib = self.records_library();
+        let mut items = Vec::with_capacity(names.len());
+        for name in names {
+            if let Ok(safe) = lib.safe_record_name(name)
+                && let Ok(bytes) = std::fs::read(lib.root.join(&safe))
+            {
+                let decoded = kata_core::sgf::decode_sgf_bytes(&bytes);
+                items.push((safe, decoded.into_bytes()));
+            }
+        }
+        let res = if as_zip {
+            kata_db::export_sgf_bundle_zip(&items, path)
+        } else {
+            kata_db::export_sgf_bundle_dir(&items, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已批量导出 {n} 份本地棋谱：{}", path.display()),
+                format!("Exported {n} local record(s): {}", path.display()),
+            ),
+            Err(e) => {
+                self.records.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_fox_downloaded(
+        &mut self,
+        chessids: &[String],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if chessids.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let mut gids = Vec::new();
+        for cid in chessids {
+            if let Ok(Some((gid, _))) = db.lookup_fox_chessid(cid) {
+                gids.push(gid);
+            }
+        }
+        if gids.is_empty() {
+            self.set_status_bi("所选野狐对局尚未下载入库", "Selected Fox games are not downloaded yet");
+            return;
+        }
+        self.batch_export_db_games(&gids, path, as_zip);
     }
 
     // --- Phase 3 on-demand LLM SGF translation ---
@@ -1956,7 +2501,12 @@ impl AppController {
         let ed = match db.get_game_edition(game_id, edition_id) {
             Ok(Some(e)) => e,
             Ok(None) => {
-                self.records.last_error = Some(format!("未找到版本 {game_id}:{edition_id}"));
+                let lang = self.config.general.parsed_lang();
+                self.records.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("未找到版本 {game_id}:{edition_id}"),
+                    &format!("Edition {game_id}:{edition_id} not found"),
+                ));
                 return false;
             }
             Err(e) => {
@@ -2338,6 +2888,7 @@ impl AppController {
             self.records.active_translation = None;
             self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         }
+        self.records.db_analytics_key = None;
         self.refresh_db();
         self.set_status_bi(format!("已移入回收站：#{game_id}"), format!("Moved to trash: #{game_id}"));
     }
@@ -2349,6 +2900,7 @@ impl AppController {
             return;
         }
         let _ = db.persist();
+        self.records.db_analytics_key = None;
         self.refresh_db();
         self.set_status_bi(format!("已恢复：#{game_id}"), format!("Restored: #{game_id}"));
     }
@@ -2369,12 +2921,23 @@ impl AppController {
             self.records.active_translation = None;
             self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
         }
+        self.records.selected_db_game_ids.remove(&game_id);
+        self.records.db_analytics_key = None;
         self.refresh_db();
         self.set_status_bi(format!("已彻底删除：#{game_id}"), format!("Purged: #{game_id}"));
     }
 
     pub(crate) fn empty_db_trash(&mut self) {
         let Ok(db) = self.records_db() else { return };
+        let trashed_ids = db
+            .list_matching_game_ids(
+                &kata_db::GameQuery {
+                    only_trashed: true,
+                    ..kata_db::GameQuery::default()
+                },
+                usize::MAX,
+            )
+            .unwrap_or_default();
         match db.empty_trash() {
             Ok(n) => {
                 if let Some((gid, _)) = self.records.active_db_game
@@ -2388,6 +2951,13 @@ impl AppController {
                     self.records.active_translation = None;
                     self.records.translation_view_mode = kata_db::TranslationViewMode::Original;
                 }
+                for gid in trashed_ids {
+                    self.records.selected_db_game_ids.remove(&gid);
+                }
+                for t in &self.records.db_trash {
+                    self.records.selected_db_game_ids.remove(&t.meta.game_id);
+                }
+                self.records.db_analytics_key = None;
                 self.refresh_db();
                 self.set_status_bi(
                     format!("已清空棋库回收站（{n} 局）"),
@@ -2428,6 +2998,7 @@ impl AppController {
         match db.update_game_metadata(game_id, Some(game_name), Some(pb), Some(pw), Some(event)) {
             Ok(_) => {
                 let _ = db.persist();
+                self.records.db_analytics_key = None;
                 self.records.last_error = None;
                 self.refresh_db();
                 self.set_status_bi("已更新棋谱信息", "Game metadata updated");
@@ -2845,6 +3416,44 @@ impl AppController {
                     format!("保存解说失败: {e}"),
                     format!("Failed to save comment: {e}"),
                 ),
+            }
+        } else if let Some((game_id, edition_id)) = self.records.active_db_game {
+            let Ok(db) = self.records_db() else {
+                self.set_status_bi(
+                    "解说已在内存更新（无法打开棋谱库）",
+                    "Comment updated in memory (database unavailable)",
+                );
+                return;
+            };
+            let cur_sig = kata_core::mainline_sig(&self.game.tree);
+            let doc_idx = dfs_node_doc_index(&self.game.tree, node);
+            let new_sgf = if self.records.db_edition_sig.as_ref() == Some(&cur_sig)
+                && let Some(idx) = doc_idx
+                && let Ok(Some(ed)) = db.get_game_edition(game_id, edition_id)
+                && let Ok(patched) =
+                    patch_comment_at_node(&String::from_utf8_lossy(&ed.utf8_sgf), idx, &comment)
+            {
+                patched
+            } else {
+                self.sgf_string()
+            };
+            match db.overwrite_edition_sgf(game_id, edition_id, new_sgf) {
+                Ok(_) => {
+                    let _ = db.persist();
+                    self.records.db_edition_sig = Some(cur_sig);
+                    self.records.db_aux_dirty = true;
+                    self.set_status_bi(
+                        "已保存解说词到棋谱库",
+                        "Comment saved to database",
+                    );
+                }
+                Err(e) => {
+                    self.records.last_error = Some(e.to_string());
+                    self.set_status_bi(
+                        format!("保存解说到棋谱库失败: {e}"),
+                        format!("Failed to save comment to database: {e}"),
+                    );
+                }
             }
         }
     }
@@ -3858,6 +4467,240 @@ mod db_tests {
         assert!(is_cloud_sync_path(std::path::Path::new("C:\\Users\\me\\OneDrive\\db")));
         assert!(is_cloud_sync_path(std::path::Path::new("/home/u/坚果云/lanke_db")));
         assert!(!is_cloud_sync_path(std::path::Path::new("/Users/me/GoData/lanke_db")));
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_comment_at_current_persists_to_db_edition_and_sets_user_edited_flag() {
+        let root = temp_dir("db_comment_wb");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(root.clone());
+
+        let (gid, ed_id) = {
+            let db = ctrl.records_db().unwrap();
+            let sgf = "(;GM[1]FF[4]CA[UTF-8]SZ[19]PB[B]PW[W];B[pd];W[dd])";
+            let tree = kata_core::parse_sgf(sgf).unwrap();
+            let outcome = db
+                .ingest_game(
+                    kata_db::PreparedGame::from_tree(
+                        &tree,
+                        sgf.as_bytes(),
+                        sgf.into(),
+                        kata_db::GameSource::ImportFile,
+                        "wb.sgf".into(),
+                    ),
+                    None,
+                )
+                .unwrap();
+            let (gid, ed_id) = match outcome {
+                kata_db::IngestOutcome::Inserted(gid) => (gid, 0),
+                kata_db::IngestOutcome::NewEdition(gid, ed) => (gid, ed),
+                kata_db::IngestOutcome::DedupRaw(gid)
+                | kata_db::IngestOutcome::DedupMetaMerged(gid)
+                | kata_db::IngestOutcome::UpgradedPartial(gid) => (gid, 0),
+            };
+            db.persist().unwrap();
+            (gid, ed_id)
+        };
+
+        assert!(ctrl.open_db_game(gid, ed_id));
+        ctrl.save_comment_at_current("批次2数据库写回测试".into());
+
+        let db = ctrl.records_db().unwrap();
+        let meta = db.get_game_meta(gid).unwrap().unwrap();
+        assert_ne!(
+            meta.flags & kata_db::FLAG_USER_EDITED,
+            0,
+            "FLAG_USER_EDITED must be set after comment write-back"
+        );
+        let ed = db.get_game_edition(gid, ed_id).unwrap().unwrap();
+        let text = String::from_utf8_lossy(&ed.utf8_sgf);
+        assert!(
+            text.contains("批次2数据库写回测试"),
+            "expected saved comment in edition SGF, got: {text}"
+        );
+
+        drop(db);
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_filter_persistent_selection_and_batch_export_games_collections_joseki() {
+        let root = std::env::temp_dir().join(format!(
+            "lanke-batch-exp-ui-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(root.clone());
+        let db = ctrl.records_db().unwrap();
+        let c1 = db
+            .create_or_get_collection("CollOne", kata_db::CollectionKind::UserFolder)
+            .unwrap();
+        let c2 = db
+            .create_or_get_collection("CollTwo", kata_db::CollectionKind::UserFolder)
+            .unwrap();
+        let s1 = "(;GM[1]FF[4]SZ[19]PB[FilterAlpha]PW[Beta]DT[2025-01-01];B[pd];W[dd])";
+        let s2 = "(;GM[1]FF[4]SZ[19]PB[FilterGamma]PW[Delta]DT[2025-01-02];B[qd];W[dp])";
+        let kata_db::IngestOutcome::Inserted(g1) = db
+            .ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &kata_core::parse_sgf(s1).unwrap(),
+                    s1.as_bytes(),
+                    s1.into(),
+                    kata_db::GameSource::ImportFile,
+                    "a.sgf".into(),
+                ),
+                Some(c1),
+            )
+            .unwrap()
+        else {
+            panic!("expected Inserted");
+        };
+        let kata_db::IngestOutcome::Inserted(g2) = db
+            .ingest_game(
+                kata_db::PreparedGame::from_tree(
+                    &kata_core::parse_sgf(s2).unwrap(),
+                    s2.as_bytes(),
+                    s2.into(),
+                    kata_db::GameSource::ImportFile,
+                    "b.sgf".into(),
+                ),
+                Some(c2),
+            )
+            .unwrap()
+        else {
+            panic!("expected Inserted");
+        };
+        drop(db);
+
+        // Select under Filter A (`FilterAlpha`).
+        ctrl.records.db_query_text = "FilterAlpha".into();
+        ctrl.dispatch(UserAction::SelectAllFilteredDbGames { only_trashed: false });
+        assert!(ctrl.records.selected_db_game_ids.contains(&g1));
+        assert_eq!(ctrl.records.selected_db_game_ids.len(), 1);
+
+        // Switch to Filter B (`FilterGamma`) and select more — g1 MUST remain selected!
+        ctrl.records.db_query_text = "FilterGamma".into();
+        ctrl.records.db_page = 1;
+        ctrl.dispatch(UserAction::RefreshDb);
+        ctrl.dispatch(UserAction::SelectAllFilteredDbGames { only_trashed: false });
+        assert!(ctrl.records.selected_db_game_ids.contains(&g1));
+        assert!(ctrl.records.selected_db_game_ids.contains(&g2));
+        assert_eq!(ctrl.records.selected_db_game_ids.len(), 2);
+
+        // Batch export games to ZIP and dir.
+        let ids: Vec<u64> = ctrl.records.selected_db_game_ids.iter().copied().collect();
+        let out_dir = root.join("exported_games");
+        ctrl.dispatch(UserAction::BatchExportDbGames {
+            game_ids: ids.clone(),
+            path: out_dir.clone(),
+            as_zip: false,
+        });
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 2);
+
+        let out_zip = root.join("exported_games.zip");
+        ctrl.dispatch(UserAction::BatchExportDbGames {
+            game_ids: ids,
+            path: out_zip.clone(),
+            as_zip: true,
+        });
+        assert!(out_zip.is_file());
+
+        // Multi-collection selection & export.
+        ctrl.dispatch(UserAction::ToggleDbCollectionSelection(c1));
+        ctrl.dispatch(UserAction::ToggleDbCollectionSelection(c2));
+        let cdir = root.join("exported_colls");
+        ctrl.dispatch(UserAction::BatchExportDbCollections {
+            collection_ids: ctrl
+                .records
+                .selected_db_collection_ids
+                .iter()
+                .copied()
+                .collect(),
+            path: cdir.clone(),
+            as_zip: false,
+        });
+        assert_eq!(std::fs::read_dir(&cdir).unwrap().count(), 2);
+
+        // Joseki catalog multi-select & export.
+        let cat = ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
+        assert!(cat.len() >= 2);
+        let k0 = crate::controller::joseki::joseki_catalog_key(&cat[0]);
+        let k1 = crate::controller::joseki::joseki_catalog_key(&cat[1]);
+        ctrl.dispatch(UserAction::SelectJosekiCatalogKeys {
+            keys: vec![k0],
+            selected: true,
+        });
+        ctrl.dispatch(UserAction::SelectJosekiCatalogKeys {
+            keys: vec![k1],
+            selected: true,
+        });
+        assert_eq!(ctrl.joseki.selected_catalog_keys.len(), 2);
+        let jdir = root.join("exported_joseki");
+        ctrl.dispatch(UserAction::BatchExportJosekiCatalog {
+            keys: ctrl.joseki.selected_catalog_keys.iter().cloned().collect(),
+            path: jdir.clone(),
+            as_zip: false,
+        });
+        assert_eq!(std::fs::read_dir(&jdir).unwrap().count(), 2);
+
+        drop(ctrl);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_db_trash_pagination_loads_second_page() {
+        let root = std::env::temp_dir().join(format!(
+            "lanke-trash-pager-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.records.dir_override = Some(root.clone());
+        let db = ctrl.records_db().unwrap();
+        for i in 0..55u32 {
+            let col = b'a' + (i % 19) as u8;
+            let row = b'b' + (i / 19) as u8;
+            let m3 = format!("{}{}", col as char, row as char);
+            let sgf = format!(
+                "(;GM[1]FF[4]SZ[19]PB[P{i}]PW[W{i}]DT[2025-01-{:02}];B[aa];W[ba];B[{m3}])",
+                (i % 28) + 1
+            );
+            let tree = kata_core::parse_sgf(&sgf).unwrap();
+            let pg = kata_db::PreparedGame::from_tree(
+                &tree,
+                sgf.as_bytes(),
+                sgf.clone(),
+                kata_db::GameSource::ImportFile,
+                format!("g{i}.sgf"),
+            );
+            let kata_db::IngestOutcome::Inserted(gid) = db.ingest_game(pg, None).unwrap() else {
+                panic!("expected Inserted for game {i}");
+            };
+            db.trash_game(gid).unwrap();
+        }
+        ctrl.refresh_db();
+        assert_eq!(ctrl.records.db_trash_total, 55);
+        assert_eq!(ctrl.records.db_trash.len(), 50);
+
+        ctrl.records.db_trash_page = 1;
+        ctrl.dispatch(UserAction::RefreshDbTrash);
+        assert_eq!(ctrl.records.db_trash_total, 55);
+        assert_eq!(ctrl.records.db_trash.len(), 5);
 
         drop(ctrl);
         let _ = std::fs::remove_dir_all(&root);

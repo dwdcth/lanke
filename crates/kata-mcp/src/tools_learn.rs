@@ -3,13 +3,20 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kata_ai::{HintTier, ProgressiveHint, compute_progressive_hint};
-use kata_core::{ReviewRating, extract_mistake_problem};
+use kata_ai::{
+    DojoVerdict, HintTier, ProgressiveHint, compute_progressive_hint, judge_from_analysis_step,
+    judge_from_solution_tree,
+};
+use kata_core::{
+    Color, Game, Move, NodeId, RegionOfInterest, ReviewRating, Ruleset, extract_mistake_problem,
+    parse_sgf,
+};
+use kata_engine::QueryOptions;
 use serde_json::{Value, json};
 
 use crate::error::McpError;
 use crate::protocol::{ToolDefinition, tool_result_json};
-use crate::session::McpGameSession;
+use crate::session::{ActiveDojoSession, McpGameSession, render_board_text};
 use crate::tools::opt_str;
 
 fn now_unix_ms() -> u64 {
@@ -67,6 +74,30 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "rate_problem_id": { "type": "string", "description": "Optional problem id to rate before fetching the next problem." },
                     "rating": { "type": "string", "enum": ["again", "hard", "good", "easy"], "description": "SM-2 rating for rate_problem_id." }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "dojo_load_problem",
+            description: "Load a Dojo problem by id into a game session with its setup stones, first player, komi, and ROI for interactive solving via dojo_submit_move.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["problem_id"],
+                "properties": {
+                    "problem_id": { "type": "string" },
+                    "game_id": { "type": "string", "description": "Optional target game slot (default: dojo:<problem_id>)." }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "dojo_submit_move",
+            description: "Submit a move (GTP coord like 'D4') for the currently loaded Dojo problem. Evaluates against the SGF solution tree first, then falls back to engine ROI analysis if available.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["coord"],
+                "properties": {
+                    "coord": { "type": "string", "description": "GTP coordinate (e.g. 'D4')." },
+                    "game_id": { "type": "string" }
                 }
             }),
         },
@@ -266,4 +297,225 @@ pub fn dojo_next_problem(session: &mut McpGameSession, args: &Value) -> Result<V
         &format!("{due_count} dojo problem(s) due."),
         &payload,
     ))
+}
+
+pub fn dojo_load_problem(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
+    let pid = opt_str(args, "problem_id")
+        .ok_or_else(|| McpError::InvalidParams("missing required field `problem_id`".into()))?;
+    let _ = session.dojo.ensure_builtin_starters()?;
+    let problem = session.dojo.load(pid)?;
+    let mut game = Game::new(problem.board_size, problem.komi, Ruleset::Chinese, 0);
+    {
+        let root = game.tree.node_mut(game.tree.root);
+        root.placements = problem.setup_stones.clone();
+        root.set_property("PL", problem.first_player.as_str());
+    }
+    game.set_current_node(game.tree.root)?;
+    if let Some((x_min, x_max, y_min, y_max)) = problem.roi {
+        game.region_of_interest = Some(RegionOfInterest {
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+        });
+    }
+    let gid = opt_str(args, "game_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("dojo:{}", problem.id));
+    let (solution_tree, solution_parse_error) = if problem.solution_tree_sgf.trim().is_empty() {
+        (None, None)
+    } else {
+        match parse_sgf(&problem.solution_tree_sgf) {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(e.to_string())),
+        }
+    };
+    let solution_node = solution_tree
+        .as_ref()
+        .map_or(NodeId(0), |t| t.root);
+    let board_text = render_board_text(&game);
+    session.notify_engine_new_game();
+    session.games.insert(gid.clone(), game);
+    session.active_game_id = gid.clone();
+    session.sync_active_sgf()?;
+    session.active_dojo = Some(ActiveDojoSession {
+        problem: problem.clone(),
+        solution_tree,
+        solution_node,
+        game_id: gid.clone(),
+        solver_moves_played: 0,
+    });
+    let mut payload = json!({
+        "game_id": gid,
+        "problem_id": problem.id,
+        "title": problem.title,
+        "topic": problem.topic,
+        "rank_label": problem.rank_label,
+        "first_player": problem.first_player.as_str(),
+        "roi": problem.roi,
+        "has_solution_tree": session.active_dojo.as_ref().is_some_and(|d| d.solution_tree.is_some()),
+    });
+    if let Some(err) = solution_parse_error {
+        payload["solution_parse_error"] = json!(err);
+    }
+    let summary = format!("已载入道场题目「{}」（{}）。\n{board_text}", problem.title, problem.id);
+    Ok(tool_result_json(&summary, &payload))
+}
+
+pub fn dojo_submit_move(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
+    let coord_str = opt_str(args, "coord")
+        .ok_or_else(|| McpError::InvalidParams("missing required field `coord`".into()))?;
+    let mut dojo = session
+        .active_dojo
+        .clone()
+        .ok_or_else(|| McpError::InvalidParams("no active dojo problem; call dojo_load_problem first".into()))?;
+    if let Some(gid_arg) = opt_str(args, "game_id")
+        && gid_arg != dojo.game_id
+    {
+        return Err(McpError::InvalidParams(format!(
+            "game_id `{gid_arg}` does not match active dojo game `{}`",
+            dojo.game_id
+        )));
+    }
+    let solver: Color = dojo.problem.first_player;
+    if session.game(Some(&dojo.game_id))?.next_player() != solver {
+        return Err(McpError::InvalidParams(
+            "active dojo turn does not match solver; call dojo_load_problem to restart".into(),
+        ));
+    }
+    let mv = Move::from_gtp(coord_str, solver)
+        .map_err(|e| McpError::InvalidParams(format!("invalid coord `{coord_str}`: {e}")))?;
+    let coord = mv
+        .coords
+        .ok_or_else(|| McpError::InvalidParams("pass is not allowed in dojo_submit_move".into()))?;
+
+    let (before_analysis, before_node, size, roi) = {
+        let game = session.game(Some(&dojo.game_id))?;
+        (
+            game.tree.node(game.current).analysis.clone(),
+            game.current,
+            game.tree.board_size,
+            game.region_of_interest,
+        )
+    };
+    let solver_moves_before = dojo.solver_moves_played;
+    let tree_hit = dojo
+        .solution_tree
+        .as_ref()
+        .and_then(|t| judge_from_solution_tree(t, dojo.solution_node, coord));
+
+    // Play the student's move onto the active dojo board.
+    {
+        let game = session.game_mut(Some(&dojo.game_id))?;
+        game.play(mv, false)?;
+    }
+    dojo.solver_moves_played += 1;
+
+    let had_tree_hit = tree_hit.is_some();
+    if !had_tree_hit {
+        dojo.solution_tree = None;
+    }
+    let verdict = if let Some((next_sol_node, v)) = tree_hit {
+        dojo.solution_node = next_sol_node;
+        v
+    } else if session.has_engine() {
+        let res = (|| -> Result<DojoVerdict, McpError> {
+            let before = if before_analysis.is_complete() && before_analysis.root_visits() > 0 {
+                before_analysis
+            } else {
+                let mut opts = QueryOptions::standard();
+                opts.region_of_interest = roi;
+                let _ = session.run_analysis_blocking(
+                    Some(&dojo.game_id),
+                    before_node,
+                    opts,
+                    true,
+                    None,
+                )?;
+                session
+                    .game(Some(&dojo.game_id))?
+                    .tree
+                    .node(before_node)
+                    .analysis
+                    .clone()
+            };
+            let after_node = session.game(Some(&dojo.game_id))?.current;
+            let mut opts = QueryOptions::standard();
+            opts.region_of_interest = roi;
+            let _ = session.run_analysis_blocking(
+                Some(&dojo.game_id),
+                after_node,
+                opts,
+                true,
+                None,
+            )?;
+            let after = session
+                .game(Some(&dojo.game_id))?
+                .tree
+                .node(after_node)
+                .analysis
+                .clone();
+            Ok(judge_from_analysis_step(
+                roi,
+                &before,
+                &after,
+                solver,
+                size,
+                solver_moves_before + 1,
+                2,
+            ))
+        })();
+        match res {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = session.game_mut(Some(&dojo.game_id)).map(|g| g.undo(1));
+                return Err(e);
+            }
+        }
+    } else {
+        DojoVerdict::Failed {
+            refutation: None,
+            note_zh: "未命中题解树，且当前未连接引擎无法动态评判。".into(),
+        }
+    };
+
+    let (status, reply_opt, note_zh) = match &verdict {
+        DojoVerdict::Solved { note_zh } => ("solved", None, note_zh.clone()),
+        DojoVerdict::Continue { reply, note_zh } => ("continue", *reply, note_zh.clone()),
+        DojoVerdict::Ko { reply, note_zh } => ("ko", *reply, note_zh.clone()),
+        DojoVerdict::Failed { refutation, note_zh } => ("failed", *refutation, note_zh.clone()),
+    };
+
+    if let Some(reply_mv) = reply_opt {
+        let game = session.game_mut(Some(&dojo.game_id))?;
+        let _ = game.play(reply_mv, false);
+        if had_tree_hit
+            && let Some(t) = &dojo.solution_tree
+            && let Some(&next_id) = t.node(dojo.solution_node).children.iter().find(|&&cid| {
+                t.node(cid).primary_move().and_then(|m| m.coords) == reply_mv.coords
+            })
+        {
+            dojo.solution_node = next_id;
+        }
+    }
+
+    let board_text = render_board_text(session.game(Some(&dojo.game_id))?);
+    let reply_gtp = reply_opt.map(|m| m.to_gtp());
+    let session_ended = matches!(verdict, DojoVerdict::Solved { .. }) || reply_opt.is_none();
+    if session_ended {
+        session.active_dojo = None;
+    } else {
+        session.active_dojo = Some(dojo);
+    }
+    let payload = json!({
+        "status": status,
+        "played": mv.to_gtp(),
+        "reply": reply_gtp,
+        "note_zh": note_zh,
+        "session_ended": session_ended,
+    });
+    let summary = format!("道场判题结果：{status}（{note_zh}）\n{board_text}");
+    Ok(tool_result_json(&summary, &payload))
 }

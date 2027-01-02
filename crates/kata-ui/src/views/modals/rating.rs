@@ -38,17 +38,16 @@ impl RatingDraft {
 
 pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
     let lang = ctrl.config.general.parsed_lang();
-    let t = ui.theme();
-    let presets = builtin_campaigns();
-    let rank_zh = format_go_rank_zh(ctrl.rating.profile.glicko.rating);
-    let rank_en = format_go_rank_en(ctrl.rating.profile.glicko.rating);
-    let avg_radar = ctrl.rating.profile.average_radar(20);
-
     ui.sheet(DLG_RATING)
         .side(cpui::Side::Right)
         .size(760.0)
         .title(tr_ui(lang, "rating:title"))
         .children(|ui| {
+            let t = ui.theme();
+            let presets = builtin_campaigns();
+            let rank_zh = format_go_rank_zh(ctrl.rating.profile.glicko.rating);
+            let rank_en = format_go_rank_en(ctrl.rating.profile.glicko.rating);
+            let avg_radar = ctrl.rating.profile.average_radar(20);
             let est_fallback = if avg_radar.is_none() {
                 let key = (
                     ctrl.game.game_gen,
@@ -275,7 +274,7 @@ pub fn rating_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                     let mut tab = state.modals.rating.campaign_tab;
                     let changed = ui.segmented(&mut tab).small().w_fill().children(|g| {
                         for (i, p) in presets.iter().enumerate() {
-                            g.item(i, p.kind.label_zh());
+                            g.item(i, p.kind.label(lang));
                         }
                     });
                     if changed {

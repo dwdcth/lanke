@@ -25,29 +25,43 @@ pub(super) fn serialize(tree: &GameTree, opts: &SgfSaveOptions, lang: Lang) -> S
     out
 }
 
-fn emit_node(tree: &GameTree, id: NodeId, opts: &SgfSaveOptions, lang: Lang, out: &mut String) {
-    out.push(';');
-    let properties = node_properties(tree, id, opts, lang);
-    for (key, values) in &properties {
-        if values.is_empty() {
-            continue;
-        }
-        out.push_str(key);
-        for value in values {
-            out.push('[');
-            out.push_str(&escape_value(value));
-            out.push(']');
-        }
+fn emit_node(tree: &GameTree, root: NodeId, opts: &SgfSaveOptions, lang: Lang, out: &mut String) {
+    enum Step {
+        Visit(NodeId),
+        OpenParen,
+        CloseParen,
     }
-    let children = tree.ordered_children(id);
-    match children.len() {
-        0 => {}
-        1 => emit_node(tree, children[0], opts, lang, out),
-        _ => {
-            for child in children {
-                out.push('(');
-                emit_node(tree, child, opts, lang, out);
-                out.push(')');
+    let mut stack = vec![Step::Visit(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::OpenParen => out.push('('),
+            Step::CloseParen => out.push(')'),
+            Step::Visit(id) => {
+                out.push(';');
+                let properties = node_properties(tree, id, opts, lang);
+                for (key, values) in &properties {
+                    if values.is_empty() {
+                        continue;
+                    }
+                    out.push_str(key);
+                    for value in values {
+                        out.push('[');
+                        out.push_str(&escape_value(value));
+                        out.push(']');
+                    }
+                }
+                let children = tree.ordered_children(id);
+                match children.len() {
+                    0 => {}
+                    1 => stack.push(Step::Visit(children[0])),
+                    _ => {
+                        for child in children.into_iter().rev() {
+                            stack.push(Step::CloseParen);
+                            stack.push(Step::Visit(child));
+                            stack.push(Step::OpenParen);
+                        }
+                    }
+                }
             }
         }
     }

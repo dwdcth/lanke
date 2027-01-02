@@ -245,6 +245,8 @@ pub fn call_tool(
         "progressive_hint" => tools_learn::progressive_hint(session, args),
         "dojo_extract_mistake" => tools_learn::dojo_extract_mistake(session, args),
         "dojo_next_problem" => tools_learn::dojo_next_problem(session, args),
+        "dojo_load_problem" => tools_learn::dojo_load_problem(session, args),
+        "dojo_submit_move" => tools_learn::dojo_submit_move(session, args),
         "player_skill_radar" => tools_rating::player_skill_radar(session, args),
         #[cfg(feature = "ogs")]
         "ogs_fetch_game" => tools_rating::ogs_fetch_game(session, args),
@@ -455,7 +457,7 @@ fn tool_analyze_position(session: &mut McpGameSession, args: &Value) -> Result<V
         .get("include_policy")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    opts.ownership = Some(true);
+    opts.ownership = Some(include_ownership);
     opts.include_policy = include_policy;
     opts.report_every = None;
 
@@ -652,7 +654,10 @@ fn tool_navigate(session: &mut McpGameSession, args: &Value) -> Result<Value, Mc
 fn tool_load_sgf(session: &mut McpGameSession, args: &Value) -> Result<Value, McpError> {
     let sgf_text = match (opt_str(args, "sgf"), opt_str(args, "path")) {
         (Some(s), _) => s.to_string(),
-        (None, Some(path)) => std::fs::read_to_string(path)?,
+        (None, Some(path)) => {
+            let bytes = std::fs::read(path)?;
+            kata_core::sgf::decode_sgf_bytes(&bytes)
+        }
         (None, None) => {
             return Err(McpError::InvalidParams(
                 "provide either `sgf` text or `path` to an .sgf file".into(),
@@ -741,7 +746,9 @@ fn tool_game_report(session: &McpGameSession, args: &Value) -> Result<Value, Mcp
             "max_point_loss": p.max_point_loss,
             "estimated_rank": format_rank_opt(p.estimated_rank),
             "top_move_matches": p.top_move_matches,
+            "ai_top3_matches": p.ai_top3_matches,
             "ai_top5_matches": p.ai_top5_matches,
+            "hawk_eye_score": p.hawk_eye_score,
             "complexity": p.complexity,
             "mistake_buckets": buckets,
         })

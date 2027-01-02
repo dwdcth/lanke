@@ -77,8 +77,15 @@ pub(crate) fn records_open(session: &mut McpGameSession, args: &Value) -> Result
         .ok_or_else(|| McpError::InvalidParams("missing required field `name`".into()))?;
     let safe = session.records.safe_record_name(name)?;
     let path = session.records.root.join(&safe);
+    let canon_root = std::fs::canonicalize(&session.records.root)?;
+    let canon_path = std::fs::canonicalize(&path)?;
+    if !canon_path.starts_with(&canon_root) {
+        return Err(McpError::InvalidParams(format!(
+            "record path escapes records root: {safe}"
+        )));
+    }
     let ruleset = session.config.game.ruleset();
-    let mut tree = parse_game_file_with_default_ruleset(&path, ruleset)?;
+    let mut tree = parse_game_file_with_default_ruleset(&canon_path, ruleset)?;
     for nid in tree.nodes_in_tree() {
         let _ = tree.load_sgf_analysis(nid);
     }

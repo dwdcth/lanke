@@ -208,8 +208,19 @@ fn blended_territory(
                 flat[coord.y as usize * board.x as usize + coord.x as usize];
         }
     }
-    let dw = (((n + 2) as f32 * cell * scale).round() as u32).max(1);
-    let dh = (((m + 2) as f32 * cell * scale).round() as u32).max(1);
+    let raw_dw = (((n + 2) as f32 * cell * scale).round() as u32).max(1);
+    let raw_dh = (((m + 2) as f32 * cell * scale).round() as u32).max(1);
+    const MAX_TERRITORY_TEX_DIM: u32 = 512;
+    let max_dim = raw_dw.max(raw_dh);
+    let (dw, dh) = if max_dim > MAX_TERRITORY_TEX_DIM {
+        let ratio = MAX_TERRITORY_TEX_DIM as f32 / max_dim as f32;
+        (
+            ((raw_dw as f32 * ratio).round() as u32).max(1),
+            ((raw_dh as f32 * ratio).round() as u32).max(1),
+        )
+    } else {
+        (raw_dw, raw_dh)
+    };
     let tex = cache.territory(
         dw,
         dh,

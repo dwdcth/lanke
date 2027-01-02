@@ -156,6 +156,26 @@ impl PositionKind {
             PositionKind::Center => "中腹".to_string(),
         }
     }
+
+    pub fn label_en(self) -> String {
+        match self {
+            PositionKind::Star => "Star point".to_string(),
+            PositionKind::Komoku => "Komoku".to_string(),
+            PositionKind::SanSan => "3-3 point".to_string(),
+            PositionKind::Takamoku => "Takamoku".to_string(),
+            PositionKind::Mokuhazushi => "Mokuhazushi".to_string(),
+            PositionKind::SideStar => "Side star".to_string(),
+            PositionKind::Line(n) => format!("Line {n}"),
+            PositionKind::Center => "Center".to_string(),
+        }
+    }
+
+    pub fn label(self, lang: kata_core::Lang) -> String {
+        match lang {
+            kata_core::Lang::ZhCn | kata_core::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
 }
 
 /// 落点八邻（含对角线）的接触事实。计数相对 `color`（行棋方）：

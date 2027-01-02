@@ -17,6 +17,7 @@ pub const FD_JOSEKI_IMPORT: &str = "joseki-import";
 #[derive(Debug, Clone, Default)]
 pub struct JosekiDraft {
     pub selected_family: String,
+    pub search_query: String,
     pub cached_catalog_key: Option<(usize, kata_core::BoardSize)>,
     pub cached_catalog: Vec<kata_core::JosekiOpeningEntry>,
     pub selected_row: Option<usize>,
@@ -201,11 +202,32 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             ctrl.joseki.index.opening_catalog(ctrl.game.tree.board_size);
                         state.modals.joseki.cached_catalog_key = Some(cat_key);
                     }
-                    let catalog = state.modals.joseki.cached_catalog.clone();
-                    if !catalog.is_empty() {
-                        ui.text(tr_ui(lang, "joseki:catalog_title")).selectable()
-                            .text_sm()
-                            .font_semibold();
+                    let all_catalog = state.modals.joseki.cached_catalog.clone();
+                    if !all_catalog.is_empty() {
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            ui.text(tr_ui(lang, "joseki:catalog_title"))
+                                .selectable()
+                                .text_sm()
+                                .font_semibold();
+                            ui.spacer();
+                            if ui
+                                .text_input(&mut state.modals.joseki.search_query)
+                                .w(200.0)
+                                .placeholder(tr_ui(lang, "joseki:filter_placeholder"))
+                                .changed()
+                            {
+                                state.modals.joseki.selected_row = None;
+                            }
+                        });
+                        let q = state.modals.joseki.search_query.trim().to_lowercase();
+                        let catalog: Vec<kata_core::JosekiOpeningEntry> = all_catalog
+                            .into_iter()
+                            .filter(|e| {
+                                q.is_empty()
+                                    || e.family.to_lowercase().contains(&q)
+                                    || e.label.to_lowercase().contains(&q)
+                            })
+                            .collect();
                         let col_name = tr_ui(lang, "joseki:col_name");
                         let col_cat = tr_ui(lang, "joseki:col_cat");
                         let col_branches = tr_ui(lang, "joseki:col_branches");
@@ -213,6 +235,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         let open_label = tr_ui(lang, "records:open");
                         let drill_label = tr_ui(lang, "joseki:drill_btn");
                         let columns = [
+                            TableColumn::new("").w(30.0),
                             TableColumn::new(&col_name),
                             TableColumn::new(&col_cat).w(84.0),
                             TableColumn::new(&col_branches).w(68.0),
@@ -222,6 +245,8 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         let table_h = ((catalog.len() as f32) * row_h + 36.0).clamp(150.0, 280.0);
                         let mut pending_explore: Option<kata_core::JosekiOpeningEntry> = None;
                         let mut pending_drill: Option<String> = None;
+                        let mut pending_toggle_key: Option<(String, bool)> = None;
+                        let sel_keys = &ctrl.joseki.selected_catalog_keys;
                         let mut selected = state
                             .modals
                             .joseki
@@ -234,6 +259,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                             .selected(&mut selected)
                             .show(|row, idx| {
                                 let entry = &catalog[idx];
+                                let ekey = crate::controller::joseki_catalog_key(entry);
                                 let title = if entry.label.is_empty() || entry.label == entry.family
                                 {
                                     entry.family.clone()
@@ -246,6 +272,16 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                     JosekiCategory::Variation => t.warning,
                                     JosekiCategory::Trick => t.danger,
                                 };
+                                row.cell(|ui| {
+                                    let is_checked = sel_keys.contains(&ekey);
+                                    let mut checked = is_checked;
+                                    ui.key(format!("jos-chk-{ekey}"), |ui| {
+                                        ui.checkbox(&mut checked, "");
+                                    });
+                                    if checked != is_checked {
+                                        pending_toggle_key = Some((ekey, checked));
+                                    }
+                                });
                                 row.cell(|ui| {
                                     ui.key(format!("jos-cat-n-{idx}"), |ui| {
                                         ui.text(title).text_sm().truncate();
@@ -287,13 +323,73 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                                 });
                             });
                         state.modals.joseki.selected_row = selected;
+                        let toggled_key = pending_toggle_key.is_some();
+                        if let Some((k, sel)) = pending_toggle_key {
+                            ctrl.dispatch(UserAction::SelectJosekiCatalogKeys {
+                                keys: vec![k],
+                                selected: sel,
+                            });
+                        }
                         if pending_explore.is_none()
                             && pending_drill.is_none()
+                            && !toggled_key
                             && let Some(idx) = table_resp.activated()
                             && let Some(entry) = catalog.get(idx)
                         {
                             pending_explore = Some(entry.clone());
                         }
+                        let j_sel = ctrl.joseki.selected_catalog_keys.len();
+                        ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                            ui.text(kata_core::i18n::tr_format(
+                                lang,
+                                "batch:selected_items",
+                                &[("count", kata_core::i18n::FmtArg::Int(j_sel as i64))],
+                            ))
+                            .text_size(11.5)
+                            .mono()
+                            .muted();
+                            if ui.button(tr_ui(lang, "batch:add_visible")).small().ghost().clicked() {
+                                let keys: Vec<String> = catalog
+                                    .iter()
+                                    .map(crate::controller::joseki_catalog_key)
+                                    .collect();
+                                ctrl.dispatch(UserAction::SelectJosekiCatalogKeys {
+                                    keys,
+                                    selected: true,
+                                });
+                            }
+                            if j_sel > 0 && ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+                                ctrl.dispatch(UserAction::ClearJosekiCatalogSelection);
+                            }
+                            ui.spacer();
+                            if ui
+                                .button(kata_core::i18n::tr_format(
+                                    lang,
+                                    "batch:export_zip_n",
+                                    &[("count", kata_core::i18n::FmtArg::Int(j_sel as i64))],
+                                ))
+                                .icon(IconName::Download)
+                                .small()
+                                .disabled(j_sel == 0)
+                                .clicked()
+                            {
+                                let keys: Vec<String> = ctrl.joseki.selected_catalog_keys.iter().cloned().collect();
+                                state.file.batch_export_zip_request = Some((
+                                    crate::app::BatchExportKind::JosekiCatalog(keys),
+                                    format!("lanke_joseki_{j_sel}.zip"),
+                                ));
+                            }
+                            if ui
+                                .button(tr_ui(lang, "batch:export_folder"))
+                                .icon(IconName::FolderOpen)
+                                .small()
+                                .disabled(j_sel == 0)
+                                .clicked()
+                            {
+                                let keys: Vec<String> = ctrl.joseki.selected_catalog_keys.iter().cloned().collect();
+                                state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::JosekiCatalog(keys));
+                            }
+                        });
                         if let Some(entry) = pending_explore {
                             ctrl.dispatch(UserAction::ExploreJosekiOpening {
                                 family: entry.family,
@@ -317,7 +413,7 @@ pub fn joseki_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                         ui.text(tr_ui(lang, "joseki:empty")).selectable().text_sm().muted();
                     } else {
                         for m in matches {
-                            ui.key(format!("jos-q-{}", m.quadrant.label_zh()), |ui| {
+                            ui.key(format!("jos-q-{:?}", m.quadrant), |ui| {
                                 ui.container(
                                     Style::column()
                                         .w_fill()

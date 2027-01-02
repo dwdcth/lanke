@@ -19,6 +19,8 @@ use crate::views::controls::studio::{
     PANEL_GRAPH, collapse_chevron, panel_open, panel_option, save_panel_state,
 };
 
+type GraphCacheKey = (u64, NodeId, u64, u64, bool, bool);
+
 /// UI-local state for the graph card.
 pub struct GraphState {
     /// Toggle pills (any combination can be on).
@@ -28,6 +30,8 @@ pub struct GraphState {
     pub show_pointloss: bool,
     /// Hovered sample index for crosshair readout pill.
     pub hover_idx: Option<usize>,
+    /// Memoized graph view model + aligned pointloss vector.
+    cached: Option<(GraphCacheKey, std::sync::Arc<GraphViewModel>, std::sync::Arc<Vec<f64>>)>,
 }
 
 impl GraphState {
@@ -37,7 +41,42 @@ impl GraphState {
             show_winrate: true,
             show_pointloss: false,
             hover_idx: None,
+            cached: None,
         }
+    }
+
+    pub fn view_model_for(
+        &mut self,
+        ctrl: &AppController,
+    ) -> (std::sync::Arc<GraphViewModel>, std::sync::Arc<Vec<f64>>) {
+        let key = (
+            ctrl.game.game_gen,
+            ctrl.game.current,
+            ctrl.tree_view_rev,
+            ctrl.tree_analysis_rev,
+            ctrl.guess.active,
+            ctrl.config.ui_state.winrate_perspective_current,
+        );
+        if let Some((ck, vm, pl)) = &self.cached
+            && *ck == key
+        {
+            return (std::sync::Arc::clone(vm), std::sync::Arc::clone(pl));
+        }
+        let vm = std::sync::Arc::new(GraphViewModel::build(ctrl));
+        let pl = std::sync::Arc::new(
+            vm.points
+                .iter()
+                .map(|pt| {
+                    ctrl.game
+                        .tree
+                        .points_lost(pt.node)
+                        .map(|v| v.max(0.0))
+                        .unwrap_or(f64::NAN)
+                })
+                .collect(),
+        );
+        self.cached = Some((key, std::sync::Arc::clone(&vm), std::sync::Arc::clone(&pl)));
+        (vm, pl)
     }
 }
 
@@ -68,15 +107,9 @@ const RIGHT_GUTTER: f32 = 34.0;
 const PAD: f32 = 6.0;
 
 /// Declare the graph card: collapsible header (title + curve pills + chevron,
-/// M10-21) and the interactive canvas below it.
-pub fn declare(
-    ui: &mut Ui<'_>,
-    ctrl: &mut AppController,
-    vm: GraphViewModel,
-    state: &mut GraphState,
-) {
+/// M10-21) and the interactive canvas below it (skips building when collapsed).
+pub fn declare_cached(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut GraphState) {
     let lang = ctrl.config.general.parsed_lang();
-    // M9-46: pills restore from the persisted panel options each frame.
     if let Some(b) = panel_option(ctrl, PANEL_GRAPH, "score") {
         state.show_score = b;
     }
@@ -87,20 +120,48 @@ pub fn declare(
         state.show_pointloss = b;
     }
     let open = panel_open(ctrl, PANEL_GRAPH);
+    if !open {
+        let title = tr_key(lang, "closedlabel:scoregraph");
+        ui.row().w_fill().justify_between().children(|ui| {
+            let hdr_r = ui.text(title.clone()).selectable().text_sm().muted().response();
+            crate::views::onboarding::tip(ui, &hdr_r, ctrl, "studio_graph", "");
+            if collapse_chevron(ui, false, &title) {
+                save_panel_state(
+                    ctrl,
+                    PANEL_GRAPH,
+                    true,
+                    &[
+                        ("score", state.show_score),
+                        ("winrate", state.show_winrate),
+                        ("points", state.show_pointloss),
+                    ],
+                );
+            }
+        });
+        return;
+    }
+    let (vm, pointloss) = state.view_model_for(ctrl);
+    declare_with_data(ui, ctrl, &vm, &pointloss, state);
+}
 
-    // M9-38: per-node point loss aligned with `vm.points` (upstream
-    // `max(0, n.points_lost)` for nodes that have a move and a value).
-    let pointloss: Vec<f64> = vm
-        .points
-        .iter()
-        .map(|pt| {
-            ctrl.game
-                .tree
-                .points_lost(pt.node)
-                .map(|pl| pl.max(0.0))
-                .unwrap_or(f64::NAN)
-        })
-        .collect();
+fn declare_with_data(
+    ui: &mut Ui<'_>,
+    ctrl: &mut AppController,
+    vm: &GraphViewModel,
+    pointloss: &[f64],
+    state: &mut GraphState,
+) {
+    let lang = ctrl.config.general.parsed_lang();
+    if let Some(b) = panel_option(ctrl, PANEL_GRAPH, "score") {
+        state.show_score = b;
+    }
+    if let Some(b) = panel_option(ctrl, PANEL_GRAPH, "winrate") {
+        state.show_winrate = b;
+    }
+    if let Some(b) = panel_option(ctrl, PANEL_GRAPH, "points") {
+        state.show_pointloss = b;
+    }
+    let open = panel_open(ctrl, PANEL_GRAPH);
 
     // P1-4: share AnnotationThresholds with board/coach annotate_game so graph rings
     // match move severity annotations 1-to-1 (including winrate collapse blunders).
@@ -166,11 +227,11 @@ pub fn declare(
         let canvas = ui
             .canvas(Sizing::FILL, 128)
             .track_pointer()
-            .paint(|p| paint_graph(&vm, &pointloss, &ann, state, lang, p));
+            .paint(|p| paint_graph(vm, pointloss, &ann, state, lang, p));
         let rect = canvas.rect();
         state.hover_idx = if canvas.hovered() {
             ui.pointer()
-                .and_then(|(px, _)| index_at_x(&vm, px - rect.x, rect.w))
+                .and_then(|(px, _)| index_at_x(vm, px - rect.x, rect.w))
         } else {
             None
         };
@@ -180,7 +241,7 @@ pub fn declare(
             && let Some((px, _py)) = ui.pointer()
         {
             let local_x = px - rect.x;
-            if let Some(node) = node_at_x(&vm, local_x, rect.w)
+            if let Some(node) = node_at_x(vm, local_x, rect.w)
                 && node != ctrl.game.current
             {
                 ctrl.dispatch(UserAction::JumpToNode(node));
@@ -330,21 +391,19 @@ fn paint_graph(
     );
     // Dotted vertical time grid every 10 moves once the game is long enough.
     if vm.points.len() > 30 {
+        let mut vgrid = VectorPath::new();
         let mut i = 10;
         while i < vm.points.len().saturating_sub(1) {
             let x = x_of(i);
-            let mut y = pad;
-            while y < h - pad - 3.0 {
-                p.line(
-                    (x, y),
-                    (x, (y + 3.0).min(h - pad)),
-                    0.8,
-                    grid_color.alpha(0.30),
-                );
-                y += 6.0;
-            }
+            vgrid.move_to(x, pad);
+            vgrid.line_to(x, h - pad);
             i += 10;
         }
+        p.stroke_path(
+            &vgrid,
+            StrokeStyle::new(0.8).dash(&[3.0, 3.0], 0.0),
+            grid_color.alpha(0.30),
+        );
     }
 
     // Resolve perspective and axis text metadata before curves (used by curve

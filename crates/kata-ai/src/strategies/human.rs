@@ -39,6 +39,13 @@ impl HumanStyleStrategy {
 /// Build the `humanSLProfile` string from settings (ai.py:1574-1586).
 fn human_profile(key: &str, settings: &Value) -> String {
     if key == "ai:human" {
+        if let Some(explicit) = settings
+            .get("human_sl_profile")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return explicit.to_string();
+        }
         let human_kyu_rank = s_f64(settings, "human_kyu_rank", 8.0).round() as i32;
         let human_style = if s_bool(settings, "modern_style", false) {
             "rank"
@@ -105,7 +112,7 @@ fn human_decision(
     let (mv, prob) = picked[0];
     let selected_rank = top_moves
         .iter()
-        .position(|(m, _)| m.to_gtp() == mv.to_gtp())
+        .position(|(m, _)| *m == mv)
         .map(|ix| (ix + 1).to_string())
         .unwrap_or_else(|| "ERROR: move not found in ranking".to_string());
     let thoughts = format!(

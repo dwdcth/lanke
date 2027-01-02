@@ -435,10 +435,7 @@ fn report_exit(
             true,
         ),
         Some((Some(1), _)) => {
-            if let Some(msg) = stderr_err.filter(|m| {
-                crate::diagnostics::is_opencl_failure(m, None)
-                    || crate::diagnostics::classify_weight_version_error(m).is_some()
-            }) {
+            if let Some(msg) = stderr_err.filter(|m| !m.trim().is_empty()) {
                 (msg, Some("1".to_string()), true)
             } else {
                 (

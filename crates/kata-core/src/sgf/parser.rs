@@ -83,9 +83,17 @@ impl Parser {
 
     /// True when the remainder of the input is nothing but whitespace plus the
     /// final `)` (pysgf's `useless` check for trailing semicolons).
+    /// O(1) short-circuit on the first non-whitespace, non-`)` character.
     fn at_final_close(&self) -> bool {
-        let rest = &self.chars[self.pos..];
-        rest.contains(&')') && rest.iter().all(|&c| c.is_whitespace() || c == ')')
+        let mut seen_close = false;
+        for &c in &self.chars[self.pos..] {
+            if c == ')' {
+                seen_close = true;
+            } else if !c.is_whitespace() {
+                return false;
+            }
+        }
+        seen_close
     }
 
     fn find_tree_start(&mut self) -> Option<usize> {
@@ -482,61 +490,72 @@ fn initial_player_from_raw(raw: &[RawNode]) -> Color {
 fn convert_node(
     tree: &mut GameTree,
     raw: &[RawNode],
-    raw_ix: usize,
-    parent: Option<NodeId>,
+    root_raw_ix: usize,
+    root_parent: Option<NodeId>,
 ) -> Result<NodeId, CoreError> {
-    let raw_node = &raw[raw_ix];
-    let id = NodeId(tree.nodes.len());
-    let mut node = GameNode::new(id, parent, 0);
-    for (ident, values) in &raw_node.props {
-        match ident.as_str() {
-            "KT" => node.analysis_from_sgf = Some(values.clone()),
-            "C" => {
-                // strip auto-generated comments, keep the user note editable
-                let mut note = String::new();
-                for v in values {
-                    for part in v.split(SGF_SEPARATOR_MARKER) {
-                        if !part.trim().is_empty() && !part.contains(SGF_INTERNAL_COMMENTS_MARKER) {
-                            note.push_str(part);
+    let size = tree.board_size;
+    let mut stack: Vec<(usize, Option<NodeId>)> = vec![(root_raw_ix, root_parent)];
+    let mut first_id: Option<NodeId> = None;
+    while let Some((raw_ix, parent)) = stack.pop() {
+        let raw_node = &raw[raw_ix];
+        let id = NodeId(tree.nodes.len());
+        let mut node = GameNode::new(id, parent, 0);
+        for (ident, values) in &raw_node.props {
+            match ident.as_str() {
+                "KT" => node.analysis_from_sgf = Some(values.clone()),
+                "C" => {
+                    // strip auto-generated comments, keep the user note editable
+                    let mut note = String::new();
+                    for v in values {
+                        for part in v.split(SGF_SEPARATOR_MARKER) {
+                            if !part.trim().is_empty()
+                                && !part.contains(SGF_INTERNAL_COMMENTS_MARKER)
+                            {
+                                note.push_str(part);
+                            }
                         }
                     }
+                    node.note = note.trim().to_string();
                 }
-                node.note = note.trim().to_string();
-            }
-            _ => {
-                node.properties.insert(ident.clone(), values.clone());
-            }
-        }
-    }
-    let size = tree.board_size;
-    for color in [Color::Black, Color::White] {
-        if let Some(values) = node.properties.get(color.as_str()).cloned() {
-            for v in &values {
-                node.moves.push(Move::from_sgf(v.trim(), size, color)?);
+                _ => {
+                    node.properties.insert(ident.clone(), values.clone());
+                }
             }
         }
+        for color in [Color::Black, Color::White] {
+            if let Some(values) = node.properties.get(color.as_str()) {
+                for v in values {
+                    node.moves.push(Move::from_sgf(v.trim(), size, color)?);
+                }
+            }
+        }
+        if let Some(values) = node.properties.get("AB") {
+            node.placements = expanded_placements(values, size, Color::Black);
+        }
+        if let Some(values) = node.properties.get("AW") {
+            node.placements
+                .extend(expanded_placements(values, size, Color::White));
+        }
+        if let Some(values) = node.properties.get("AE") {
+            node.clear_placements = expand_sgf_points(values, size);
+        }
+        // pysgf: node depth = parent depth + number of own moves
+        node.depth = match parent {
+            None => 0,
+            Some(p) => tree.node(p).depth + node.moves.len(),
+        };
+        node.move_number = node.depth;
+        tree.nodes.push(node);
+        if let Some(p) = parent {
+            tree.nodes[p.0].children.push(id);
+        }
+        if first_id.is_none() {
+            first_id = Some(id);
+        }
+        // Push children in reverse so they are appended in original SGF order.
+        for &child in raw_node.children.iter().rev() {
+            stack.push((child, Some(id)));
+        }
     }
-    if let Some(values) = node.properties.get("AB").cloned() {
-        node.placements = expanded_placements(&values, size, Color::Black);
-    }
-    if let Some(values) = node.properties.get("AW").cloned() {
-        node.placements
-            .extend(expanded_placements(&values, size, Color::White));
-    }
-    if let Some(values) = node.properties.get("AE").cloned() {
-        node.clear_placements = expand_sgf_points(&values, size);
-    }
-    // pysgf: node depth = parent depth + number of own moves
-    node.depth = match parent {
-        None => 0,
-        Some(p) => tree.node(p).depth + node.moves.len(),
-    };
-    node.move_number = node.depth;
-    tree.nodes.push(node);
-    let children = raw_node.children.clone();
-    for child in children {
-        let child_id = convert_node(tree, raw, child, Some(id))?;
-        tree.nodes[id.0].children.push(child_id);
-    }
-    Ok(id)
+    Ok(first_id.expect("root node created"))
 }

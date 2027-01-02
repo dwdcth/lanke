@@ -83,6 +83,24 @@ impl DojoTopic {
             DojoTopic::FromMistake => "实战错题",
         }
     }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            DojoTopic::Classroom => "Classroom",
+            DojoTopic::LifeDeath => "Life & Death",
+            DojoTopic::Tesuji => "Tesuji",
+            DojoTopic::Endgame => "Endgame",
+            DojoTopic::Ko => "Ko",
+            DojoTopic::FromMistake => "From Mistake",
+        }
+    }
+
+    pub fn label(self, lang: crate::Lang) -> &'static str {
+        match lang {
+            crate::Lang::ZhCn | crate::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
 }
 
 /// One self-contained dojo problem with optional ROI and SM-2 card state.
@@ -106,6 +124,78 @@ pub struct DojoProblem {
     pub lesson_brief: Option<String>,
     #[serde(default)]
     pub srs: SrsCard,
+}
+
+impl DojoProblem {
+    /// Serialize this dojo problem to a self-contained, parseable SGF string.
+    /// Preserves solution variations, comments, and annotations when
+    /// `solution_tree_sgf` is present; falls back to setup stones for bare
+    /// AI-judged problems.
+    pub fn to_sgf(&self) -> String {
+        let mut tree = if !self.solution_tree_sgf.trim().is_empty()
+            && let Ok(parsed) = crate::sgf::parse_sgf(&self.solution_tree_sgf)
+        {
+            parsed
+        } else {
+            let mut t = crate::tree::GameTree::new(
+                self.board_size,
+                self.komi,
+                crate::Ruleset::Chinese,
+            );
+            let note = self
+                .lesson_brief
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&self.source_note);
+            if !note.trim().is_empty() {
+                t.node_mut(t.root).note = note.trim().to_string();
+            }
+            t
+        };
+
+        let root_id = tree.root;
+        {
+            let root = tree.node_mut(root_id);
+            if root.placements.is_empty() && !self.setup_stones.is_empty() {
+                root.placements = self.setup_stones.clone();
+            }
+            if !root.properties.contains_key("AB")
+                && !root.properties.contains_key("AW")
+                && !root.placements.is_empty()
+            {
+                let mut ab = Vec::new();
+                let mut aw = Vec::new();
+                for m in &root.placements {
+                    if m.coords.is_some() {
+                        match m.player {
+                            Color::Black => ab.push(m.to_sgf(self.board_size)),
+                            Color::White => aw.push(m.to_sgf(self.board_size)),
+                        }
+                    }
+                }
+                if !ab.is_empty() {
+                    root.properties.insert("AB".to_string(), ab);
+                }
+                if !aw.is_empty() {
+                    root.properties.insert("AW".to_string(), aw);
+                }
+            }
+            if root
+                .get_property("GN")
+                .is_none_or(|v| v.trim().is_empty())
+                && !self.title.trim().is_empty()
+            {
+                root.set_property("GN", self.title.trim());
+            }
+            if root.get_property("PL").is_none() {
+                root.set_property("PL", self.first_player.as_str());
+            }
+            if root.get_property("KM").is_none() {
+                root.set_property("KM", format!("{}", self.komi));
+            }
+        }
+        crate::sgf::serialize_sgf(&tree, &crate::sgf::SgfSaveOptions::default())
+    }
 }
 
 /// Path-safe local repository storing `<id>.dojo.json` problem files.
@@ -274,12 +364,14 @@ impl DojoLibrary {
                 continue;
             }
             let path = entry.path();
-            match std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<DojoProblem>(&text).ok())
-            {
-                Some(problem) => out.push(problem),
-                None => Self::quarantine_corrupt_dojo_file(&path),
+            // Do not quarantine on transient I/O errors (e.g. file locks on Windows);
+            // only quarantine genuinely corrupt JSON payloads.
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            match serde_json::from_str::<DojoProblem>(&text) {
+                Ok(problem) => out.push(problem),
+                Err(_) => Self::quarantine_corrupt_dojo_file(&path),
             }
         }
         out.sort_by(|a, b| a.srs.next_due_ms.cmp(&b.srs.next_due_ms).then_with(|| a.id.cmp(&b.id)));
@@ -298,6 +390,22 @@ impl DojoLibrary {
         let bytes = serde_json::to_vec_pretty(problem)
             .map_err(|e| CoreError::Config(format!("failed to serialize dojo problem: {e}")))?;
         write_file_atomic(&path, &bytes)
+    }
+
+    /// Save without per-file `fsync`, used during bulk classic-pack import
+    /// (still writes atomically via temp file + rename).
+    fn save_nosync(&self, problem: &DojoProblem) -> Result<(), CoreError> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = self.problem_path(&problem.id)?;
+        let bytes = serde_json::to_vec(problem)
+            .map_err(|e| CoreError::Config(format!("failed to serialize dojo problem: {e}")))?;
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("dojo.tmp.{}.{seq}", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
     }
 
     pub fn delete(&self, id: &str) -> Result<(), CoreError> {
@@ -433,7 +541,7 @@ impl DojoLibrary {
                         lesson_brief: None,
                         srs: SrsCard::default(),
                     };
-                    self.save(&problem)?;
+                    self.save_nosync(&problem)?;
                     imported.push(problem);
                 }
                 return Ok(imported);
@@ -497,7 +605,7 @@ impl DojoLibrary {
                 lesson_brief: None,
                 srs: SrsCard::default(),
             };
-            self.save(&problem)?;
+            self.save_nosync(&problem)?;
             imported.push(problem);
         }
         Ok(imported)
@@ -585,35 +693,49 @@ fn synthesize_child_problem_sgf(
 
 fn format_node_body(
     tree: &crate::tree::GameTree,
-    nid: crate::tree::NodeId,
-    is_synth_root: bool,
+    root: crate::tree::NodeId,
+    root_is_synth: bool,
     out: &mut String,
 ) {
-    let node = tree.node(nid);
-    if !is_synth_root {
-        out.push(';');
+    enum Step {
+        Visit(crate::tree::NodeId, bool),
+        OpenParen,
+        CloseParen,
     }
-    for (k, vals) in &node.properties {
-        if is_synth_root && matches!(k.as_str(), "GM" | "FF" | "SZ" | "PL") {
-            continue;
-        }
-        if vals.is_empty() {
-            continue;
-        }
-        out.push_str(k);
-        for v in vals {
-            out.push('[');
-            out.push_str(&escape_sgf_text(v));
-            out.push(']');
-        }
-    }
-    if node.children.len() == 1 {
-        format_node_body(tree, node.children[0], false, out);
-    } else {
-        for &cid in &node.children {
-            out.push('(');
-            format_node_body(tree, cid, false, out);
-            out.push(')');
+    let mut stack = vec![Step::Visit(root, root_is_synth)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::OpenParen => out.push('('),
+            Step::CloseParen => out.push(')'),
+            Step::Visit(nid, is_synth_root) => {
+                let node = tree.node(nid);
+                if !is_synth_root {
+                    out.push(';');
+                }
+                for (k, vals) in &node.properties {
+                    if is_synth_root && matches!(k.as_str(), "GM" | "FF" | "SZ" | "PL") {
+                        continue;
+                    }
+                    if vals.is_empty() {
+                        continue;
+                    }
+                    out.push_str(k);
+                    for v in vals {
+                        out.push('[');
+                        out.push_str(&escape_sgf_text(v));
+                        out.push(']');
+                    }
+                }
+                if node.children.len() == 1 {
+                    stack.push(Step::Visit(node.children[0], false));
+                } else {
+                    for &cid in node.children.iter().rev() {
+                        stack.push(Step::CloseParen);
+                        stack.push(Step::Visit(cid, false));
+                        stack.push(Step::OpenParen);
+                    }
+                }
+            }
         }
     }
 }
@@ -651,5 +773,34 @@ mod tests {
         assert!(!lib.needs_seed(id, &path));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn to_sgf_preserves_setup_stones_without_solution_tree() {
+        let p = DojoProblem {
+            id: "setup_only".into(),
+            title: "Setup Only".into(),
+            topic: DojoTopic::Tesuji,
+            rank_label: "2k".into(),
+            board_size: BoardSize::square(9),
+            first_player: Color::Black,
+            komi: 0.0,
+            roi: None,
+            setup_stones: vec![
+                Move::play(Color::Black, 2, 3),
+                Move::play(Color::White, 4, 5),
+            ],
+            solution_tree_sgf: String::new(),
+            source_note: "test".into(),
+            source_game_gen: None,
+            lesson_brief: None,
+            srs: SrsCard::default(),
+        };
+        let sgf = p.to_sgf();
+        let parsed = crate::sgf::parse_sgf(&sgf).expect("parse exported SGF");
+        let root = parsed.node(parsed.root);
+        assert_eq!(root.placements.len(), 2, "expected AB/AW setup stones in {sgf}");
+        assert!(root.placements.iter().any(|m| m.player == Color::Black && m.coords == Some(crate::Coord::new(2, 3))));
+        assert!(root.placements.iter().any(|m| m.player == Color::White && m.coords == Some(crate::Coord::new(4, 5))));
     }
 }

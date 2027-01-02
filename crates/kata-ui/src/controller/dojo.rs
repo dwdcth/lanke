@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kata_ai::{DojoVerdict, judge_from_analysis, judge_from_solution_tree};
+use kata_ai::{DojoVerdict, judge_from_analysis_step, judge_from_solution_tree};
 use kata_core::{
     AnalysisData, AnalysisResponse, BoardState, Color, Coord, DojoLibrary, DojoProblem, GameTree,
     Move, NodeId, PRIORITY_EXTRA_ANALYSIS, ReviewRating, Ruleset, extract_mistake_problem,
@@ -123,6 +123,9 @@ pub struct DojoControllerState {
     pub db_page_items: Vec<kata_db::StoredDojoProblem>,
     pub active_db_dojo_id: Option<u64>,
     pub active_db_ai_judge_only: bool,
+    /// Persistent cross-filter/cross-page selections (stable IDs, never row index).
+    pub selected_dojo_ids: std::collections::BTreeSet<String>,
+    pub selected_db_dojo_ids: std::collections::BTreeSet<u64>,
 }
 
 impl Default for DojoControllerState {
@@ -156,6 +159,8 @@ impl Default for DojoControllerState {
             db_page_items: Vec::new(),
             active_db_dojo_id: None,
             active_db_ai_judge_only: false,
+            selected_dojo_ids: std::collections::BTreeSet::new(),
+            selected_db_dojo_ids: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -385,7 +390,12 @@ impl AppController {
                 );
             }
             Ok(None) => {
-                self.dojo.last_error = Some(format!("未找到题目 #{dojo_id}"));
+                let lang = self.config.general.parsed_lang();
+                self.dojo.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("未找到题目 #{dojo_id}"),
+                    &format!("Problem #{dojo_id} not found"),
+                ));
             }
             Err(e) => {
                 self.dojo.last_error = Some(e.to_string());
@@ -462,7 +472,12 @@ impl AppController {
             .iter()
             .find(|p| p.id == pack_id)
         else {
-            self.dojo.last_error = Some(format!("未知内置古谱: {pack_id}"));
+            let lang = self.config.general.parsed_lang();
+            self.dojo.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("未知内置古谱: {pack_id}"),
+                &format!("Unknown built-in classic pack: {pack_id}"),
+            ));
             return;
         };
         let lib = self.dojo_library();
@@ -935,14 +950,49 @@ impl AppController {
         let roi = prob.roi.and_then(|(x1, x2, y1, y2)| {
             kata_core::RegionOfInterest::normalized(x1, x2, y1, y2, prob.board_size)
         });
-        let mut verdict = judge_from_analysis(roi, &before, &after, solver, prob.board_size);
+        let solver_moves_played = self
+            .dojo
+            .active_tree
+            .as_ref()
+            .map(|t| {
+                t.nodes_from_root(after_node)
+                    .into_iter()
+                    .filter(|&nid| {
+                        t.node(nid)
+                            .primary_move()
+                            .is_some_and(|m| m.player == prob.first_player)
+                    })
+                    .count()
+            })
+            .unwrap_or(1);
+        let mut verdict = judge_from_analysis_step(
+            roi,
+            &before,
+            &after,
+            solver,
+            prob.board_size,
+            solver_moves_played,
+            2,
+        );
         // P1-3: Keep `active_board` synchronized with `active_node` (parent) on Failed/Ko
         // verdicts so retries never play on top of ghost wrong+refutation stones.
-        let (is_rollback, refutation_mv) = match &verdict {
-            DojoVerdict::Failed { refutation, .. } => (true, *refutation),
-            DojoVerdict::Ko { reply, .. } => (true, *reply),
-            _ => (false, None),
+        // On Continue, play the opponent's strongest resistance onto the board so the
+        // solver can immediately respond.
+        let (is_rollback, refutation_mv, continue_reply) = match &verdict {
+            DojoVerdict::Failed { refutation, .. } => (true, *refutation, None),
+            DojoVerdict::Ko { reply, .. } => (true, *reply, None),
+            DojoVerdict::Continue { reply, .. } => (false, None, *reply),
+            _ => (false, None, None),
         };
+        if let Some(reply_mv) = continue_reply
+            && let (Some(board), Some(tree)) =
+                (self.dojo.active_board.as_mut(), self.dojo.active_tree.as_mut())
+            && board.play_move(reply_mv, &Ruleset::Chinese, true).is_ok()
+        {
+            let reply_node = tree.play_child(after_node, reply_mv);
+            self.dojo.active_node = reply_node;
+            self.dojo.last_move_coord = reply_mv.coords;
+        }
         if is_rollback {
             if let Some(mv) = refutation_mv {
                 let gtp = mv.to_gtp();
@@ -1148,7 +1198,215 @@ impl AppController {
         }
         self.set_status_bi(
             format!("已记录复习评分：{}", rating.label_zh()),
-            format!("Recorded SRS rating: {:?}", rating),
+            format!("Recorded SRS rating: {}", rating.label_en()),
         );
+    }
+
+    pub(crate) fn select_all_filtered_db_dojo(&mut self) {
+        let Ok(db) = self.records_db() else { return };
+        match db.list_matching_dojo_ids(self.dojo.db_selected_pack, self.dojo.db_topic_filter, 10_000) {
+            Ok(ids) => {
+                let added = ids.len();
+                for id in ids {
+                    self.dojo.selected_db_dojo_ids.insert(id);
+                }
+                let total = self.dojo.selected_db_dojo_ids.len();
+                self.set_status_bi(
+                    format!("已加入筛选题目 {added} 题（当前累计已选 {total} 题）"),
+                    format!("Added {added} filtered problem(s) ({total} selected total)"),
+                );
+            }
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
+                self.set_status(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_local_dojo(
+        &mut self,
+        ids: &[String],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let lib = self.dojo_library();
+        let mut items = Vec::with_capacity(ids.len());
+        for id in ids {
+            let prob_opt = self
+                .dojo
+                .problems
+                .iter()
+                .find(|p| &p.id == id)
+                .cloned()
+                .or_else(|| lib.load(id).ok());
+            if let Some(p) = prob_opt {
+                let name = format!("{}_{}_{}.sgf", p.id, p.rank_label, p.title);
+                items.push((name, p.to_sgf().into_bytes()));
+            }
+        }
+        let res = if as_zip {
+            kata_db::export_sgf_bundle_zip(&items, path)
+        } else {
+            kata_db::export_sgf_bundle_dir(&items, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已批量导出 {n} 道道场题目：{}", path.display()),
+                format!("Exported {n} dojo problem(s): {}", path.display()),
+            ),
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn batch_export_db_dojo(
+        &mut self,
+        ids: &[u64],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(db) = self.records_db() else { return };
+        let res = if as_zip {
+            kata_db::export_dojo_problems_zip(&db, ids, path)
+        } else {
+            kata_db::export_dojo_problems_dir(&db, ids, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已批量导出 {n} 道题库题目：{}", path.display()),
+                format!("Exported {n} DB dojo problem(s): {}", path.display()),
+            ),
+            Err(e) => {
+                self.dojo.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod batch_export_tests {
+    use super::*;
+    use crate::actions::UserAction;
+
+    #[test]
+    fn dojo_persistent_selection_across_topics_and_db_packs_exports_valid_sgf() {
+        let root = std::env::temp_dir().join(format!(
+            "lanke-dojo-batch-exp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ctrl = AppController::new(kata_core::Config::default());
+        ctrl.dojo.dir_override = Some(root.join("dojo_local"));
+        ctrl.records.dir_override = Some(root.join("records_db"));
+        ctrl.dispatch(UserAction::RefreshDojo);
+        assert!(ctrl.dojo.problems.len() >= 2);
+
+        // Select problem 0, then problem 1 — both survive in persistent ID set.
+        let id0 = ctrl.dojo.problems[0].id.clone();
+        let id1 = ctrl.dojo.problems[1].id.clone();
+        ctrl.dispatch(UserAction::SelectDojoProblemIds {
+            ids: vec![id0],
+            selected: true,
+        });
+        ctrl.dispatch(UserAction::SelectDojoProblemIds {
+            ids: vec![id1],
+            selected: true,
+        });
+        assert_eq!(ctrl.dojo.selected_dojo_ids.len(), 2);
+
+        let local_out = root.join("local_dojo_sgf");
+        ctrl.dispatch(UserAction::BatchExportLocalDojo {
+            ids: ctrl.dojo.selected_dojo_ids.iter().cloned().collect(),
+            path: local_out.clone(),
+            as_zip: false,
+        });
+        let entries: Vec<_> = std::fs::read_dir(&local_out)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 2);
+        for p in &entries {
+            let s = std::fs::read_to_string(p).unwrap();
+            assert!(kata_core::parse_sgf(&s).is_ok(), "invalid exported dojo SGF: {s}");
+        }
+
+        // DB Dojo cross-topic persistent selection.
+        let db = ctrl.records_db().unwrap();
+        let pk = db.create_or_get_dojo_pack("Pk", false).unwrap();
+        db.ingest_dojo_problem(
+            pk,
+            kata_core::DojoProblem {
+                id: "db1".into(),
+                title: "LD1".into(),
+                topic: kata_core::DojoTopic::LifeDeath,
+                rank_label: "5k".into(),
+                board_size: kata_core::BoardSize::square(9),
+                first_player: kata_core::Color::Black,
+                komi: 0.0,
+                roi: None,
+                setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, 2, 2)],
+                solution_tree_sgf: "(;GM[1]SZ[9];B[cd])".into(),
+                source_note: String::new(),
+                source_game_gen: None,
+                lesson_brief: None,
+                srs: kata_core::SrsCard::default(),
+            },
+            false,
+        )
+        .unwrap();
+        db.ingest_dojo_problem(
+            pk,
+            kata_core::DojoProblem {
+                id: "db2".into(),
+                title: "TS1".into(),
+                topic: kata_core::DojoTopic::Tesuji,
+                rank_label: "3k".into(),
+                board_size: kata_core::BoardSize::square(9),
+                first_player: kata_core::Color::Black,
+                komi: 0.0,
+                roi: None,
+                setup_stones: vec![kata_core::Move::play(kata_core::Color::Black, 3, 3)],
+                solution_tree_sgf: String::new(),
+                source_note: "bare".into(),
+                source_game_gen: None,
+                lesson_brief: None,
+                srs: kata_core::SrsCard::default(),
+            },
+            true,
+        )
+        .unwrap();
+        drop(db);
+
+        ctrl.dojo.db_selected_pack = Some(pk);
+        ctrl.dojo.db_topic_filter = Some(kata_core::DojoTopic::LifeDeath);
+        ctrl.dispatch(UserAction::SelectAllFilteredDbDojo);
+        assert_eq!(ctrl.dojo.selected_db_dojo_ids.len(), 1);
+
+        ctrl.dojo.db_topic_filter = Some(kata_core::DojoTopic::Tesuji);
+        ctrl.dispatch(UserAction::SelectAllFilteredDbDojo);
+        assert_eq!(ctrl.dojo.selected_db_dojo_ids.len(), 2);
+
+        let db_out = root.join("db_dojo_sgf");
+        ctrl.dispatch(UserAction::BatchExportDbDojo {
+            ids: ctrl.dojo.selected_db_dojo_ids.iter().copied().collect(),
+            path: db_out.clone(),
+            as_zip: false,
+        });
+        assert_eq!(std::fs::read_dir(&db_out).unwrap().count(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

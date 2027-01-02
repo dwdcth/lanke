@@ -10,7 +10,7 @@ use cpui::{
     ButtonVariant, Color, Context, FillRule, Font, IconName, Offscreen, Path as VectorPath, Rect,
     StrokeStyle, Style, Ui,
 };
-use kata_core::{AssessmentRecord, Lang, format_go_rank_zh, kyu_to_glicko_rating};
+use kata_core::{AssessmentRecord, Lang, format_go_rank, kyu_to_glicko_rating};
 
 use crate::actions::UserAction;
 use crate::app::AppUiState;
@@ -316,10 +316,36 @@ fn render_checkup_tab(
         }
 
         ui.row().w_fill().gap(8).items_center().justify_end().children(|ui| {
-            ui.text(format!("{}/10", ctrl.assessment.selected_checkup_ids.len()))
+            let chk_n = ctrl.assessment.selected_checkup_ids.len();
+            ui.text(format!("{chk_n}/10"))
                 .text_sm()
                 .mono()
                 .muted();
+            if ui
+                .button(tr_ui(lang, "batch:export_zip"))
+                .icon(IconName::Download)
+                .small()
+                .ghost()
+                .disabled(chk_n == 0)
+                .clicked()
+            {
+                let ids = ctrl.assessment.selected_checkup_ids.clone();
+                state.file.batch_export_zip_request = Some((
+                    crate::app::BatchExportKind::DbGames(ids),
+                    format!("lanke_checkup_{chk_n}.zip"),
+                ));
+            }
+            if ui
+                .button(tr_ui(lang, "batch:folder_short"))
+                .icon(IconName::FolderOpen)
+                .small()
+                .ghost()
+                .disabled(chk_n == 0)
+                .clicked()
+            {
+                let ids = ctrl.assessment.selected_checkup_ids.clone();
+                state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbGames(ids));
+            }
             let start_clicked = ui
                 .button(tr_ui(lang, "assess:start_checkup_btn"))
                 .icon(IconName::Sparkle)
@@ -378,7 +404,7 @@ fn render_placement_tab(
         if let Some(s) = ctrl.assessment.placement.as_ref()
             && ctrl.assessment.placement_active
         {
-            let ai_lbl = format_go_rank_zh(kyu_to_glicko_rating(s.current_ai_kyu));
+            let ai_lbl = format_go_rank(lang, kyu_to_glicko_rating(s.current_ai_kyu));
             badge_pill(
                 ui,
                 &format!(
@@ -669,16 +695,8 @@ fn render_assessment_report_body(
         &rec.estimated_rank_en
     };
     let band = if zh { &rec.band_zh } else { &rec.band_en };
-    let mode_lbl = if zh {
-        rec.mode.label_zh()
-    } else {
-        rec.mode.label_en()
-    };
-    let conf_lbl = if zh {
-        rec.confidence.label_zh()
-    } else {
-        rec.confidence.label_en()
-    };
+    let mode_lbl = rec.mode.label(lang);
+    let conf_lbl = rec.confidence.label(lang);
 
     // Hero card.
     ui.container(

@@ -149,61 +149,58 @@ impl AnalysisData {
     }
 
     pub fn update_move_analysis(&mut self, mut info: MoveInfo) {
-        let key = info.move_gtp.clone();
-        match self.moves.get_mut(&key) {
-            None => {
-                self.moves.insert(key, info);
-            }
-            Some(cur) => {
-                let min_order = cur.order.min(info.order);
-                if cur.visits < info.visits {
-                    // upstream `cur.update(move_analysis)` only overwrites keys
-                    // PRESENT in the incoming dict; a MoveInfo built from
-                    // RootInfo lacks prior/lcb/pv etc, so keep the existing
-                    // values for fields the new info does not carry
-                    info.order = min_order;
-                    if info.prior == 0.0 {
-                        info.prior = cur.prior;
-                    }
-                    if info.lcb == 0.0 {
-                        info.lcb = cur.lcb;
-                    }
-                    if info.utility_lcb == 0.0 {
-                        info.utility_lcb = cur.utility_lcb;
-                    }
-                    if info.edge_visits == 0 {
-                        info.edge_visits = cur.edge_visits;
-                    }
-                    if info.score_mean == 0.0 {
-                        info.score_mean = cur.score_mean;
-                    }
-                    if info.human_prior.is_none() {
-                        info.human_prior = cur.human_prior;
-                    }
-                    if info.ownership.is_none() {
-                        info.ownership = cur.ownership.clone();
-                    }
-                    if info.pv.is_empty() {
-                        info.pv = cur.pv.clone();
-                    }
-                    *cur = info;
-                } else {
-                    cur.order = min_order;
-                    if cur.prior == 0.0 && info.prior != 0.0 {
-                        cur.prior = info.prior;
-                    }
-                    if cur.human_prior.is_none() {
-                        cur.human_prior = info.human_prior;
-                    }
-                    if cur.ownership.is_none() {
-                        cur.ownership = info.ownership;
-                    }
-                    if cur.pv.is_empty() && !info.pv.is_empty() {
-                        cur.pv = info.pv;
-                    }
+        if let Some(cur) = self.moves.get_mut(&info.move_gtp) {
+            let min_order = cur.order.min(info.order);
+            if cur.visits < info.visits {
+                // upstream `cur.update(move_analysis)` only overwrites keys
+                // PRESENT in the incoming dict; a MoveInfo built from
+                // RootInfo lacks prior/lcb/pv etc, so keep the existing
+                // values for fields the new info does not carry
+                info.order = min_order;
+                if info.prior == 0.0 {
+                    info.prior = cur.prior;
+                }
+                if info.lcb == 0.0 {
+                    info.lcb = cur.lcb;
+                }
+                if info.utility_lcb == 0.0 {
+                    info.utility_lcb = cur.utility_lcb;
+                }
+                if info.edge_visits == 0 {
+                    info.edge_visits = cur.edge_visits;
+                }
+                if info.score_mean == 0.0 {
+                    info.score_mean = cur.score_mean;
+                }
+                if info.human_prior.is_none() {
+                    info.human_prior = cur.human_prior;
+                }
+                if info.ownership.is_none() {
+                    info.ownership = cur.ownership.take();
+                }
+                if info.pv.is_empty() {
+                    std::mem::swap(&mut info.pv, &mut cur.pv);
+                }
+                *cur = info;
+            } else {
+                cur.order = min_order;
+                if cur.prior == 0.0 && info.prior != 0.0 {
+                    cur.prior = info.prior;
+                }
+                if cur.human_prior.is_none() {
+                    cur.human_prior = info.human_prior;
+                }
+                if cur.ownership.is_none() {
+                    cur.ownership = info.ownership;
+                }
+                if cur.pv.is_empty() && !info.pv.is_empty() {
+                    cur.pv = info.pv;
                 }
             }
+            return;
         }
+        let key = info.move_gtp.clone();
+        self.moves.insert(key, info);
     }
 
     pub fn candidate_moves(&self, next_player: Color, board_size: BoardSize) -> Vec<CandidateMove> {
@@ -434,7 +431,7 @@ fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, CoreError> {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::io::Write as _;
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(9));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(data)?;
     encoder.finish().map_err(CoreError::from)
 }

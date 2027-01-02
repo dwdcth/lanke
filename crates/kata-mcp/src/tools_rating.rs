@@ -9,7 +9,7 @@ use kata_core::parse_sgf_with_default_ruleset;
 use serde_json::{Value, json};
 
 use crate::error::McpError;
-use crate::protocol::ToolDefinition;
+use crate::protocol::{ToolDefinition, tool_result_json};
 use crate::session::McpGameSession;
 
 pub fn rating_tool_definitions() -> Vec<ToolDefinition> {
@@ -39,17 +39,6 @@ pub fn rating_tool_definitions() -> Vec<ToolDefinition> {
         }),
     });
     defs
-}
-
-fn tool_result_json(summary: &str, payload: &Value) -> Value {
-    json!({
-        "content": [
-            { "type": "text", "text": summary },
-            { "type": "text", "text": serde_json::to_string_pretty(payload).unwrap_or_default() }
-        ],
-        "structuredContent": payload,
-        "isError": false,
-    })
 }
 
 pub fn rating_resource_payload(session: &McpGameSession) -> Value {

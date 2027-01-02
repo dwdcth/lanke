@@ -298,7 +298,9 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             && menu_action_row_danger(ui, IconName::Flag, &tr_key(lang, "resign"), "")
         {
             ui.close_dialog(DLG_MAIN_MENU);
-            ctrl.dispatch(UserAction::Resign);
+            state.modals.pending_confirm =
+                Some(crate::views::modals::tree_zoom::ConfirmAction::Resign);
+            state.modals.request(ModalId::Confirm);
         }
 
         // Section 2: Study & Tools
@@ -397,11 +399,16 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
             &sc(SA::OpenCoachPanel),
         ) {
             ui.close_dialog(DLG_MAIN_MENU);
-            state.set_info_tab_index(2);
-            state.modals.request(ModalId::CoachPanel);
+            let studio_visible = state.zen_mode == 0 && ui.window_size().0 >= 1020.0;
+            if studio_visible {
+                state.set_info_tab_index(2);
+            } else {
+                state.set_info_tab_index(2);
+                state.modals.request(ModalId::CoachPanel);
+            }
         }
 
-        // Section 3: Settings & Logs
+        // Section 3: Settings & Shortcuts (full dialog set lives in top-bar [Settings ▾])
         ui.separator();
         section_title(ui, &tr_ui(lang, "menu:sec_settings"));
         if menu_action_row(
@@ -415,62 +422,12 @@ fn actions_section(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiS
         }
         if menu_action_row(
             ui,
-            IconName::Cpu,
-            &tr_key(lang, "menu:aisettings"),
-            &sc(SA::OpenAiSettings),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Ai);
-        }
-        if menu_action_row(
-            ui,
-            IconName::Award,
-            &tr_key(lang, "menu:teachsettings"),
-            &sc(SA::OpenTeacher),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Teacher);
-        }
-        if menu_action_row(
-            ui,
-            IconName::Timer,
-            &tr_key(lang, "menu:clocksettings"),
-            &sc(SA::OpenTimer),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Timer);
-        }
-        if menu_action_row(
-            ui,
-            IconName::MessageSquare,
-            &tr_ui(lang, "coach:settings_title"),
-            &sc(SA::OpenCoachSettings),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::CoachSettings);
-        }
-        if menu_action_row(
-            ui,
             IconName::Keyboard,
             &tr_ui(lang, "shortcuts:title"),
             &sc(SA::OpenShortcuts),
         ) {
             ui.close_dialog(DLG_MAIN_MENU);
             state.modals.request(ModalId::Shortcuts);
-        }
-        if menu_action_row(ui, IconName::Terminal, &tr_ui(lang, "engine_log:menu"), "") {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::EngineLog);
-        }
-        // M9-10: F9 distributed self-play training entry.
-        if menu_action_row(
-            ui,
-            IconName::Users,
-            &tr_key(lang, "menu:distributed"),
-            &sc(SA::OpenContribute),
-        ) {
-            ui.close_dialog(DLG_MAIN_MENU);
-            state.modals.request(ModalId::Contribute);
         }
         if menu_action_row(ui, IconName::Sparkle, &tr_ui(lang, "onboarding:menu"), "") {
             ui.close_dialog(DLG_MAIN_MENU);

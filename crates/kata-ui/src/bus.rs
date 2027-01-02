@@ -97,6 +97,7 @@ pub enum AppMsg {
         report: Option<kata_db::MergeBundledReport>,
         error: Option<String>,
     },
+    DbStyleCalibrated(Result<(), String>),
     TranslationFinished {
         epoch: u64,
         game_gen: u64,

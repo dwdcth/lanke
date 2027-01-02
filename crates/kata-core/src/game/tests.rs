@@ -1434,3 +1434,30 @@ fn non_square_rotate_cw90_bijective_and_malformed_ar_count() {
     assert_eq!(g.tree.node(n1).get_property("TB"), Some(orig_tb.as_str()));
     assert_eq!(g.tree.node(n1).get_property("TW"), Some(orig_tw.as_str()));
 }
+
+#[test]
+fn board_cache_evicts_oldest_half_instead_of_clearing_all() {
+    let mut g = Game::new(BoardSize::square(19), 7.5, Ruleset::Chinese, 0);
+    let mut nodes = Vec::new();
+    let mut color = Color::Black;
+    let mut idx = 0usize;
+    while nodes.len() < 265 {
+        let x = (idx % 19) as u8;
+        let y = (idx / 19) as u8;
+        idx += 1;
+        let nid = g.play(Move::play(color, x, y), true).unwrap();
+        nodes.push(nid);
+        color = color.opponent();
+    }
+    assert!(
+        g.board_cache.len() > 100,
+        "LRU eviction must retain recent snapshots instead of flushing to 2, got {}",
+        g.board_cache.len()
+    );
+    assert!(g.board_cache.contains_key(&g.tree.root));
+    assert!(g.board_cache.contains_key(&g.current));
+    assert!(
+        g.board_cache.contains_key(&nodes[nodes.len() - 10]),
+        "recent moves should remain cached"
+    );
+}

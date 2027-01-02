@@ -458,15 +458,21 @@ impl BoardViewModel {
                 ownership: None,
             });
         }
-        if ctrl.show_move_numbers {
-            apply_move_numbers(game, node_id, ctrl.move_number_mode, &mut stones);
-        }
-        // Build O(1) coordinate index once for eval dots, dead marks, ownership & loss backfill.
+        // Build O(1) coordinate index once for move numbers, eval dots, dead marks, ownership & loss backfill.
         let stone_idx: std::collections::HashMap<Coord, usize> = stones
             .iter()
             .enumerate()
             .map(|(i, s)| (s.coord, i))
             .collect();
+        if ctrl.show_move_numbers {
+            apply_move_numbers_indexed(
+                game,
+                node_id,
+                ctrl.move_number_mode,
+                &mut stones,
+                &stone_idx,
+            );
+        }
         // Eval dots on the last N real moves (per trainer config). The dot
         // radius uses the REALIZED loss: the penalty observed at the next move
         // actually played (badukpan.py:652-657), 1.0 for the current leaf.
@@ -1066,6 +1072,21 @@ pub(crate) fn apply_move_numbers(
     mode: crate::actions::MoveNumberMode,
     stones: &mut [StoneView],
 ) {
+    let stone_idx: std::collections::HashMap<Coord, usize> = stones
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.coord, i))
+        .collect();
+    apply_move_numbers_indexed(game, node_id, mode, stones, &stone_idx);
+}
+
+fn apply_move_numbers_indexed(
+    game: &kata_core::Game,
+    node_id: NodeId,
+    mode: crate::actions::MoveNumberMode,
+    stones: &mut [StoneView],
+    stone_idx: &std::collections::HashMap<Coord, usize>,
+) {
     let path = game.tree.nodes_from_root(node_id);
     let mut reset_idx = 0usize;
     let mut reset_val = 1u32;
@@ -1117,8 +1138,8 @@ pub(crate) fn apply_move_numbers(
                 }
                 // Renumber starting from 1 at the branch point itself.
                 for (stone_num_idx, (coord, _)) in numbered.iter().skip(skip_n).enumerate() {
-                    if let Some(stone) = stones.iter_mut().find(|s| s.coord == *coord) {
-                        stone.number = Some((stone_num_idx + 1) as u32);
+                    if let Some(&si) = stone_idx.get(coord) {
+                        stones[si].number = Some((stone_num_idx + 1) as u32);
                     }
                 }
                 return;
@@ -1127,8 +1148,8 @@ pub(crate) fn apply_move_numbers(
         }
     };
     for (coord, num) in numbered.into_iter().skip(start) {
-        if let Some(stone) = stones.iter_mut().find(|s| s.coord == coord) {
-            stone.number = Some(num);
+        if let Some(&si) = stone_idx.get(&coord) {
+            stones[si].number = Some(num);
         }
     }
 }

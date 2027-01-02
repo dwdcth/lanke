@@ -88,6 +88,8 @@ pub struct BoardInteraction {
     edit_stroke_consumed_click: bool,
     /// Candidate whose PV is currently previewed.
     pub hover_pv_target: Option<Coord>,
+    /// Candidate hovered inside the Studio candidates table (fallback PV preview).
+    pub table_hover_pv: Option<Coord>,
     /// Last single click on an occupied stone (M8-37: fills the Info panel;
     /// double-click still jumps to the parent node).
     pub stone_click: Option<Coord>,
@@ -105,8 +107,9 @@ pub struct BoardInteraction {
     /// current node are "superseded" by the parent-best PV preview and get
     /// the upstream tan disc (badukpan.py `draw_pv` hide-node loop).
     pv_hide_from: Option<NodeId>,
-    /// Cached coords of the superseded path (refreshed in `declare`).
+    /// Cached coords of the superseded path (refreshed only when key changes).
     pv_hide_coords: Vec<Coord>,
+    pv_hide_key: Option<(NodeId, NodeId, u64)>,
 }
 
 /// Frame timestamp source for double clicks (ms since process start).
@@ -209,19 +212,25 @@ pub fn declare(
         interaction.pv_anchor = None;
         interaction.pv_hide_from = None;
         interaction.pv_hide_coords.clear();
+        interaction.pv_hide_key = None;
     } else if let Some(from) = interaction.pv_hide_from {
-        // Keep the superseded-path coords in sync with the current node.
-        let path = ctrl.game.tree.nodes_from_root(ctrl.game.current);
-        match path.iter().position(|&n| n == from) {
-            Some(at) => {
-                interaction.pv_hide_coords = path[at..]
-                    .iter()
-                    .filter_map(|&n| ctrl.game.tree.node(n).primary_move().and_then(|m| m.coords))
-                    .collect();
-            }
-            None => {
-                interaction.pv_hide_from = None;
-                interaction.pv_hide_coords.clear();
+        // Keep the superseded-path coords in sync with the current node (cached).
+        let key = (from, ctrl.game.current, ctrl.tree_view_rev);
+        if interaction.pv_hide_key != Some(key) {
+            let path = ctrl.game.tree.nodes_from_root(ctrl.game.current);
+            match path.iter().position(|&n| n == from) {
+                Some(at) => {
+                    interaction.pv_hide_coords = path[at..]
+                        .iter()
+                        .filter_map(|&n| ctrl.game.tree.node(n).primary_move().and_then(|m| m.coords))
+                        .collect();
+                    interaction.pv_hide_key = Some(key);
+                }
+                None => {
+                    interaction.pv_hide_from = None;
+                    interaction.pv_hide_coords.clear();
+                    interaction.pv_hide_key = None;
+                }
             }
         }
     }
@@ -230,6 +239,7 @@ pub fn declare(
     // children of the current node (M8-26: hovering a ghost previews the
     // child move prefixed by its own best continuation,
     // badukpan.py:1033-1036 / on_mouse_pos:150-162). Skipped while PV is pinned.
+    let table_hover_pv = interaction.table_hover_pv.take();
     if !ctrl.pv_locked
         && !ctrl.selecting_roi
         && !ctrl.dojo.board_mode
@@ -240,10 +250,17 @@ pub fn declare(
         let hovered_candidate =
             hover.and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)));
         let hovered_ghost = hover.and_then(|c| vm.ghosts.iter().find(|g| g.coord == c));
-        let hover_pv = match (hovered_candidate, hovered_ghost) {
-            (Some(cand), _) => Some((cand.coord, cand.pv.clone())),
-            (None, Some(ghost)) => Some((Some(ghost.coord), ghost.pv.clone())),
-            (None, None) => None,
+        let table_candidate = if hovered_candidate.is_none() && hovered_ghost.is_none() {
+            table_hover_pv
+                .and_then(|c| vm.candidates.iter().find(|cand| cand.coord == Some(c)))
+        } else {
+            None
+        };
+        let hover_pv = match (hovered_candidate, hovered_ghost, table_candidate) {
+            (Some(cand), _, _) => Some((cand.coord, &cand.pv)),
+            (None, Some(ghost), _) => Some((Some(ghost.coord), &ghost.pv)),
+            (None, None, Some(cand)) => Some((cand.coord, &cand.pv)),
+            (None, None, None) => None,
         };
         match hover_pv {
             Some((target, pv)) => {
@@ -251,7 +268,8 @@ pub fn declare(
                     interaction.hover_pv_target = target;
                     interaction.pv_anchor = target;
                     interaction.pv_hide_from = None;
-                    ctrl.start_pv_animation(pv);
+                    interaction.pv_hide_key = None;
+                    ctrl.start_pv_animation(pv.clone());
                 }
             }
             None => {

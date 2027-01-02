@@ -575,6 +575,29 @@ pub fn playback_bar(
                 if rot_r.clicked() {
                     ctrl.dispatch(UserAction::RotateBoard);
                 }
+                state.popup_menu_open |= ui
+                    .context_menu(&rot_r)
+                    .children(|ui| {
+                        let mut item = ui
+                            .menu_item(tr_ui(lang, "sc:rotate_board"))
+                            .icon(IconName::RotateCcw);
+                        if let Some(s) = crate::shortcuts::resolve_shortcut(&ctrl.config, SA::RotateBoard) {
+                            item = item.shortcut(s);
+                        }
+                        if item.clicked() {
+                            ctrl.dispatch(UserAction::RotateBoard);
+                        }
+                        let mut item180 = ui
+                            .menu_item(tr_ui(lang, "sc:flip_board_180"))
+                            .icon(IconName::ArrowLeftRight);
+                        if let Some(s) = crate::shortcuts::resolve_shortcut(&ctrl.config, SA::FlipBoard180) {
+                            item180 = item180.shortcut(s);
+                        }
+                        if item180.clicked() {
+                            ctrl.dispatch(UserAction::FlipBoard180);
+                        }
+                    })
+                    .is_some();
                 let (mn_label, mn_active) = if !ctrl.show_move_numbers {
                     (tr_ui(lang, "pb:mn_off"), false)
                 } else {
@@ -645,6 +668,21 @@ pub fn playback_bar(
                         ));
                     }
                 }
+                if let Some(parent_id) = ctrl.game.tree.node(ctrl.game.current).parent {
+                    let sibs = ctrl.game.tree.ordered_children(parent_id);
+                    if sibs.len() > 1
+                        && let Some(pos) = sibs.iter().position(|&id| id == ctrl.game.current)
+                        && ui
+                            .button(format!("⎇ {}/{}", pos + 1, sibs.len()))
+                            .small()
+                            .variant(ButtonVariant::Secondary)
+                            .tooltip(tr_ui(lang, "playback:cycle_branch_tip"))
+                            .clicked()
+                    {
+                        let next_sib = sibs[(pos + 1) % sibs.len()];
+                        ctrl.dispatch(UserAction::JumpToNode(next_sib));
+                    }
+                }
                 if ctrl.collection.is_multi() {
                     if ui
                         .button("‹")
@@ -683,7 +721,9 @@ pub fn playback_bar(
                         .response();
                     crate::views::onboarding::tip(ui, &res_r, ctrl, "pb_resign", "");
                     if res_r.clicked() {
-                        ctrl.dispatch(UserAction::Resign);
+                        state.modals.pending_confirm =
+                            Some(crate::views::modals::tree_zoom::ConfirmAction::Resign);
+                        state.modals.request(crate::views::modals::ModalId::Confirm);
                     }
                 }
                 if ctrl.active_board_crop().is_some()

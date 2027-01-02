@@ -252,8 +252,9 @@ pub fn generate_game_report(
         // upstream ai.py:146-151: both engine-agreement counters are gated on
         // the PARENT analysis being complete
         if parent_node.analysis.is_complete() {
+            let played_gtp = mv.to_gtp();
             if let Some(top) = cands.first()
-                && top.info.move_gtp == mv.to_gtp()
+                && top.info.move_gtp == played_gtp
             {
                 player_acc.top_move_matches += 1;
             }
@@ -262,13 +263,13 @@ pub fn generate_game_report(
             // candidates while losing < 0.5 points (CandidateMove keeps
             // upstream's sign convention: points_lost >= 0 marks a loss)
             if cands.iter().any(|c| {
-                c.info.move_gtp == mv.to_gtp()
+                c.info.move_gtp == played_gtp
                     && (c.info.order == 0 || (c.info.order < 3 && c.points_lost < 0.5))
             }) {
                 player_acc.ai_top3_matches += 1;
             }
             if cands.iter().any(|c| {
-                c.info.move_gtp == mv.to_gtp()
+                c.info.move_gtp == played_gtp
                     && (c.info.order == 0 || (c.info.order < 5 && c.points_lost < 0.5))
             }) {
                 player_acc.ai_top5_matches += 1;

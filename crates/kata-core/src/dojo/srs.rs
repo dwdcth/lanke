@@ -24,6 +24,22 @@ impl ReviewRating {
         }
     }
 
+    pub fn label_en(self) -> &'static str {
+        match self {
+            ReviewRating::Again => "Again",
+            ReviewRating::Hard => "Hard",
+            ReviewRating::Good => "Good",
+            ReviewRating::Easy => "Easy",
+        }
+    }
+
+    pub fn label(self, lang: crate::Lang) -> &'static str {
+        match lang {
+            crate::Lang::ZhCn | crate::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
+
     pub fn quality(self) -> u8 {
         match self {
             ReviewRating::Again => 1,

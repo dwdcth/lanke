@@ -21,6 +21,21 @@ impl CampaignKind {
             CampaignKind::ArenaGauntlet => "擂台升降赛",
         }
     }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            CampaignKind::HandicapLadder => "Handicap Ladder",
+            CampaignKind::TenGameMatch => "Ten-Game Match",
+            CampaignKind::ArenaGauntlet => "Arena Gauntlet",
+        }
+    }
+
+    pub fn label(self, lang: crate::Lang) -> &'static str {
+        match lang {
+            crate::Lang::ZhCn | crate::Lang::ZhTw => self.label_zh(),
+            _ => self.label_en(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -295,9 +310,9 @@ pub fn builtin_campaigns() -> Vec<CampaignPreset> {
                     opponent_name_zh: "实地守擂者".into(),
                     opponent_name_en: "Territory Style".into(),
                     opponent_rating: 1700.0,
-                    ai_strategy: "ai:p:rank".into(),
-                    ai_kyu_rank: Some(3.0),
-                    human_style_profile: Some("rank_3k".into()),
+                    ai_strategy: "ai:p:territory".into(),
+                    ai_kyu_rank: None,
+                    human_style_profile: None,
                     handicap: 0,
                     komi: 7.5,
                     wins_needed: 2,
@@ -310,9 +325,9 @@ pub fn builtin_campaigns() -> Vec<CampaignPreset> {
                     opponent_name_zh: "厚势守擂者".into(),
                     opponent_name_en: "Influence Style".into(),
                     opponent_rating: 1950.0,
-                    ai_strategy: "ai:p:rank".into(),
-                    ai_kyu_rank: Some(0.5),
-                    human_style_profile: Some("rank_1d".into()),
+                    ai_strategy: "ai:p:influence".into(),
+                    ai_kyu_rank: None,
+                    human_style_profile: None,
                     handicap: 0,
                     komi: 7.5,
                     wins_needed: 2,
@@ -325,9 +340,9 @@ pub fn builtin_campaigns() -> Vec<CampaignPreset> {
                     opponent_name_zh: "力战守擂者".into(),
                     opponent_name_en: "Fighting Style".into(),
                     opponent_rating: 2200.0,
-                    ai_strategy: "ai:p:rank".into(),
-                    ai_kyu_rank: Some(-2.0),
-                    human_style_profile: Some("proyear_1990".into()),
+                    ai_strategy: "ai:p:local".into(),
+                    ai_kyu_rank: None,
+                    human_style_profile: None,
                     handicap: 0,
                     komi: 7.5,
                     wins_needed: 2,
@@ -340,7 +355,7 @@ pub fn builtin_campaigns() -> Vec<CampaignPreset> {
                     opponent_name_zh: "均衡守擂者".into(),
                     opponent_name_en: "Balanced Style".into(),
                     opponent_rating: 2500.0,
-                    ai_strategy: "ai:p:rank".into(),
+                    ai_strategy: "ai:human".into(),
                     ai_kyu_rank: Some(-5.0),
                     human_style_profile: Some("proyear_2020".into()),
                     handicap: 0,

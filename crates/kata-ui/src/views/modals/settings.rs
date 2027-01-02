@@ -34,6 +34,8 @@ pub const FD_MODEL: &str = "eng-model";
 pub const FD_HUMAN_MODEL: &str = "eng-human";
 pub const FD_CONFIG: &str = "eng-config";
 
+type PathProbeCache = Option<((String, Lang, bool), (String, bool))>;
+
 /// Engine settings draft (with one-shot autofill guards).
 #[derive(Debug, Clone, Default)]
 pub struct EngineDraft {
@@ -68,6 +70,12 @@ pub struct EngineDraft {
     pub debug_level: i32,
     pub selected_profile_id: String,
     pub profile_name_draft: String,
+    /// Cached filesystem probe results `(key_str, lang, dl_running) -> (label, found)`.
+    cached_kg_status: PathProbeCache,
+    cached_model_status: PathProbeCache,
+    cached_human_status: PathProbeCache,
+    cached_cfg_status: PathProbeCache,
+    cached_sel_model_exists: Option<((String, bool), bool)>,
 }
 
 /// AI settings draft: selected strategy + param values keyed `"{strategy}/{param}"`.
@@ -957,10 +965,19 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                     _ => {
                         // The local tab packs 4 path rows, 2 candidate dropdowns,
                         // optional GPU accel tip, and the download card: cap the
-                        // scroll body so the Save & Restart footer stays visible on 800px screens.
-                        let body_max_h = super::dialog_scroll_max_h(ui, 310.0, 260.0);
+                        // scroll body so the Save & Restart footer stays visible even at 640x560.
+                        let body_max_h = super::dialog_scroll_max_h(ui, 290.0, 340.0);
                         ui.scroll().w_fill().max_h(body_max_h).gap(8).children(|ui| {
-                            let kg_status = katago_path_status(&draft.katago, lang);
+                            let kg_key = (draft.katago.clone(), lang, dl.running);
+                            if draft.cached_kg_status.as_ref().map(|(k, _)| k) != Some(&kg_key) {
+                                let res = katago_path_status(&draft.katago, lang);
+                                draft.cached_kg_status = Some((kg_key, res));
+                            }
+                            let kg_status = draft
+                                .cached_kg_status
+                                .as_ref()
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "katago_bin"),
@@ -970,11 +987,22 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &kg_status,
                                 lang,
                             );
-                            let model_status = file_path_status(
-                                &draft.model,
-                                || kata_engine::local::resolve_default_model(""),
-                                lang,
-                            );
+                            let model_key = (draft.model.clone(), lang, dl.running);
+                            if draft.cached_model_status.as_ref().map(|(k, _)| k)
+                                != Some(&model_key)
+                            {
+                                let res = file_path_status(
+                                    &draft.model,
+                                    || kata_engine::local::resolve_default_model(""),
+                                    lang,
+                                );
+                                draft.cached_model_status = Some((model_key, res));
+                            }
+                            let model_status = draft
+                                .cached_model_status
+                                .as_ref()
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "model"),
@@ -984,11 +1012,22 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &model_status,
                                 lang,
                             );
-                            let human_status = file_path_status(
-                                &draft.human_model,
-                                || kata_engine::local::resolve_default_human_model(""),
-                                lang,
-                            );
+                            let human_key = (draft.human_model.clone(), lang, dl.running);
+                            if draft.cached_human_status.as_ref().map(|(k, _)| k)
+                                != Some(&human_key)
+                            {
+                                let res = file_path_status(
+                                    &draft.human_model,
+                                    || kata_engine::local::resolve_default_human_model(""),
+                                    lang,
+                                );
+                                draft.cached_human_status = Some((human_key, res));
+                            }
+                            let human_status = draft
+                                .cached_human_status
+                                .as_ref()
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "human_model"),
@@ -998,11 +1037,20 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                                 &human_status,
                                 lang,
                             );
-                            let cfg_status = file_path_status(
-                                &draft.config_path,
-                                || kata_engine::local::resolve_default_config(""),
-                                lang,
-                            );
+                            let cfg_key = (draft.config_path.clone(), lang, dl.running);
+                            if draft.cached_cfg_status.as_ref().map(|(k, _)| k) != Some(&cfg_key) {
+                                let res = file_path_status(
+                                    &draft.config_path,
+                                    || kata_engine::local::resolve_default_config(""),
+                                    lang,
+                                );
+                                draft.cached_cfg_status = Some((cfg_key, res));
+                            }
+                            let cfg_status = draft
+                                .cached_cfg_status
+                                .as_ref()
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
                             submit_save |= path_row(
                                 ui,
                                 &tr_ui(lang, "config_file"),
@@ -1058,9 +1106,19 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                             }
                             let selected_asset = model_asset_by_id(&dl.selected_model_id)
                                 .unwrap_or(&MODEL_CATALOG[0]);
-                            let selected_model_exists = kata_engine::local::lanke_data_dir()
-                                .join(selected_asset.filename)
-                                .is_file();
+                            let sel_key = (selected_asset.filename.to_string(), dl.running);
+                            if draft.cached_sel_model_exists.as_ref().map(|(k, _)| k)
+                                != Some(&sel_key)
+                            {
+                                let exists = kata_engine::local::lanke_data_dir()
+                                    .join(selected_asset.filename)
+                                    .is_file();
+                                draft.cached_sel_model_exists = Some((sel_key, exists));
+                            }
+                            let selected_model_exists = draft
+                                .cached_sel_model_exists
+                                .as_ref()
+                                .is_some_and(|(_, v)| *v);
                             let model_options: Vec<(String, String)> = MODEL_CATALOG
                                 .iter()
                                 .map(|m| (m.id.to_string(), format_model_label(m, lang)))
@@ -1294,57 +1352,59 @@ fn engine_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
                         });
                     }
                 }
-                ui.separator();
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_visits"))
-                        .selectable()
-                        .text_sm()
-                        .w(lw)
-                        .tooltip(tr_ui(lang, "settings:max_visits_tip"));
-                    let mut visits = draft.visits as i64;
-                    ui.number_input(&mut visits, 1..=1_000_000)
-                        .w_fill()
-                        .tooltip(tr_ui(lang, "settings:max_visits_tip"));
-                    draft.visits = visits.clamp(1, 1_000_000) as u32;
-                });
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "fast_visits"))
-                        .selectable()
-                        .text_sm()
-                        .w(lw)
-                        .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
-                    let mut fast = draft.fast_visits as i64;
-                    ui.number_input(&mut fast, 1..=100_000)
-                        .w_fill()
-                        .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
-                    draft.fast_visits = fast.clamp(1, 100_000) as u32;
-                });
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "max_time_s"))
-                        .selectable()
-                        .text_sm()
-                        .w(lw)
-                        .tooltip(tr_ui(lang, "settings:max_time_tip"));
-                    let mut max_time = draft.max_time as f32;
-                    ui.number_input(&mut max_time, 1.0..=600.0)
-                        .decimals(1)
-                        .w_fill()
-                        .tooltip(tr_ui(lang, "settings:max_time_tip"));
-                    draft.max_time = max_time as f64;
-                });
-                ui.row().gap(8).w_fill().items_center().children(|ui| {
-                    ui.text(tr_ui(lang, "wide_root_noise"))
-                        .selectable()
-                        .text_sm()
-                        .w(lw)
-                        .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
-                    let mut noise = draft.wide_root_noise as f32;
-                    ui.number_input(&mut noise, 0.0..=1.0)
-                        .decimals(3)
-                        .w_fill()
-                        .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
-                    draft.wide_root_noise = noise as f64;
-                });
+                if draft.backend != 3 {
+                    ui.separator();
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "max_visits"))
+                            .selectable()
+                            .text_sm()
+                            .w(lw)
+                            .tooltip(tr_ui(lang, "settings:max_visits_tip"));
+                        let mut visits = draft.visits as i64;
+                        ui.number_input(&mut visits, 1..=1_000_000)
+                            .w_fill()
+                            .tooltip(tr_ui(lang, "settings:max_visits_tip"));
+                        draft.visits = visits.clamp(1, 1_000_000) as u32;
+                    });
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "fast_visits"))
+                            .selectable()
+                            .text_sm()
+                            .w(lw)
+                            .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
+                        let mut fast = draft.fast_visits as i64;
+                        ui.number_input(&mut fast, 1..=100_000)
+                            .w_fill()
+                            .tooltip(tr_ui(lang, "settings:fast_visits_tip"));
+                        draft.fast_visits = fast.clamp(1, 100_000) as u32;
+                    });
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "max_time_s"))
+                            .selectable()
+                            .text_sm()
+                            .w(lw)
+                            .tooltip(tr_ui(lang, "settings:max_time_tip"));
+                        let mut max_time = draft.max_time as f32;
+                        ui.number_input(&mut max_time, 1.0..=600.0)
+                            .decimals(1)
+                            .w_fill()
+                            .tooltip(tr_ui(lang, "settings:max_time_tip"));
+                        draft.max_time = max_time as f64;
+                    });
+                    ui.row().gap(8).w_fill().items_center().children(|ui| {
+                        ui.text(tr_ui(lang, "wide_root_noise"))
+                            .selectable()
+                            .text_sm()
+                            .w(lw)
+                            .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
+                        let mut noise = draft.wide_root_noise as f32;
+                        ui.number_input(&mut noise, 0.0..=1.0)
+                            .decimals(3)
+                            .w_fill()
+                            .tooltip(tr_ui(lang, "settings:wide_root_noise_tip"));
+                        draft.wide_root_noise = noise as f64;
+                    });
+                }
                 ui.row().gap(8).w_fill().items_center().children(|ui| {
                     if ui
                         .button(tr_ui(lang, "auto_detect"))
@@ -1790,7 +1850,8 @@ fn teacher_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSt
         .children(|ui| {
             let draft = &mut state.modals.settings.teacher;
             ui.column().gap(10).w_fill().children(|ui| {
-                ui.scroll().w_fill().h(480.0).pr(10).gap(6).children(|ui| {
+                let body_max_h = super::dialog_scroll_max_h(ui, 480.0, 175.0);
+                ui.scroll().w_fill().max_h(body_max_h).pr(10).gap(6).children(|ui| {
                     ui.text(tr_ui(lang, "eval_thresholds_hdr")).selectable()
                         .text_sm()
                         .font_semibold();

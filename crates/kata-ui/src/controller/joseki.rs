@@ -32,6 +32,12 @@ pub struct JosekiControllerState {
     pub downloading_pack: bool,
     pub pack_status: Option<String>,
     pub last_error: Option<String>,
+    /// Persistent cross-filter selections for Joseki catalog entries.
+    pub selected_catalog_keys: std::collections::BTreeSet<String>,
+}
+
+pub fn joseki_catalog_key(e: &kata_core::JosekiOpeningEntry) -> String {
+    format!("{}::{}", e.family, e.label)
 }
 
 impl Default for JosekiControllerState {
@@ -55,6 +61,7 @@ impl Default for JosekiControllerState {
             downloading_pack: false,
             pack_status: None,
             last_error: None,
+            selected_catalog_keys: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -76,7 +83,11 @@ impl AppController {
             self.joseki.last_refresh_key = Some(key);
         }
         let win = self.config.joseki.corner_window_size;
-        self.joseki.matches = self.joseki.index.lookup_corners(&self.game.board, win);
+        self.joseki.matches = self.joseki.index.lookup_corners_for_player(
+            &self.game.board,
+            win,
+            Some(self.game.next_player()),
+        );
     }
 
     pub(crate) fn load_joseki_sgf(&mut self, path: &Path) {
@@ -103,13 +114,22 @@ impl AppController {
         if self.joseki.downloading_pack {
             return;
         }
+        let lang = self.config.general.parsed_lang();
         if kata_engine::resource_pack_by_id(&pack_id).is_none() {
-            self.joseki.last_error = Some(format!("未知定式资源包: {pack_id}"));
+            self.joseki.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("未知定式资源包: {pack_id}"),
+                &format!("Unknown joseki pack: {pack_id}"),
+            ));
             return;
         }
         self.joseki.downloading_pack = true;
         self.joseki.pending_pack_download = Some(pack_id);
-        self.joseki.pack_status = Some("正在下载定式库（自动识别国内镜像）…".into());
+        self.joseki.pack_status = Some(crate::i18n::tr_bi(
+            lang,
+            "正在下载定式库（自动识别国内镜像）…",
+            "Downloading joseki pack (auto-selecting fastest mirror)…",
+        ));
         self.joseki.last_error = None;
     }
 
@@ -118,7 +138,12 @@ impl AppController {
         match res {
             Ok(path) => {
                 self.load_joseki_sgf(&path);
-                self.joseki.pack_status = Some(format!("已下载并导入：{}", path.display()));
+                let lang = self.config.general.parsed_lang();
+                self.joseki.pack_status = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("已下载并导入：{}", path.display()),
+                    &format!("Downloaded and imported: {}", path.display()),
+                ));
             }
             Err(e) => {
                 self.joseki.pack_status = None;
@@ -139,7 +164,12 @@ impl AppController {
             return;
         }
         if !self.ensure_engine() {
-            self.joseki.last_error = Some("引擎未启动，无法进行定式 AI 体检".into());
+            let lang = self.config.general.parsed_lang();
+            self.joseki.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                "引擎未启动，无法进行定式 AI 体检",
+                "Engine stopped; cannot run joseki AI health check",
+            ));
             return;
         }
         let Some(engine) = self.engine.clone() else {
@@ -267,7 +297,12 @@ impl AppController {
             self.joseki.drill_feedback.clear();
             self.joseki.drill_hint_coord = None;
             if let Err(e) = self.game.enter_draft() {
-                self.joseki.last_error = Some(format!("无法进入隔离研究模式: {e}"));
+                let lang = self.config.general.parsed_lang();
+                self.joseki.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("无法进入隔离研究模式: {e}"),
+                    &format!("Failed to enter isolated study mode: {e}"),
+                ));
                 return;
             }
             self.joseki.explore_entered_draft = true;
@@ -521,5 +556,50 @@ impl AppController {
         }
         self.play_intersection(coord);
         self.refresh_joseki();
+    }
+
+    pub(crate) fn batch_export_joseki_catalog(
+        &mut self,
+        keys: &[String],
+        path: &std::path::Path,
+        as_zip: bool,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        let key_set: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let size = self.game.tree.board_size;
+        let catalog = self.joseki.index.opening_catalog(size);
+        let mut items = Vec::new();
+        for entry in catalog {
+            let k = joseki_catalog_key(&entry);
+            if key_set.contains(k.as_str()) {
+                let name = if entry.label.is_empty() || entry.label == entry.family {
+                    format!("{}.sgf", entry.family)
+                } else {
+                    format!("{}_{}.sgf", entry.family, entry.label)
+                };
+                items.push((name, entry.to_sgf(size).into_bytes()));
+            }
+        }
+        if items.is_empty() {
+            self.set_status_bi("未找到所选定式条目", "No matching joseki entries found");
+            return;
+        }
+        let res = if as_zip {
+            kata_db::export_sgf_bundle_zip(&items, path)
+        } else {
+            kata_db::export_sgf_bundle_dir(&items, path)
+        };
+        match res {
+            Ok(n) => self.set_status_bi(
+                format!("已批量导出 {n} 条定式：{}", path.display()),
+                format!("Exported {n} joseki pattern(s): {}", path.display()),
+            ),
+            Err(e) => {
+                self.joseki.last_error = Some(e.to_string());
+                self.set_status_bi(format!("批量导出失败: {e}"), format!("Batch export failed: {e}"));
+            }
+        }
     }
 }

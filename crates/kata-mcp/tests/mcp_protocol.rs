@@ -73,8 +73,8 @@ fn stdio_handshake_tools_and_resources_catalog() {
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "lanke-mcp");
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
-    // 14 original + 9 Wave A coach/records + 4 Wave B learning + 2 Wave C rating/OGS read-only tools.
-    assert_eq!(tools.len(), if cfg!(feature = "ogs") { 29 } else { 28 });
+    // 14 original + 9 Wave A coach/records + 6 Wave B/Batch 3 learning + 2 Wave C rating/OGS read-only tools.
+    assert_eq!(tools.len(), if cfg!(feature = "ogs") { 31 } else { 30 });
     for t in tools {
         assert!(t["name"].is_string());
         assert!(t["inputSchema"].is_object());

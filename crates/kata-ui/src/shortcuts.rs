@@ -102,8 +102,12 @@ pub enum ShortcutAction {
     TogglePvLock,
     ResetAnalysis,
     ToggleInsertMode,
+    ToggleEditMode,
+    ToggleGuessMode,
+    JumpToMoveNumber,
     SelfplayToEnd,
     RotateBoard,
+    FlipBoard180,
     ToggleDraftMode,
     ProgressiveHint,
     OverlayChildren,
@@ -193,8 +197,12 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec { action: ShortcutAction::TogglePvLock, id: "toggle_pv_lock", category: ShortcutCategory::Analysis, label_key: "sc:toggle_pv_lock", default_binding: "v" },
     ShortcutSpec { action: ShortcutAction::ResetAnalysis, id: "reset_analysis", category: ShortcutCategory::Analysis, label_key: "sc:reset_analysis", default_binding: "mod-h" },
     ShortcutSpec { action: ShortcutAction::ToggleInsertMode, id: "toggle_insert", category: ShortcutCategory::Analysis, label_key: "sc:toggle_insert", default_binding: "i" },
+    ShortcutSpec { action: ShortcutAction::ToggleEditMode, id: "toggle_edit_mode", category: ShortcutCategory::Analysis, label_key: "sc:toggle_edit_mode", default_binding: "mod-e" },
+    ShortcutSpec { action: ShortcutAction::ToggleGuessMode, id: "toggle_guess_mode", category: ShortcutCategory::Analysis, label_key: "sc:toggle_guess_mode", default_binding: "shift-q" },
+    ShortcutSpec { action: ShortcutAction::JumpToMoveNumber, id: "jump_to_move", category: ShortcutCategory::Navigation, label_key: "sc:jump_to_move", default_binding: "mod-shift-g" },
     ShortcutSpec { action: ShortcutAction::SelfplayToEnd, id: "selfplay_end", category: ShortcutCategory::Analysis, label_key: "sc:selfplay_end", default_binding: "l" },
     ShortcutSpec { action: ShortcutAction::RotateBoard, id: "rotate_board", category: ShortcutCategory::Analysis, label_key: "sc:rotate_board", default_binding: "o" },
+    ShortcutSpec { action: ShortcutAction::FlipBoard180, id: "flip_board_180", category: ShortcutCategory::Analysis, label_key: "sc:flip_board_180", default_binding: "shift-f" },
     ShortcutSpec { action: ShortcutAction::ToggleDraftMode, id: "toggle_draft", category: ShortcutCategory::Analysis, label_key: "sc:toggle_draft", default_binding: "shift-t" },
     ShortcutSpec { action: ShortcutAction::ProgressiveHint, id: "progressive_hint", category: ShortcutCategory::Analysis, label_key: "sc:progressive_hint", default_binding: "h" },
     ShortcutSpec { action: ShortcutAction::OverlayChildren, id: "overlay_children", category: ShortcutCategory::Analysis, label_key: "sc:overlay_children", default_binding: "q" },
@@ -474,7 +482,10 @@ pub fn handle(
     }
     let shift = ui.input().shift;
     let command = ui.input().command;
-    // P1-12: clone only the tiny shortcuts map instead of the entire Config struct every frame.
+    // Fast path: when no key event occurred this frame, skip cloning & ~60 Shortcut::parse calls.
+    if ui.input().keys.is_empty() && !ui.input().pressed {
+        return;
+    }
     let cfg = ctrl.config.shortcuts.clone();
 
     // --- Zen mode (configurable key + upstream `/~ fallback) ---------------
@@ -704,6 +715,24 @@ pub fn handle(
     }
     if triggered(ui, &cfg, ShortcutAction::RotateBoard) {
         ctrl.dispatch(UserAction::RotateBoard);
+    }
+    if triggered(ui, &cfg, ShortcutAction::FlipBoard180) {
+        ctrl.dispatch(UserAction::FlipBoard180);
+    }
+    if triggered(ui, &cfg, ShortcutAction::ToggleEditMode) {
+        ctrl.dispatch(UserAction::ToggleEditMode);
+    }
+    if triggered(ui, &cfg, ShortcutAction::ToggleGuessMode) {
+        if ctrl.guess.active {
+            ctrl.dispatch(UserAction::StopGuessMode);
+        } else {
+            ctrl.dispatch(UserAction::StartGuessMode(ctrl.guess.side));
+        }
+    }
+    if triggered(ui, &cfg, ShortcutAction::JumpToMoveNumber) {
+        state.move_jump_editing = true;
+        let cur_depth = ctrl.game.tree.node(ctrl.game.current).depth;
+        state.move_jump_draft = cur_depth.to_string();
     }
     if triggered(ui, &cfg, ShortcutAction::ToggleDraftMode) {
         ctrl.dispatch(UserAction::ToggleDraftMode);

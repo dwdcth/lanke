@@ -20,7 +20,11 @@ const STEP_Y: f32 = 28.0;
 const PAD: f32 = 20.0;
 
 type MoveTreeCacheKey = (u64, NodeId, u64, u64, usize, bool);
-type MoveTreeCache = (MoveTreeCacheKey, std::sync::Arc<MoveTreeViewModel>);
+type MoveTreeCache = (
+    MoveTreeCacheKey,
+    std::sync::Arc<MoveTreeViewModel>,
+    std::sync::Arc<Vec<NodeDot>>,
+);
 
 /// UI-local state for the tree strip.
 #[derive(Default)]
@@ -33,7 +37,10 @@ pub struct MoveTreeState {
     menu_node: Option<NodeId>,
     /// True during frames when the tree context menu is open (blocks Escape leak).
     pub context_menu_open: bool,
-    /// Memoized tree view model keyed by `(game_gen, current, tree_analysis_rev, tree_view_rev, nodes_len)`.
+    /// Last known horizontal scroll offset & viewport width for culling.
+    last_scroll_x: f32,
+    last_view_w: f32,
+    /// Memoized tree view model + precomputed layout dots.
     cached_vm: Option<MoveTreeCache>,
 }
 
@@ -51,7 +58,7 @@ impl MoveTreeState {
             ctrl.game.tree.nodes.len(),
             ctrl.guess.active,
         );
-        if let Some((cached_key, vm)) = &self.cached_vm
+        if let Some((cached_key, vm, _)) = &self.cached_vm
             && *cached_key == key
         {
             return std::sync::Arc::clone(vm);
@@ -60,8 +67,22 @@ impl MoveTreeState {
             ctrl,
             annotations,
         ));
-        self.cached_vm = Some((key, std::sync::Arc::clone(&built)));
+        let dots = std::sync::Arc::new(layout_scaled(&built, PAD, STEP_X, STEP_Y, STONE));
+        self.cached_vm = Some((key, std::sync::Arc::clone(&built), dots));
         built
+    }
+
+    fn cached_dots_for(
+        &self,
+        vm: &MoveTreeViewModel,
+    ) -> std::sync::Arc<Vec<NodeDot>> {
+        if let Some((_, cached_vm, dots)) = &self.cached_vm
+            && cached_vm.nodes.len() == vm.nodes.len()
+            && cached_vm.current == vm.current
+        {
+            return std::sync::Arc::clone(dots);
+        }
+        std::sync::Arc::new(layout_scaled(vm, PAD, STEP_X, STEP_Y, STONE))
     }
 
     pub fn menu_node(&self) -> Option<NodeId> {
@@ -154,6 +175,18 @@ pub fn declare_arc(
             }
         });
 
+        let dots = state.cached_dots_for(&vm);
+        let auto_scroll_pending = state.last_scrolled != Some(vm.current);
+        let cull_min_x = if state.last_view_w > 1.0 && !auto_scroll_pending {
+            state.last_scroll_x - STEP_X * 2.0
+        } else {
+            f32::NEG_INFINITY
+        };
+        let cull_max_x = if state.last_view_w > 1.0 && !auto_scroll_pending {
+            state.last_scroll_x + state.last_view_w + STEP_X * 2.0
+        } else {
+            f32::INFINITY
+        };
         let (_, canvas_resp) = ui
             .scroll()
             .flex_row()
@@ -161,13 +194,24 @@ pub fn declare_arc(
             .h(content_h)
             .children_with_response(|ui| {
                 let vm_paint = std::sync::Arc::clone(&vm);
+                let dots_paint = std::sync::Arc::clone(&dots);
                 ui.canvas(Sizing::Fixed(content_w), content_h as u32)
                     .track_pointer()
                     .paint(move |p| {
-                        let dots = layout_scaled(&vm_paint, PAD, STEP_X, STEP_Y, STONE);
-                        paint_tree_scaled(&vm_paint, &dots, STONE, p);
+                        paint_tree_scaled_culled(
+                            &vm_paint,
+                            &dots_paint,
+                            STONE,
+                            cull_min_x,
+                            cull_max_x,
+                            p,
+                        );
                     });
             });
+
+        let ox_now = ui.scroll_offset(&canvas_resp);
+        state.last_scroll_x = ox_now;
+        state.last_view_w = canvas_resp.rect().w;
 
         // Click a node to jump. `flex_row()` single-axis horizontal scroll stores its offset in
         // `ui.scroll_offset(&canvas_resp)` (not `scroll_offset_x`).
@@ -175,9 +219,7 @@ pub fn declare_arc(
             && let Some((px, py)) = ui.pointer()
         {
             let rect = canvas_resp.rect();
-            let ox = ui.scroll_offset(&canvas_resp);
-            let (lx, ly) = (px - rect.x + ox, py - rect.y);
-            let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
+            let (lx, ly) = (px - rect.x + ox_now, py - rect.y);
             if let Some(dot) = hit_scaled(&dots, lx, ly)
                 && dot.node != ctrl.game.current
             {
@@ -190,9 +232,7 @@ pub fn declare_arc(
             && let Some((px, py)) = ui.pointer()
         {
             let rect = canvas_resp.rect();
-            let ox = ui.scroll_offset(&canvas_resp);
-            let dots = layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE);
-            state.menu_node = hit_scaled(&dots, px - rect.x + ox, py - rect.y).map(|d| d.node);
+            state.menu_node = hit_scaled(&dots, px - rect.x + ox_now, py - rect.y).map(|d| d.node);
         }
         if let Some(node) = state.menu_node {
             state.context_menu_open |= ui.context_menu(&canvas_resp).children(|ui| {
@@ -242,11 +282,12 @@ pub fn declare_arc(
         let view_w = canvas_resp.rect().w;
         if view_w > 1.0
             && state.last_scrolled != Some(vm.current)
-            && let Some((x, _)) =
-                dot_position(&layout_scaled(&vm, PAD, STEP_X, STEP_Y, STONE), vm.current)
+            && let Some((x, _)) = dot_position(&dots, vm.current)
         {
             state.last_scrolled = Some(vm.current);
-            ui.set_scroll_offset(&canvas_resp, (x - view_w * 0.65).max(0.0));
+            let target_x = (x - view_w * 0.65).max(0.0);
+            state.last_scroll_x = target_x;
+            ui.set_scroll_offset(&canvas_resp, target_x);
         }
         if canvas_resp.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
@@ -265,6 +306,17 @@ pub fn paint_tree_scaled(
     vm: &MoveTreeViewModel,
     dots: &[NodeDot],
     stone: f32,
+    p: &mut cpui::Painter<'_>,
+) {
+    paint_tree_scaled_culled(vm, dots, stone, f32::NEG_INFINITY, f32::INFINITY, p);
+}
+
+pub fn paint_tree_scaled_culled(
+    vm: &MoveTreeViewModel,
+    dots: &[NodeDot],
+    stone: f32,
+    cull_min_x: f32,
+    cull_max_x: f32,
     p: &mut cpui::Painter<'_>,
 ) {
     let t = p.theme();
@@ -299,6 +351,9 @@ pub fn paint_tree_scaled(
         else {
             continue;
         };
+        if px.max(cx) < cull_min_x || px.min(cx) > cull_max_x {
+            continue;
+        }
         let on_active_path = node.is_on_current_path && on_path_set.contains(&parent_id);
         let (color, width) = if on_active_path {
             (success, 2.4)
@@ -321,6 +376,9 @@ pub fn paint_tree_scaled(
     let font_size = (stone * 0.41).clamp(9.0, 13.0);
     let font = Font::ui(font_size).bold();
     for (node, dot) in vm.nodes.iter().zip(dots.iter()) {
+        if dot.x < cull_min_x || dot.x > cull_max_x {
+            continue;
+        }
         let stone_fill = match node.player {
             Some(kata_core::Color::Black) => Color::hex(0x1A1A1E),
             Some(kata_core::Color::White) => Color::hex(0xF4F2EC),

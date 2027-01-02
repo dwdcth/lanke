@@ -82,8 +82,8 @@ fn catalog_is_23_tools_and_7_resources_with_full_backcompat() {
     let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
     assert_eq!(
         names.len(),
-        if cfg!(feature = "ogs") { 29 } else { 28 },
-        "expected 14 legacy + 9 Wave A + 4 Wave B + Wave C tools"
+        if cfg!(feature = "ogs") { 31 } else { 30 },
+        "expected 14 legacy + 9 Wave A + 6 Wave B/Batch 3 + Wave C tools"
     );
     for legacy in LEGACY_TOOLS {
         assert!(names.contains(legacy), "legacy tool {legacy} missing");

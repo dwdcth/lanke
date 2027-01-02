@@ -17,7 +17,7 @@ use super::builtin::{
 };
 use super::symmetry::{
     CornerCanonicalKey, CornerQuadrant, CornerTransform, canonicalize_corner,
-    canonicalize_local_stones,
+    canonicalize_local_stones, extract_corner_local_stones,
 };
 
 /// Classification tag for a joseki continuation branch.
@@ -101,6 +101,29 @@ pub struct JosekiOpeningEntry {
     pub continuation_count: usize,
 }
 
+impl JosekiOpeningEntry {
+    /// Serialize this joseki opening line to a standalone SGF string.
+    pub fn to_sgf(&self, size: BoardSize) -> String {
+        let mut tree = crate::tree::GameTree::new(size, 7.5, crate::Ruleset::Chinese);
+        let title = if self.label.is_empty() || self.label == self.family {
+            self.family.clone()
+        } else {
+            format!("{} · {}", self.family, self.label)
+        };
+        {
+            let root = tree.node_mut(tree.root);
+            root.set_property("GN", &title);
+            root.note = format!("{} ({})", title, self.category.as_str());
+        }
+        let mut cur = tree.root;
+        for &(coord, color) in &self.setup_moves {
+            let mv = Move::play(color, coord.x, coord.y);
+            cur = tree.play_child(cur, mv);
+        }
+        crate::sgf::serialize_sgf(&tree, &crate::sgf::SgfSaveOptions::default())
+    }
+}
+
 /// Joseki dictionary match for one corner of the current board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JosekiMatch {
@@ -173,7 +196,14 @@ impl JosekiIndex {
             .and_then(|s| s.to_str())
             .unwrap_or("custom.sgf")
             .to_string();
-        let license = if text.to_lowercase().contains("kogo") {
+        let header_end = text
+            .char_indices()
+            .take(4096)
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(text.len());
+        let is_kogo = text[..header_end].to_ascii_lowercase().contains("kogo");
+        let license = if is_kogo {
             "Kogo's Joseki Dictionary（非商业社区条款，需保留署名与回链）".into()
         } else {
             "用户导入 SGF 定式库".into()
@@ -182,7 +212,7 @@ impl JosekiIndex {
             name: fname,
             source: path.display().to_string(),
             license,
-            attribution_url: if text.to_lowercase().contains("kogo") {
+            attribution_url: if is_kogo {
                 "https://www.waterfire.us/joseki.htm".into()
             } else {
                 String::new()
@@ -210,11 +240,13 @@ impl JosekiIndex {
     fn index_tree(&mut self, tree: &GameTree) -> usize {
         let size = tree.board_size;
         let mut added = 0usize;
-        type IndexFrame = (NodeId, Option<CornerQuadrant>, Vec<(u8, u8, Color)>, String);
-        // Iterative DFS carrying local corner stones along the path; re-anchors
-        // dynamically when a branch moves to another corner (e.g. multi-corner KJD).
-        let mut stack: Vec<IndexFrame> = vec![(tree.root, None, Vec::new(), String::new())];
-        while let Some((nid, cur_quad, stones, inherited_family)) = stack.pop() {
+        let mut root_board = BoardState::new(size);
+        let _ = root_board.rebuild_from_path(tree, tree.root);
+        type IndexFrame = (NodeId, Option<CornerQuadrant>, BoardState, String);
+        // Iterative DFS carrying a live `BoardState` along the path so captures
+        // (ponnuki, throw-in, ko, Flying Knife) are removed from the canonical key.
+        let mut stack: Vec<IndexFrame> = vec![(tree.root, None, root_board, String::new())];
+        while let Some((nid, cur_quad, board, inherited_family)) = stack.pop() {
             let node = tree.node(nid);
             let comment = node.note.trim().to_string();
             let family = if inherited_family.is_empty()
@@ -225,6 +257,9 @@ impl JosekiIndex {
             } else {
                 inherited_family
             };
+            let stones = cur_quad
+                .map(|q| extract_corner_local_stones(&board, q, self.window))
+                .unwrap_or_default();
             let (key, swap_xy) = canonicalize_local_stones(&stones, self.window, false);
             let mut branches: Vec<StoredBranch> = Vec::new();
             for &cid in &node.children {
@@ -241,20 +276,15 @@ impl JosekiIndex {
                         let first_coord = cnode.placements.iter().find_map(|p| p.coords);
                         let q = cur_quad.or_else(|| first_coord.map(|c| quadrant_for_coord(size, c)));
                         if let Some(q) = q {
-                            let tx = CornerTransform {
-                                quadrant: q,
-                                swap_xy: false,
-                                invert_colors: false,
-                            };
-                            let mut next_stones = stones.clone();
+                            let mut next_board = board.clone();
                             for p in &cnode.placements {
-                                if let Some(pc) = p.coords
-                                    && let Some((px, py)) = tx.from_board(size, pc, self.window)
-                                {
-                                    next_stones.push((px, py, p.player));
-                                }
+                                let _ = next_board.play_move(
+                                    *p,
+                                    &crate::types::Ruleset::Chinese,
+                                    true,
+                                );
                             }
-                            stack.push((cid, Some(q), next_stones, branch_family));
+                            stack.push((cid, Some(q), next_board, branch_family));
                         }
                     }
                     continue;
@@ -320,7 +350,9 @@ impl JosekiIndex {
                     {
                         entry.branches.push(rb);
                     }
-                    stack.push((cid, Some(next_quad), vec![(dx, dy, mv.player)], branch_family));
+                    let mut fresh_board = BoardState::new(size);
+                    let _ = fresh_board.play_move(mv, &crate::types::Ruleset::Chinese, true);
+                    stack.push((cid, Some(next_quad), fresh_board, branch_family));
                 } else {
                     let canonical_local = if swap_xy { (dy, dx) } else { (dx, dy) };
                     branches.push(StoredBranch {
@@ -332,12 +364,12 @@ impl JosekiIndex {
                         cached_score_lead,
                         family: branch_family.clone(),
                     });
-                    let mut next_stones = stones.clone();
-                    next_stones.push((dx, dy, mv.player));
-                    stack.push((cid, Some(next_quad), next_stones, branch_family));
+                    let mut next_board = board.clone();
+                    let _ = next_board.play_move(mv, &crate::types::Ruleset::Chinese, true);
+                    stack.push((cid, Some(next_quad), next_board, branch_family));
                 }
             }
-            if !branches.is_empty() {
+            if !branches.is_empty() && !(cur_quad.is_some() && stones.is_empty()) {
                 let entry = self.entries.entry(key).or_insert_with(|| {
                     added += 1;
                     StoredNode {
@@ -362,18 +394,35 @@ impl JosekiIndex {
 
     /// Look up all four corners of `board` under D4 symmetry and both color frames.
     /// Always normalizes using `self.window` so lookups never silently miss indexed entries.
-    pub fn lookup_corners(&self, board: &BoardState, _window: u8) -> Vec<JosekiMatch> {
+    pub fn lookup_corners(&self, board: &BoardState, window: u8) -> Vec<JosekiMatch> {
+        self.lookup_corners_for_player(board, window, None)
+    }
+
+    /// Look up all four corners, preferring the color frame whose continuation
+    /// branches match `expected_next` (avoids wrong-color matches in antisymmetric shapes).
+    pub fn lookup_corners_for_player(
+        &self,
+        board: &BoardState,
+        _window: u8,
+        expected_next: Option<Color>,
+    ) -> Vec<JosekiMatch> {
         let win = self.window;
         let size = board.size;
         let mut out = Vec::new();
         for quadrant in CornerQuadrant::ALL {
-            let (raw_key, _) = canonicalize_corner(board, quadrant, win, false);
-            if raw_key.stones.is_empty() {
+            let local_stones = extract_corner_local_stones(board, quadrant, win);
+            if local_stones.is_empty() {
                 continue;
             }
-            let mut found = None;
+            let mut found: Option<JosekiMatch> = None;
+            let mut fallback: Option<JosekiMatch> = None;
             for invert_colors in [false, true] {
-                let (key, tx) = canonicalize_corner(board, quadrant, win, invert_colors);
+                let (key, swap_xy) = canonicalize_local_stones(&local_stones, win, invert_colors);
+                let tx = CornerTransform {
+                    quadrant,
+                    swap_xy,
+                    invert_colors,
+                };
                 if let Some(stored) = self.entries.get(&key) {
                     let branches: Vec<JosekiBranch> = stored
                         .branches
@@ -402,18 +451,25 @@ impl JosekiIndex {
                         } else {
                             stored.family.clone()
                         };
-                        found = Some(JosekiMatch {
+                        let candidate = JosekiMatch {
                             quadrant,
                             family,
                             comment: stored.comment.clone(),
                             next_player,
                             branches,
-                        });
-                        break;
+                        };
+                        let matches_turn =
+                            expected_next.is_none_or(|exp| candidate.branches.iter().any(|b| b.color == exp));
+                        if matches_turn {
+                            found = Some(candidate);
+                            break;
+                        } else if fallback.is_none() {
+                            fallback = Some(candidate);
+                        }
                     }
                 }
             }
-            if let Some(m) = found {
+            if let Some(m) = found.or(fallback) {
                 out.push(m);
             }
         }
@@ -670,4 +726,44 @@ fn comment_headline(comment: &str) -> String {
         .chars()
         .take(24)
         .collect()
+}
+
+#[cfg(test)]
+mod batch2_capture_tests {
+    use super::*;
+
+    #[test]
+    fn joseki_index_simulates_captures_for_matching() {
+        // White captures Black A1 by playing A2 and B1; next follow-up is Black C1.
+        let sgf = "(;GM[1]FF[4]SZ[19]C[Capture];B[as];W[ar];W[bs];B[cs])";
+        let mut idx = JosekiIndex::empty(9);
+        idx.merge_sgf_str(
+            sgf,
+            JosekiPackMeta {
+                name: "cap".into(),
+                source: "test".into(),
+                license: "MIT".into(),
+                attribution_url: String::new(),
+            },
+        )
+        .unwrap();
+        let mut board = BoardState::new(BoardSize::square(19));
+        board
+            .play_move(Move::play(Color::Black, 0, 0), &crate::types::Ruleset::Chinese, true)
+            .unwrap();
+        board
+            .play_move(Move::play(Color::White, 0, 1), &crate::types::Ruleset::Chinese, true)
+            .unwrap();
+        board
+            .play_move(Move::play(Color::White, 1, 0), &crate::types::Ruleset::Chinese, true)
+            .unwrap();
+        assert!(board.at(Coord::new(0, 0)).is_none(), "A1 captured");
+        let matches = idx.lookup_corners_for_player(&board, 9, Some(Color::Black));
+        assert!(
+            matches
+                .iter()
+                .any(|m| m.branches.iter().any(|b| b.board_coord == Some(Coord::new(2, 0)))),
+            "expected post-capture C1 branch match, got {matches:?}"
+        );
+    }
 }

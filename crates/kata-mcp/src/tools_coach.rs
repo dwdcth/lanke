@@ -556,6 +556,16 @@ pub(crate) fn diagnose_engine(
     } else {
         "已配置 KataGo 但按参数跳过了后端探针".to_string()
     };
+    let user_models_dir = kata_core::Config::default_config_path()
+        .parent()
+        .map(|p| p.join("models"))
+        .unwrap_or_else(|| std::path::PathBuf::from(".lanke/models"));
+    let discovered_model = kata_engine::local::find_bundled_model()
+        .or_else(|| kata_engine::local::find_bundled_model_in(&[user_models_dir]))
+        .map(|p| p.to_string_lossy().into_owned());
+    let discovered_katago = kata_engine::local::find_katago(&katago)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let payload = json!({
         "gpus": gpus_json,
         "engine": {
@@ -565,6 +575,8 @@ pub(crate) fn diagnose_engine(
             "backend_setting": engine_cfg.backend,
             "max_visits": engine_cfg.max_visits,
             "engine_attached": session.has_engine(),
+            "discovered_katago": discovered_katago,
+            "discovered_model": discovered_model,
         },
         "katago_backend_probe": probe,
     });
@@ -603,6 +615,7 @@ pub(crate) fn branch_action(session: &mut McpGameSession, args: &Value) -> Resul
             };
             let (trash, removed, current) = outcome;
             session.last_trash = Some(trash);
+            session.last_trash_game_id = Some(gid.clone());
             session.sync_active_sgf()?;
             let payload = json!({
                 "game_id": gid,
@@ -623,6 +636,14 @@ pub(crate) fn branch_action(session: &mut McpGameSession, args: &Value) -> Resul
                     "没有最近一次可恢复的分支删除".into(),
                 ));
             };
+            let same_game = session.last_trash_game_id.as_deref() == Some(gid.as_str());
+            if !same_game {
+                session.last_trash = Some(trash);
+                return Err(McpError::InvalidParams(
+                    "待恢复的分支不属于当前对局，已保留撤销记录。".into(),
+                ));
+            }
+            session.last_trash_game_id = None;
             let outcome = {
                 let game = session.game_mut(Some(&gid))?;
                 game.restore_branch(trash)
@@ -644,7 +665,7 @@ pub(crate) fn branch_action(session: &mut McpGameSession, args: &Value) -> Resul
                     );
                     Ok(tool_result_json(&summary, &payload))
                 }
-                // 跨局粘贴或中途发生过其他结构性变更：拒绝并透传原因。
+                // 同局中途发生过其他结构性变更：消费陈旧撤销槽并透传原因。
                 Err(err) => Err(err.into()),
             }
         }

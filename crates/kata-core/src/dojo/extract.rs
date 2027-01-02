@@ -131,7 +131,9 @@ pub fn extract_mistake_problem(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let id = format!("mistake_m{}_{}", node.depth, now_ms % 1_000_000_000);
+    static EXTRACT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = EXTRACT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("mistake_m{}_{}_{}", node.depth, now_ms % 1_000_000_000, seq);
     let problem_title = title
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -194,7 +196,9 @@ pub fn build_dojo_problem_from_edit(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let id = format!("custom_{}", now_ms);
+    static CUSTOM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = CUSTOM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("custom_{}_{}", now_ms, seq);
     let roi = game
         .region_of_interest
         .map(|r| (r.x_min, r.x_max, r.y_min, r.y_max));

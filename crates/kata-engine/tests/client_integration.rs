@@ -895,6 +895,48 @@ fn event_sink_reentrancy_does_not_deadlock() {
     h.engine.shutdown();
 }
 
+/// Regression: `pending_writes` must be incremented before `tx.send` so fast
+/// writer/reader threads can never observe a reply while `pending_writes` leaks.
+#[test]
+fn pending_writes_never_leaks_under_concurrent_enqueue_and_reply() {
+    let engine_slot: Arc<Mutex<Option<Arc<AnalysisClient>>>> = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&engine_slot);
+    let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let checks_cb = Arc::clone(&checks);
+
+    let h = setup_with_sink(Arc::new(move |ev| {
+        if matches!(ev, EngineEvent::AnalysisResult { .. }) {
+            let guard = slot.lock().unwrap();
+            if let Some(engine) = guard.as_ref() {
+                assert!(
+                    engine.is_idle(),
+                    "pending_writes leaked: is_idle() returned false inside AnalysisResult sink"
+                );
+                checks_cb.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+    }));
+    *engine_slot.lock().unwrap() = Some(Arc::clone(&h.engine));
+
+    let (tree, node, _) = tree_with_two_nodes();
+    let cycles = 50usize;
+    for i in 1..=cycles {
+        let _ = h
+            .engine
+            .request_analysis(&tree, node, QueryOptions::standard(), None)
+            .unwrap();
+        wait_for_lines(&h, i);
+        h.fake.push_json(&analysis_json(&format!("QUERY:{i}"), false));
+        match next_matching_event(&h, |ev| matches!(ev, EngineEvent::AnalysisResult { .. })) {
+            EngineEvent::AnalysisResult { .. } => {}
+            other => unreachable!("unexpected event {other:?}"),
+        }
+        assert!(h.engine.is_idle(), "expected idle after cycle {i}");
+    }
+    assert_eq!(checks.load(std::sync::atomic::Ordering::Acquire), cycles);
+    h.engine.shutdown();
+}
+
 #[test]
 fn shutdown_is_idempotent_and_drops_cleanly() {
     let h = setup();

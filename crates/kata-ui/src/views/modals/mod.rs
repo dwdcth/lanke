@@ -1833,19 +1833,19 @@ fn save_dojo_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
     use cpui::Style;
     use kata_core::DojoTopic;
     let lang = ctrl.config.general.parsed_lang();
-    let t = ui.theme();
-    let stone_count = ctrl.game.board.stones().len();
-    let var_count = ctrl.game.tree.node(ctrl.game.current).children.len();
-    let has_roi = ctrl.game.region_of_interest.is_some();
-    let topics = [
-        (DojoTopic::LifeDeath, tr_ui(lang, "save_dojo:topic_ld")),
-        (DojoTopic::Tesuji, tr_ui(lang, "save_dojo:topic_ts")),
-        (DojoTopic::Endgame, tr_ui(lang, "save_dojo:topic_eg")),
-        (DojoTopic::Ko, tr_ui(lang, "save_dojo:topic_ko")),
-    ];
     ui.dialog(DLG_SAVE_DOJO)
         .title(tr_ui(lang, "save_dojo:title"))
         .children(|ui| {
+            let t = ui.theme();
+            let stone_count = ctrl.game.board.stones().len();
+            let var_count = ctrl.game.tree.node(ctrl.game.current).children.len();
+            let has_roi = ctrl.game.region_of_interest.is_some();
+            let topics = [
+                (DojoTopic::LifeDeath, tr_ui(lang, "save_dojo:topic_ld")),
+                (DojoTopic::Tesuji, tr_ui(lang, "save_dojo:topic_ts")),
+                (DojoTopic::Endgame, tr_ui(lang, "save_dojo:topic_eg")),
+                (DojoTopic::Ko, tr_ui(lang, "save_dojo:topic_ko")),
+            ];
             ui.column().w_fill().gap(10).children(|ui| {
                 let mut submit_save = false;
                 ui.row().w_fill().gap(8).items_center().children(|ui| {

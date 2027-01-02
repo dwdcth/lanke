@@ -52,7 +52,7 @@ fn wave_b_registers_27_tools_and_9_resources() {
     let tools = list_tools();
     assert_eq!(
         tools.len(),
-        if cfg!(feature = "ogs") { 29 } else { 28 },
+        if cfg!(feature = "ogs") { 31 } else { 30 },
         "expected Wave A + Wave B + Wave C tools"
     );
     let names: Vec<&str> = tools.iter().map(|t| t.name).collect();

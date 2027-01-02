@@ -25,7 +25,11 @@ pub use analytics::{
 };
 pub use dedup::{GameFingerprints, canonical_dojo_hash, compute_fingerprints, detect_lang_hint};
 pub use error::{DbError, DbResult};
-pub use export::{export_collection_zip, export_game_sgf};
+pub use export::{
+    export_collection_zip, export_collections_dir, export_collections_zip,
+    export_dojo_problems_dir, export_dojo_problems_zip, export_game_sgf, export_games_dir,
+    export_games_zip, export_sgf_bundle_dir, export_sgf_bundle_zip,
+};
 pub use importer::{
     MAX_ZIP_ENTRY_BYTES, MAX_ZIP_NESTED_BYTES, MAX_ZIP_TOTAL_BYTES, decode_zip_entry_name,
     import_dojo_pack, import_path, is_junk_archive_path, migrate_legacy_records,
@@ -43,7 +47,8 @@ pub use players::{
 pub use schema::{
     CollectionKind, CollectionMeta, DB_SCHEMA_VERSION, DbStats, DojoPackMeta, EditionSummary,
     EXT_AI_EVAL, EXT_COACH, EXT_TRANSLATION, FLAG_AI_ANALYZED, FLAG_HAS_COACH, FLAG_HAS_COMMENTS,
-    FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP, FLAG_TRASHED, GameEdition, GameListItem,
+    FLAG_HAS_I18N, FLAG_HAS_VARIATIONS, FLAG_IS_HANDICAP, FLAG_TRASHED, FLAG_USER_EDITED,
+    GameEdition, GameListItem,
     GameMeta, GamePage, GameQuery, GameResultCode, GameResultFilter, GameSource, GameTranslation,
     ImportReport, OPENING_CHINESE, OPENING_CROSS_FUSEKI, OPENING_DOUBLE_STAR, OPENING_KOBAYASHI,
     OPENING_MINI_CHINESE, OPENING_MIRROR_GO, OPENING_SAN_SAN, OPENING_SANRENSEI, OPENING_SHUSAKU,

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "lanke-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -83,20 +83,13 @@ pub struct ResourceDefinition {
 }
 
 /// Build a standard MCP `tools/call` result envelope containing human-readable
-/// text (and optional structured JSON text) cleanly.
+/// text summary and structured JSON payload cleanly (no duplicate JSON text).
 pub fn tool_result_json(summary: &str, payload: &Value) -> Value {
-    let mut content = vec![serde_json::json!({
-        "type": "text",
-        "text": summary,
-    })];
-    if let Ok(pretty) = serde_json::to_string_pretty(payload) {
-        content.push(serde_json::json!({
-            "type": "text",
-            "text": pretty,
-        }));
-    }
     serde_json::json!({
-        "content": content,
+        "content": [{
+            "type": "text",
+            "text": summary,
+        }],
         "structuredContent": payload,
         "isError": false,
     })

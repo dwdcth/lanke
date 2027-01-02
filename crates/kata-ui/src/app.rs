@@ -12,7 +12,7 @@ use crate::bus::{AppMsg, UiBus};
 use crate::controller::{AppController, ClockSound};
 use crate::sound::SoundPlayer;
 use crate::theme::{BoardTheme, build_theme};
-use crate::view_model::BoardViewModel;
+use crate::view_model::{BoardViewModel, InfoViewModel};
 use crate::views::board::{self, BoardInteraction, BoardRenderCache, TAG_BOARD};
 use crate::views::graph::GraphState;
 use crate::views::modals::{MODAL_IDS, ModalState};
@@ -41,6 +41,36 @@ pub(crate) struct MoveListRow {
     pub bookmarked: bool,
     pub snippet: String,
 }
+
+type BoardVmCacheKey = (
+    u64,
+    u64,
+    bool,
+    bool,
+    crate::actions::EditTool,
+    bool,
+    bool,
+    crate::actions::BoardDisplayMode,
+    kata_core::AppMode,
+    bool,
+    Lang,
+);
+
+pub type InfoCacheKey = (
+    u64,
+    kata_core::NodeId,
+    u64,
+    u64,
+    usize,
+    bool,
+    bool,
+    bool,
+    bool,
+    String,
+    usize,
+    Lang,
+);
+pub type InfoCache = (InfoCacheKey, Arc<InfoViewModel>);
 
 pub type MoveListCacheKey = (u64, u64, u64, kata_core::NodeId, usize, String, Lang);
 pub(crate) type MoveListCache = (MoveListCacheKey, Arc<Vec<MoveListRow>>);
@@ -90,12 +120,81 @@ pub struct AppUiState {
     pub move_list_mode: usize,
     pub kifu_moves_per_fig: usize,
     pub(crate) move_list_cache: Option<MoveListCache>,
+    pub(crate) cached_info: Option<InfoCache>,
     /// Stage 4 background hardware / KataGo backend probe results (never spawned in Offscreen).
     pub detected_gpus: Vec<kata_engine::GpuDevice>,
     pub katago_backend_banner: String,
     pub hardware_probe_started: bool,
     pub hardware_probe_done: bool,
     pub gpu_tip_status_shown: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum BatchExportKind {
+    DbGames(Vec<u64>),
+    DbCollections(Vec<u32>),
+    LegacyRecords(Vec<String>),
+    FoxDownloaded(Vec<String>),
+    LocalDojo(Vec<String>),
+    DbDojo(Vec<u64>),
+    JosekiCatalog(Vec<String>),
+}
+
+pub const FD_BATCH_EXPORT_ZIP: &str = "batch-export-zip";
+pub const FD_BATCH_EXPORT_DIR: &str = "batch-export-dir";
+
+fn dispatch_batch_export(
+    ctrl: &mut AppController,
+    kind: BatchExportKind,
+    path: std::path::PathBuf,
+    as_zip: bool,
+) {
+    use crate::actions::UserAction;
+    match kind {
+        BatchExportKind::DbGames(game_ids) => ctrl.dispatch(UserAction::BatchExportDbGames {
+            game_ids,
+            path,
+            as_zip,
+        }),
+        BatchExportKind::DbCollections(collection_ids) => {
+            ctrl.dispatch(UserAction::BatchExportDbCollections {
+                collection_ids,
+                path,
+                as_zip,
+            })
+        }
+        BatchExportKind::LegacyRecords(names) => {
+            ctrl.dispatch(UserAction::BatchExportLegacyRecords {
+                names,
+                path,
+                as_zip,
+            })
+        }
+        BatchExportKind::FoxDownloaded(chessids) => {
+            ctrl.dispatch(UserAction::BatchExportFoxDownloaded {
+                chessids,
+                path,
+                as_zip,
+            })
+        }
+        BatchExportKind::LocalDojo(ids) => ctrl.dispatch(UserAction::BatchExportLocalDojo {
+            ids,
+            path,
+            as_zip,
+        }),
+        BatchExportKind::DbDojo(ids) => ctrl.dispatch(UserAction::BatchExportDbDojo {
+            ids,
+            path,
+            as_zip,
+        }),
+        BatchExportKind::JosekiCatalog(keys) => {
+            ctrl.dispatch(UserAction::BatchExportJosekiCatalog {
+                keys,
+                path,
+                as_zip,
+            })
+        }
+    }
 }
 
 #[derive(Default)]
@@ -108,9 +207,14 @@ pub struct FileUiState {
     pub import_records_request: bool,
     pub migrate_records_request: bool,
     pub db_import_request: bool,
+    pub db_import_folder_request: bool,
     pub db_open_folder_request: bool,
     pub db_open_zip_request: bool,
     pub db_export_request: Option<(u64, u16)>,
+    pub db_export_coll_zip_request: Option<(u32, String)>,
+    pub batch_export_zip_request: Option<(BatchExportKind, String)>,
+    pub batch_export_dir_request: Option<BatchExportKind>,
+    pub pending_batch_export: Option<BatchExportKind>,
     pub export_translated_sgf_request: bool,
     pub llama_server_request: bool,
     pub coach_model_request: bool,
@@ -173,6 +277,7 @@ impl AppUiState {
             move_list_mode: 0,
             kifu_moves_per_fig: 50,
             move_list_cache: None,
+            cached_info: None,
             detected_gpus: Vec::new(),
             katago_backend_banner: String::new(),
             hardware_probe_started: false,
@@ -198,6 +303,45 @@ impl AppUiState {
         ));
         self.cached_annotations = Some((key, Arc::clone(&computed)));
         computed
+    }
+
+    /// Memoized `InfoViewModel` keyed by tree/engine/status/note state.
+    pub fn info_for(
+        &mut self,
+        ctrl: &AppController,
+        anns: &[kata_ai::AnnotatedMove],
+        need_details: bool,
+    ) -> Arc<crate::view_model::InfoViewModel> {
+        let engine_busy = ctrl
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.queries_remaining() > 0 || !e.is_idle());
+        let key = (
+            ctrl.game.game_gen,
+            ctrl.game.current,
+            ctrl.tree_view_rev,
+            ctrl.tree_analysis_rev,
+            ctrl.queries_remaining,
+            engine_busy,
+            need_details,
+            ctrl.config.ui_state.winrate_perspective_current,
+            ctrl.last_deleted_branch.is_some(),
+            ctrl.status_message.clone(),
+            ctrl.game.tree.node(ctrl.game.current).note.len(),
+            ctrl.config.general.parsed_lang(),
+        );
+        if let Some((cached_key, cached)) = &self.cached_info
+            && *cached_key == key
+        {
+            return Arc::clone(cached);
+        }
+        let built = Arc::new(crate::view_model::InfoViewModel::build_with_annotations(
+            ctrl,
+            anns,
+            need_details,
+        ));
+        self.cached_info = Some((key, Arc::clone(&built)));
+        built
     }
 
     pub fn info_tab_index(&self) -> usize {
@@ -385,6 +529,9 @@ pub struct KataApp {
     pub ui: AppUiState,
     /// Board view model snapshot computed in `ui` for `paint`.
     board_vm: Arc<BoardViewModel>,
+    board_vm_key: Option<BoardVmCacheKey>,
+    cached_theme_key: Option<(bool, u32)>,
+    cached_title_lang: Option<Lang>,
     /// SGF path given on the command line, loaded on the first frame.
     start_sgf: Option<PathBuf>,
     sound: SoundPlayer,
@@ -421,6 +568,9 @@ impl KataApp {
             coach_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ui: AppUiState::new(),
             board_vm,
+            board_vm_key: None,
+            cached_theme_key: None,
+            cached_title_lang: None,
             start_sgf,
             sound: SoundPlayer::new(),
             last_tick: None,
@@ -607,6 +757,35 @@ impl KataApp {
                     .dispatch(crate::actions::UserAction::ImportPathsToDb(paths.to_vec()));
             }
         }
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_IMPORT_FOLDER)
+            && !paths.is_empty()
+        {
+            self.controller
+                .dispatch(crate::actions::UserAction::ImportPathsToDb(paths.to_vec()));
+        }
+        if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_EXPORT_COLL_ZIP)
+            && let Some(path) = paths.first()
+            && let Some(cid) = self.ui.modals.records.pending_export_coll_id.take()
+        {
+            self.controller.dispatch(
+                crate::actions::UserAction::ExportDbCollectionZip {
+                    collection_id: cid,
+                    path: path.clone(),
+                },
+            );
+        }
+        if let Some(paths) = ui.file_dialog_result(FD_BATCH_EXPORT_ZIP)
+            && let Some(path) = paths.first()
+            && let Some(kind) = self.ui.file.pending_batch_export.take()
+        {
+            dispatch_batch_export(&mut self.controller, kind, path.clone(), true);
+        }
+        if let Some(paths) = ui.file_dialog_result(FD_BATCH_EXPORT_DIR)
+            && let Some(path) = paths.first()
+            && let Some(kind) = self.ui.file.pending_batch_export.take()
+        {
+            dispatch_batch_export(&mut self.controller, kind, path.clone(), false);
+        }
         if let Some(paths) = ui.file_dialog_result(modals::records::FD_DB_OPEN_FOLDER)
             && let Some(dir) = paths.first()
         {
@@ -694,12 +873,20 @@ impl KataApp {
             let snap = self.controller.build_battle_card_snapshot();
             match modals::battle_card::export_battle_card_png(&snap, p, lang, dark) {
                 Ok(()) => {
-                    let msg = format!("战报卡已导出：{}", p.display());
+                    let msg = crate::i18n::tr_bi(
+                        lang,
+                        &format!("战报卡已导出：{}", p.display()),
+                        &format!("Battle card exported: {}", p.display()),
+                    );
                     self.controller.rating.last_battle_card_status = msg.clone();
                     self.controller.set_status_pub(msg);
                 }
                 Err(e) => {
-                    let msg = format!("导出战报卡失败：{e}");
+                    let msg = crate::i18n::tr_bi(
+                        lang,
+                        &format!("导出战报卡失败：{e}"),
+                        &format!("Failed to export battle card: {e}"),
+                    );
                     self.controller.rating.last_battle_card_status = msg.clone();
                     self.controller.set_status_pub(msg);
                 }
@@ -725,12 +912,20 @@ impl KataApp {
                 dark,
             ) {
                 Ok(()) => {
-                    let msg = format!("测评证书已导出：{}", p.display());
+                    let msg = crate::i18n::tr_bi(
+                        lang,
+                        &format!("测评证书已导出：{}", p.display()),
+                        &format!("Assessment certificate exported: {}", p.display()),
+                    );
                     self.ui.modals.assessment.last_export_status = msg.clone();
                     self.controller.set_status_pub(msg);
                 }
                 Err(e) => {
-                    let msg = format!("导出测评证书失败：{e}");
+                    let msg = crate::i18n::tr_bi(
+                        lang,
+                        &format!("导出测评证书失败：{e}"),
+                        &format!("Failed to export assessment certificate: {e}"),
+                    );
                     self.ui.modals.assessment.last_export_status = msg.clone();
                     self.controller.set_status_pub(msg);
                 }
@@ -801,6 +996,45 @@ impl KataApp {
                         "Go Records / ZIP",
                         &["sgf", "mgt", "ngf", "gib", "zgf", "zip"],
                     ),
+            );
+        }
+        if std::mem::take(&mut self.ui.file.db_import_folder_request) {
+            ui.show_file_dialog(
+                modals::records::FD_DB_IMPORT_FOLDER,
+                cpui::FileDialog::open_folder()
+                    .title(crate::i18n::tr_bi(lang, "导入棋谱文件夹", "Import SGF Folder")),
+            );
+        }
+        if let Some((cid, cname)) = self.ui.file.db_export_coll_zip_request.take() {
+            self.ui.modals.records.pending_export_coll_id = Some(cid);
+            let safe: String = cname
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .collect();
+            ui.show_file_dialog(
+                modals::records::FD_DB_EXPORT_COLL_ZIP,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_bi(lang, "导出棋谱集 ZIP", "Export Collection ZIP"))
+                    .file_name(format!("lanke_coll_{safe}.zip"))
+                    .filter("ZIP", &["zip"]),
+            );
+        }
+        if let Some((kind, fname)) = self.ui.file.batch_export_zip_request.take() {
+            self.ui.file.pending_batch_export = Some(kind);
+            ui.show_file_dialog(
+                FD_BATCH_EXPORT_ZIP,
+                cpui::FileDialog::save_file()
+                    .title(crate::i18n::tr_bi(lang, "批量导出为 ZIP", "Batch Export to ZIP"))
+                    .file_name(fname)
+                    .filter("ZIP", &["zip"]),
+            );
+        }
+        if let Some(kind) = self.ui.file.batch_export_dir_request.take() {
+            self.ui.file.pending_batch_export = Some(kind);
+            ui.show_file_dialog(
+                FD_BATCH_EXPORT_DIR,
+                cpui::FileDialog::open_folder()
+                    .title(crate::i18n::tr_bi(lang, "批量导出到文件夹", "Batch Export to Folder")),
             );
         }
         if std::mem::take(&mut self.ui.file.db_open_folder_request) {
@@ -1008,7 +1242,9 @@ impl KataApp {
             || self.controller.config.timer.byo_periods > 0;
         let timer_active = clocks_configured && clock_running;
         let pv_active = self.controller.animating_pv.is_some()
+            && !self.controller.pv_locked
             && !self.controller.dojo.board_mode
+            && !self.controller.assessment.board_exam_active
             && !self.controller.ui_modal_open;
         let contribute_active = self.controller.contribute_status().is_some();
         let search_debouncing = self.ui.modals.records.search_dirty_since.is_some()
@@ -1033,6 +1269,7 @@ impl KataApp {
             || self.controller.records.db_importing
             || self.controller.records.db_location_busy
             || self.controller.records.db_opening
+            || self.controller.records.db_calibrating
             || self.controller.records.translating
             || self.ui.modals.settings.download.running
             || self.controller.assessment.scan.active
@@ -1265,6 +1502,7 @@ impl KataApp {
 
     fn poll_coach_jobs(&mut self) {
         self.evict_cached_llama_if_mismatch();
+        let lang = self.controller.config.general.parsed_lang();
         let Some(job) = self.controller.coach.pending_job.take() else {
             return;
         };
@@ -1276,7 +1514,11 @@ impl KataApp {
                     node_id: job.node_id,
                     delta: String::new(),
                     done: true,
-                    error: Some("UI 消息总线未就绪".into()),
+                    error: Some(crate::i18n::tr_bi(
+                        lang,
+                        "UI 消息总线未就绪",
+                        "UI message bus not ready",
+                    )),
                     expected_coord: job.expected_coord,
                     prefill: job.prefill,
                 });
@@ -1359,7 +1601,11 @@ impl KataApp {
                         }
                     }))
                     .unwrap_or_else(|_| {
-                        Err(kata_engine::EngineError::Protocol("讲棋线程异常退出".into()))
+                        Err(kata_engine::EngineError::Protocol(crate::i18n::tr_bi(
+                            lang,
+                            "讲棋线程异常退出",
+                            "Coach worker thread exited unexpectedly",
+                        )))
                     });
                 match res {
                     Ok(_) => bus.send(AppMsg::CoachChunk {
@@ -1597,9 +1843,14 @@ impl KataApp {
             self.controller.joseki.downloading_pack = false;
             return;
         };
+        let lang = self.controller.config.general.parsed_lang();
         let Some(entry) = kata_engine::resource_pack_by_id(&pack_id) else {
             self.controller.joseki.downloading_pack = false;
-            self.controller.joseki.last_error = Some(format!("未知定式资源包: {pack_id}"));
+            self.controller.joseki.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("未知定式资源包: {pack_id}"),
+                &format!("Unknown joseki pack: {pack_id}"),
+            ));
             return;
         };
         let dest_dir = kata_engine::local::lanke_data_dir().join("joseki");
@@ -1621,7 +1872,13 @@ impl KataApp {
                     )
                     .map_err(|e| e.to_string())
                 }))
-                .unwrap_or_else(|_| Err("资源包下载线程异常退出".into()));
+                .unwrap_or_else(|_| {
+                    Err(crate::i18n::tr_bi(
+                        lang,
+                        "资源包下载线程异常退出",
+                        "Resource pack download thread exited unexpectedly",
+                    ))
+                });
                 bus.send(AppMsg::ResourcePackFinished(res));
             });
         if let Err(e) = spawned {
@@ -1631,6 +1888,7 @@ impl KataApp {
     }
 
     fn poll_fox_jobs(&mut self) {
+        let lang = self.controller.config.general.parsed_lang();
         if let Some(job) = self.controller.fox.pending_search_job.take() {
             if let Some(bus) = self.bus.clone() {
                 let epoch = job.epoch;
@@ -1771,7 +2029,11 @@ impl KataApp {
                                 entries: Vec::new(),
                                 done: true,
                                 truncated: false,
-                                error: Some("野狐搜索线程异常退出".into()),
+                                error: Some(crate::i18n::tr_bi(
+                                    lang,
+                                    "野狐搜索线程异常退出",
+                                    "FoxWQ search thread exited unexpectedly",
+                                )),
                             });
                         }
                     });
@@ -1904,6 +2166,11 @@ impl KataApp {
                         }
                         crate::controller::DbLocationOpMode::ImportToDefault => {
                             kata_db::import_external_db_to_default(&source, &dest_dir)
+                                .map(|rep| (dest_dir.clone(), Some(rep)))
+                                .map_err(|e| e.to_string())
+                        }
+                        crate::controller::DbLocationOpMode::MergeBundled => {
+                            kata_db::merge_user_db_onto_bundled(&dest_dir, &source)
                                 .map(|rep| (dest_dir.clone(), Some(rep)))
                                 .map_err(|e| e.to_string())
                         }
@@ -2289,9 +2556,11 @@ impl KataApp {
                                             last_emit = Instant::now();
                                         }
                                         if consecutive_rate_limits >= 3 {
-                                            last_err = Some(
-                                                "野狐服务器限流 (HTTP 429)，已自动暂停，请稍后再试 / FoxWQ rate limited (HTTP 429), paused automatically".into(),
-                                            );
+                                            last_err = Some(crate::i18n::tr_bi(
+                                                lang,
+                                                "野狐服务器限流 (HTTP 429)，已自动暂停，请稍后再试",
+                                                "FoxWQ rate limited (HTTP 429), paused automatically",
+                                            ));
                                             break;
                                         }
                                     }
@@ -2333,7 +2602,11 @@ impl KataApp {
                                 saved_chessids: Vec::new(),
                                 open_after: false,
                                 finished: true,
-                                error: Some("野狐下载线程异常退出".into()),
+                                error: Some(crate::i18n::tr_bi(
+                                    lang,
+                                    "野狐下载线程异常退出",
+                                    "FoxWQ download thread exited unexpectedly",
+                                )),
                             });
                         }
                     });
@@ -2348,6 +2621,30 @@ impl KataApp {
     }
 
     fn poll_db_l2_io(&mut self) {
+        if let Some(db) = self.controller.records.pending_calibrate_db.take() {
+            if let Some(bus) = self.bus.clone() {
+                let bus_err = bus.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("db-calibrate".into())
+                    .spawn(move || {
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            db.calibrate_style_baseline()
+                                .and_then(|_| db.persist())
+                                .map_err(|e| e.to_string())
+                        }))
+                        .unwrap_or_else(|_| Err("baseline calibration panicked".into()));
+                        bus.send(AppMsg::DbStyleCalibrated(res));
+                    });
+                if spawned.is_err() {
+                    bus_err.send(AppMsg::DbStyleCalibrated(Err(
+                        "failed to spawn calibration thread".into(),
+                    )));
+                }
+            } else {
+                self.controller
+                    .on_db_style_calibrated(Err("no async bus".into()));
+            }
+        }
         if let Some((epoch, db, gid)) = self.controller.records.l2_backfill.pending_load_job.take()
         {
             if let Some(bus) = self.bus.clone() {
@@ -2411,6 +2708,7 @@ impl KataApp {
     }
 
     fn poll_ogs_jobs(&mut self) {
+        let lang = self.controller.config.general.parsed_lang();
         // 1. Anonymous read-only spectator fetch.
         if let Some(game_id) = self.controller.ogs.pending_fetch_game_id.take() {
             if let Some(bus) = self.bus.clone() {
@@ -2437,7 +2735,13 @@ impl KataApp {
                             );
                             Ok((label, sgf))
                         }))
-                        .unwrap_or_else(|_| Err("OGS 观战拉取线程异常退出".into()));
+                        .unwrap_or_else(|_| {
+                            Err(crate::i18n::tr_bi(
+                                lang,
+                                "OGS 观战拉取线程异常退出",
+                                "OGS spectator fetch thread exited unexpectedly",
+                            ))
+                        });
                         bus.send(AppMsg::OgsFetchFinished(res));
                     });
                 if let Err(e) = spawned {
@@ -2496,7 +2800,13 @@ impl KataApp {
                                 .map_err(|e| e.to_string())?;
                             Ok(crate::bus::RedactedToken(tok.access_token))
                         }))
-                        .unwrap_or_else(|_| Err("OGS OAuth 线程异常退出".into()));
+                        .unwrap_or_else(|_| {
+                            Err(crate::i18n::tr_bi(
+                                lang,
+                                "OGS OAuth 线程异常退出",
+                                "OGS OAuth thread exited unexpectedly",
+                            ))
+                        });
                         bus.send(AppMsg::OgsAuthFinished {
                             epoch: oauth_epoch,
                             result: res,
@@ -2506,7 +2816,11 @@ impl KataApp {
                     self.controller.on_ogs_auth_finished(Err(e.to_string()));
                 }
             } else {
-                self.controller.on_ogs_auth_finished(Err("UI 消息总线未就绪".into()));
+                self.controller.on_ogs_auth_finished(Err(crate::i18n::tr_bi(
+                    lang,
+                    "UI 消息总线未就绪",
+                    "UI message bus not ready",
+                )));
             }
         }
 
@@ -2530,7 +2844,13 @@ impl KataApp {
                             .map_err(|e| e.to_string())?;
                             client.list_active_games().map_err(|e| e.to_string())
                         }))
-                        .unwrap_or_else(|_| Err("OGS 活跃对局拉取线程异常退出".into()));
+                        .unwrap_or_else(|_| {
+                            Err(crate::i18n::tr_bi(
+                                lang,
+                                "OGS 活跃对局拉取线程异常退出",
+                                "OGS active games fetch thread exited unexpectedly",
+                            ))
+                        });
                         bus.send(AppMsg::OgsActiveGamesFinished(res));
                     });
                 if let Err(e) = spawned {
@@ -2884,6 +3204,9 @@ impl App for KataApp {
                         error,
                     );
                 }
+                AppMsg::DbStyleCalibrated(result) => {
+                    self.controller.on_db_style_calibrated(result);
+                }
                 AppMsg::TranslationFinished {
                     epoch,
                     game_gen,
@@ -3016,13 +3339,19 @@ impl App for KataApp {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         apply_windows_rsrc_icon(ui);
-        ui.set_theme(build_theme(
+        let theme_key = (
             self.controller.config.ui_state.dark_mode,
             self.controller.config.ui_state.accent_seed,
-        ));
-        ui.set_title(Self::app_window_title(
-            self.controller.config.general.parsed_lang(),
-        ));
+        );
+        if self.cached_theme_key != Some(theme_key) {
+            ui.set_theme(build_theme(theme_key.0, theme_key.1));
+            self.cached_theme_key = Some(theme_key);
+        }
+        let lang_now = self.controller.config.general.parsed_lang();
+        if self.cached_title_lang != Some(lang_now) {
+            ui.set_title(Self::app_window_title(lang_now));
+            self.cached_title_lang = Some(lang_now);
+        }
         ui.set_toast_position(cpui::ToastPosition::TopCenter);
         ui.set_toast_insets(cpui::Edges {
             top: 48.0,
@@ -3106,8 +3435,24 @@ impl App for KataApp {
         if (!compact_single_col || zen != 0) && ui.is_dialog_open(modals::DLG_COMPACT_STUDIO) {
             ui.close_dialog(modals::DLG_COMPACT_STUDIO);
         }
-        let vm = Arc::new(BoardViewModel::build(&self.controller));
-        self.board_vm = Arc::clone(&vm);
+        let bvm_key = (
+            self.controller.board_rev,
+            self.controller.game.game_gen,
+            self.controller.dojo.board_mode,
+            self.controller.edit.active,
+            self.controller.edit.tool,
+            self.controller.guess.active,
+            self.controller.assessment.board_exam_active,
+            self.controller.display_mode,
+            self.controller.mode,
+            self.controller.config.ui_state.winrate_perspective_current,
+            self.controller.config.general.parsed_lang(),
+        );
+        if self.board_vm_key != Some(bvm_key) {
+            self.board_vm = Arc::new(BoardViewModel::build(&self.controller));
+            self.board_vm_key = Some(bvm_key);
+        }
+        let vm = Arc::clone(&self.board_vm);
         let background = ui.theme().background;
         let mut sidebar_w = self.sidebar_w;
         self.controller.begin_deferred_frame();
@@ -3149,6 +3494,7 @@ impl App for KataApp {
                         });
                 } else if zen == 1 || (zen == 0 && compact_single_col) {
                     let left_pane_w = win_w;
+                    self.ui.board.table_hover_pv = None;
                     // Board + playback spanning the whole window (zen 1 or compact < 900px).
                     ui.column().w_fill().h_fill().children(|ui| {
                         crate::views::board::declare(
@@ -3166,6 +3512,7 @@ impl App for KataApp {
                     });
                 } else {
                     // Board only, centered and enlarged.
+                    self.ui.board.table_hover_pv = None;
                     let (ww, wh) = ui.window_size();
                     let side = (ww.min(wh) - 24.0).max(240.0);
                     ui.container(

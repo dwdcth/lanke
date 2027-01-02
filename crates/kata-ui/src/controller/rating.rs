@@ -57,6 +57,8 @@ pub struct RatingControllerState {
     pub last_error: Option<String>,
     /// Session-scoped AI rank override for the running campaign stage (never persisted to `config.ai`).
     pub(crate) campaign_ai_kyu_override: Option<f64>,
+    /// Session-scoped Human SL profile override for campaign stages using `ai:human`.
+    pub(crate) campaign_human_profile_override: Option<String>,
     /// Guards against silently overwriting a corrupt profile JSON with default data.
     pub(crate) profile_corrupt: bool,
 }
@@ -71,6 +73,7 @@ impl Default for RatingControllerState {
             last_battle_card_status: String::new(),
             last_error: None,
             campaign_ai_kyu_override: None,
+            campaign_human_profile_override: None,
             profile_corrupt: false,
         }
     }
@@ -110,8 +113,13 @@ impl AppController {
                 self.rating.profile_corrupt = false;
             }
             Err(e) => {
+                let lang = self.config.general.parsed_lang();
                 self.rating.profile_corrupt = true;
-                self.rating.last_error = Some(format!("读取段位档案失败（已备份坏文件并禁止覆盖）: {e}"));
+                self.rating.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("读取段位档案失败（已备份坏文件并禁止覆盖）: {e}"),
+                    &format!("Failed to read rating profile (corrupt file backed up; overwrite disabled): {e}"),
+                ));
             }
         }
     }
@@ -124,7 +132,12 @@ impl AppController {
         if let Some(path) = self.resolved_profile_path()
             && let Err(e) = self.rating.profile.save_atomic(&path)
         {
-            self.rating.last_error = Some(format!("保存段位档案失败: {e}"));
+            let lang = self.config.general.parsed_lang();
+            self.rating.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("保存段位档案失败: {e}"),
+                &format!("Failed to save rating profile: {e}"),
+            ));
         }
     }
 
@@ -182,7 +195,12 @@ impl AppController {
         if let Some(path) = self.resolved_profile_path()
             && let Err(e) = self.rating.profile.save_atomic(&path)
         {
-            self.rating.last_error = Some(format!("保存段位档案失败: {e}"));
+            let lang = self.config.general.parsed_lang();
+            self.rating.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("保存段位档案失败: {e}"),
+                &format!("Failed to save rating profile: {e}"),
+            ));
             self.set_status_bi(
                 format!("保存段位档案失败: {e}"),
                 format!("Failed to save rating profile: {e}"),
@@ -225,7 +243,12 @@ impl AppController {
             return;
         }
         let Some(preset) = find_campaign(campaign_id) else {
-            self.rating.last_error = Some(format!("未找到挑战赛预设：{campaign_id}"));
+            let lang = self.config.general.parsed_lang();
+            self.rating.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("未找到挑战赛预设：{campaign_id}"),
+                &format!("Campaign preset not found: {campaign_id}"),
+            ));
             return;
         };
         let state = self
@@ -245,12 +268,32 @@ impl AppController {
             Ruleset::Chinese,
             stage.handicap,
         );
+        let human_model_ok = self
+            .engine
+            .as_ref()
+            .and_then(|e| e.capabilities().human_model_configured)
+            .unwrap_or_else(|| {
+                !self.config.engine.humanlike_model.trim().is_empty()
+                    || !kata_engine::local::resolve_default_human_model("")
+                        .trim()
+                        .is_empty()
+            });
+        let effective_strategy = if stage.ai_strategy == "ai:human" && !human_model_ok {
+            "ai:p:rank"
+        } else {
+            stage.ai_strategy.as_str()
+        };
         apply_player_info(&mut game, Color::Black, PlayerType::Human, "game:normal");
-        apply_player_info(&mut game, Color::White, PlayerType::Ai, &stage.ai_strategy);
+        apply_player_info(&mut game, Color::White, PlayerType::Ai, effective_strategy);
         game.player_info_mut(Color::Black).name = self.config.rating.player_name.clone();
         game.player_info_mut(Color::White).name = stage.opponent_name_zh.clone();
-        let kyu_override = if stage.ai_strategy == "ai:p:rank" {
+        let kyu_override = if effective_strategy == "ai:p:rank" {
             stage.ai_kyu_rank
+        } else {
+            None
+        };
+        let human_profile_override = if effective_strategy == "ai:human" {
+            stage.human_style_profile.clone()
         } else {
             None
         };
@@ -265,6 +308,7 @@ impl AppController {
         self.rating.selected_campaign_id = campaign_id.to_string();
         self.start_game(game, None, AppMode::Play);
         self.rating.campaign_ai_kyu_override = kyu_override;
+        self.rating.campaign_human_profile_override = human_profile_override;
         self.set_status_bi(
             format!(
                 "开始挑战：{} · {}（让 {} 子，贴 {} 目）",

@@ -57,6 +57,7 @@ pub const FLAG_HAS_COACH: u32 = 1 << 3;
 pub const FLAG_HAS_I18N: u32 = 1 << 4;
 pub const FLAG_TRASHED: u32 = 1 << 5;
 pub const FLAG_IS_HANDICAP: u32 = 1 << 6;
+pub const FLAG_USER_EDITED: u32 = 1 << 7;
 
 // `PerGameStyleVec::valid_mask` bits (used by Phase 2 aggregator).
 pub const VALID_GAME_SAMPLE: u8 = 1 << 0;

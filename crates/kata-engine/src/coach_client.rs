@@ -108,14 +108,37 @@ fn health_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Build the streaming agent used for completions.
+/// Cached streaming agent used for completions (keeps HTTP/TLS pools warm).
 fn stream_agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(STREAM_BODY_BUDGET))
-        .build();
-    ureq::Agent::new_with_config(config)
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let config = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_recv_body(Some(STREAM_BODY_BUDGET))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build();
+            ureq::Agent::new_with_config(config)
+        })
+        .clone()
+}
+
+/// Cached short-timeout agent for `/models` probes.
+fn probe_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let config = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(5)))
+                .timeout_global(Some(Duration::from_secs(10)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build();
+            ureq::Agent::new_with_config(config)
+        })
+        .clone()
 }
 
 /// Serialize a JSON request body. The workspace ureq build does not enable
@@ -127,14 +150,14 @@ fn json_body(value: &serde_json::Value) -> Result<Vec<u8>, EngineError> {
 
 /// One managed `llama-server` subprocess serving completions over loopback
 /// HTTP. Security: the server is always bound to `127.0.0.1` — never an
-/// externally reachable interface. The child's stdout/stderr go to
-/// `Stdio::null()`: nothing here parses those logs, and an undrained pipe
-/// would deadlock the server once its log buffer fills. No background
-/// reader threads exist, so [`Drop`] can never self-join.
+/// externally reachable interface. Stderr is drained into a bounded ring
+/// buffer so startup crashes (OOM, port conflict, bad GGUF) surface real
+/// diagnostics instead of just an exit code.
 #[derive(Debug)]
 pub struct LocalLlamaProcess {
     port: u16,
     child: Mutex<Option<LlamaChild>>,
+    stderr_tail: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Debug)]
@@ -190,16 +213,37 @@ impl LocalLlamaProcess {
             .arg(cfg.port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().map_err(|e| {
             EngineError::Transport(format!("启动 llama-server 失败 `{server}`: {e}"))
         })?;
         let stdin = child.stdin.take();
+        let stderr_tail = std::sync::Arc::new(Mutex::new(Vec::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let tail = std::sync::Arc::clone(&stderr_tail);
+            let _ = std::thread::Builder::new()
+                .name("llama-stderr".into())
+                .spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.len() >= 20 {
+                            guard.remove(0);
+                        }
+                        guard.push(trimmed.chars().take(240).collect());
+                    }
+                });
+        }
         let process = Self {
             port: cfg.port,
             child: Mutex::new(Some(LlamaChild { child, stdin })),
+            stderr_tail,
         };
         process.wait_until_healthy()?;
         Ok(process)
@@ -239,9 +283,21 @@ impl LocalLlamaProcess {
         let mut guard = self.child.lock().expect("llama child lock");
         match guard.as_mut() {
             Some(session) => match session.child.try_wait() {
-                Ok(Some(status)) => Err(EngineError::InvalidConfig(format!(
-                    "llama-server 启动后即退出（{status}）：请检查权重文件与显卡构建是否匹配"
-                ))),
+                Ok(Some(status)) => {
+                    let tail = self
+                        .stderr_tail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let detail = if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | stderr: {}", tail.join(" / "))
+                    };
+                    Err(EngineError::InvalidConfig(format!(
+                        "llama-server 启动后即退出（{status}）：请检查权重文件与显卡构建是否匹配{detail}"
+                    )))
+                }
                 Ok(None) => Ok(()),
                 Err(e) => Err(EngineError::Io(e)),
             },
@@ -318,6 +374,15 @@ impl CoachTransport for LocalLlamaProcess {
                     "llama-server /completion 请求失败: {e}"
                 )))
             })?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let detail = extract_http_error_detail(resp);
+            let msg = match detail {
+                Some(d) => format!("llama-server /completion 返回 HTTP {status}: {d}"),
+                None => format!("llama-server /completion 返回 HTTP {status}"),
+            };
+            return Err(EngineError::Transport(redact_secrets(&msg)));
+        }
         let reader = BufReader::new(resp.into_body().into_reader());
         stream_sse(reader, cancel, on_chunk, parse_llama_sse_data)
     }
@@ -384,7 +449,7 @@ where
         if n == 0 {
             break; // clean EOF ends the stream
         }
-        let line = String::from_utf8(std::mem::take(&mut raw_buf))
+        let line = std::str::from_utf8(&raw_buf)
             .map_err(|_| EngineError::Protocol("SSE 流式响应包含非法 UTF-8 字节".into()))?;
         let Some((delta, event_done)) = parse(line.trim_end()) else {
             continue; // keep-alive comment, blank, or unparsable line
@@ -425,13 +490,21 @@ pub(crate) fn parse_llama_sse_data(line: &str) -> Option<(String, bool)> {
     if payload == "[DONE]" {
         return Some((String::new(), true));
     }
-    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let content = value
-        .get("content")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
-    let done = value.get("stop").and_then(|s| s.as_bool()).unwrap_or(false);
+    #[derive(serde::Deserialize)]
+    struct LlamaSsePayload {
+        #[serde(default)]
+        content: Option<String>,
+        #[serde(default)]
+        stop: Option<bool>,
+        #[serde(default)]
+        error: Option<serde_json::Value>,
+    }
+    let value: LlamaSsePayload = serde_json::from_str(payload).ok()?;
+    if value.error.is_some() {
+        return None;
+    }
+    let content = value.content.unwrap_or_default();
+    let done = value.stop.unwrap_or(false);
     Some((content, done))
 }
 
@@ -448,18 +521,27 @@ pub(crate) fn parse_openai_sse_data(line: &str) -> Option<(String, bool)> {
     if payload.is_empty() {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let choice = value.get("choices").and_then(|c| c.get(0))?;
-    let delta = choice
-        .get("delta")
-        .and_then(|d| d.get("content"))
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
-    let done = choice
-        .get("finish_reason")
-        .and_then(|f| f.as_str())
-        .is_some_and(|f| !f.is_empty());
+    #[derive(serde::Deserialize)]
+    struct Delta {
+        #[serde(default)]
+        content: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Choice {
+        #[serde(default)]
+        delta: Option<Delta>,
+        #[serde(default)]
+        finish_reason: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SseChunk {
+        #[serde(default)]
+        choices: Vec<Choice>,
+    }
+    let value: SseChunk = serde_json::from_str(payload).ok()?;
+    let choice = value.choices.into_iter().next()?;
+    let delta = choice.delta.and_then(|d| d.content).unwrap_or_default();
+    let done = choice.finish_reason.is_some_and(|f| !f.is_empty());
     Some((delta, done))
 }
 
@@ -473,17 +555,22 @@ pub(crate) fn parse_openai_completions_sse_data(line: &str) -> Option<(String, b
     if payload.is_empty() {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let choice = value.get("choices").and_then(|c| c.get(0))?;
-    let text = choice
-        .get("text")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
-    let done = choice
-        .get("finish_reason")
-        .and_then(|f| f.as_str())
-        .is_some_and(|f| !f.is_empty());
+    #[derive(serde::Deserialize)]
+    struct Choice {
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        finish_reason: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SseChunk {
+        #[serde(default)]
+        choices: Vec<Choice>,
+    }
+    let value: SseChunk = serde_json::from_str(payload).ok()?;
+    let choice = value.choices.into_iter().next()?;
+    let text = choice.text.unwrap_or_default();
+    let done = choice.finish_reason.is_some_and(|f| !f.is_empty());
     Some((text, done))
 }
 
@@ -570,14 +657,7 @@ impl OpenAiCompatClient {
         use std::io::Read as _;
         crate::remote::ensure_crypto_provider();
         let url = format!("{}/models", self.base_url);
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .timeout_global(Some(Duration::from_secs(10)))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .build(),
-        );
+        let agent = probe_agent();
         let mut req = agent.get(&url);
         if let Some(key) = &self.api_key {
             req = req.header("Authorization", format!("Bearer {key}"));
@@ -644,15 +724,7 @@ impl CoachTransport for OpenAiCompatClient {
         on_chunk: &mut dyn FnMut(CoachChunk),
     ) -> Result<String, EngineError> {
         crate::remote::ensure_crypto_provider();
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(10)))
-                .timeout_recv_response(Some(Duration::from_secs(60)))
-                .timeout_recv_body(Some(STREAM_BODY_BUDGET))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .build(),
-        );
+        let agent = stream_agent();
         let (url, body, use_completions) = match self.api_mode {
             CoachApiMode::Completions => (
                 format!("{}/completions", self.base_url),
@@ -1450,6 +1522,7 @@ mod tests {
         let process = LocalLlamaProcess {
             port,
             child: Mutex::new(None),
+            stderr_tail: std::sync::Arc::new(Mutex::new(Vec::new())),
         };
         let req = CoachRequest::new("sys", "user");
         let cancel = AtomicBool::new(false);
@@ -1489,6 +1562,7 @@ mod tests {
         let process = LocalLlamaProcess {
             port,
             child: Mutex::new(None),
+            stderr_tail: std::sync::Arc::new(Mutex::new(Vec::new())),
         };
         let req = CoachRequest::new("sys", "user");
         let cancel = AtomicBool::new(false);
@@ -1728,6 +1802,20 @@ mod tests {
         assert!(
             matches!(res, Err(EngineError::Protocol(_))),
             "expected Protocol error for >1MiB SSE line, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn parse_llama_sse_data_rejects_error_payloads() {
+        assert!(parse_llama_sse_data(r#"{"error":{"message":"slot full"}}"#).is_none());
+        assert!(parse_llama_sse_data(r#"data: {"error":"context exceeded"}"#).is_none());
+        assert_eq!(
+            parse_llama_sse_data(r#"data: {"content":"hi","stop":false}"#),
+            Some(("hi".to_string(), false))
+        );
+        assert_eq!(
+            parse_llama_sse_data(r#"data: {"stop":true}"#),
+            Some((String::new(), true))
         );
     }
 }

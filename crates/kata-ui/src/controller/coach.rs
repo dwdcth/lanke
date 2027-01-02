@@ -233,8 +233,12 @@ impl AppController {
                     Ok(true) => {
                         if durable_and_refresh {
                             if let Err(e) = db.persist() {
-                                self.coach.last_error =
-                                    Some(format!("持久化棋库讲解缓存失败: {e}"));
+                                let lang = self.config.general.parsed_lang();
+                                self.coach.last_error = Some(crate::i18n::tr_bi(
+                                    lang,
+                                    &format!("持久化棋库讲解缓存失败: {e}"),
+                                    &format!("Failed to persist DB coach cache: {e}"),
+                                ));
                                 return false;
                             }
                             self.refresh_db();
@@ -243,12 +247,22 @@ impl AppController {
                     }
                     Ok(false) => false,
                     Err(e) => {
-                        self.coach.last_error = Some(format!("保存棋库讲解缓存失败: {e}"));
+                        let lang = self.config.general.parsed_lang();
+                        self.coach.last_error = Some(crate::i18n::tr_bi(
+                            lang,
+                            &format!("保存棋库讲解缓存失败: {e}"),
+                            &format!("Failed to save DB coach cache: {e}"),
+                        ));
                         false
                     }
                 },
                 Err(e) => {
-                    self.coach.last_error = Some(format!("序列化讲解缓存失败: {e}"));
+                    let lang = self.config.general.parsed_lang();
+                    self.coach.last_error = Some(crate::i18n::tr_bi(
+                        lang,
+                        &format!("序列化讲解缓存失败: {e}"),
+                        &format!("Failed to serialize coach cache: {e}"),
+                    ));
                     false
                 }
             };
@@ -258,7 +272,12 @@ impl AppController {
         };
         if let Ok(val) = serde_json::to_value(file) {
             if let Err(e) = self.records_library().save_coach(&active, &val) {
-                self.coach.last_error = Some(format!("保存 .coach.json 断点失败: {e}"));
+                let lang = self.config.general.parsed_lang();
+                self.coach.last_error = Some(crate::i18n::tr_bi(
+                    lang,
+                    &format!("保存 .coach.json 断点失败: {e}"),
+                    &format!("Failed to save .coach.json checkpoint: {e}"),
+                ));
                 return false;
             }
             return true;
@@ -594,7 +613,12 @@ impl AppController {
                         flush_file = Some(b.record_file.clone());
                         b.since_last_flush = 0;
                     }
-                    summary = Some(format!("全盘讲解已完成（{}/{} 手）", b.completed, b.total));
+                    let lang = self.config.general.parsed_lang();
+                    summary = Some(crate::i18n::tr_bi(
+                        lang,
+                        &format!("全盘讲解已完成（{}/{} 手）", b.completed, b.total),
+                        &format!("Full-game coaching complete ({}/{} moves)", b.completed, b.total),
+                    ));
                 }
                 if let Some(f) = flush_file {
                     self.write_coach_sidecar(&f);
@@ -744,7 +768,12 @@ impl AppController {
             self.coach.verdict = None;
             self.coach.verdict_text.clear();
             self.coach.display_text.clear();
-            self.coach.last_error = Some(format!("重建落子前棋盘失败: {e}"));
+            let lang = self.config.general.parsed_lang();
+            self.coach.last_error = Some(crate::i18n::tr_bi(
+                lang,
+                &format!("重建落子前棋盘失败: {e}"),
+                &format!("Failed to rebuild pre-move board: {e}"),
+            ));
             return None;
         }
         let facts = compute_move_facts(&board_before, board_size, coord, mv.player);
@@ -1123,8 +1152,12 @@ impl AppController {
                     .unwrap_or(true);
                 let cleaned = clean_coach_text(&raw_final);
                 if !coord_valid {
-                    self.coach.last_error =
-                        Some("提示：生成文本与目标坐标不完全一致，请结合几何事实核对。".into());
+                    let lang = self.config.general.parsed_lang();
+                    self.coach.last_error = Some(crate::i18n::tr_bi(
+                        lang,
+                        "提示：生成文本与目标坐标不完全一致，请结合几何事实核对。",
+                        "Note: generated text may not match the target coordinate; verify against board facts.",
+                    ));
                 }
                 if let Some(prefix) = prefill {
                     if cleaned.is_empty() {

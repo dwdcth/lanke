@@ -33,7 +33,7 @@ pub fn battle_card_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
         .size(720.0)
         .title(tr_ui(lang, "battle_card:title"))
         .children(|ui| {
-            let cache_key = (ctrl.game.game_gen, ctrl.board_rev, ctrl.tree_analysis_rev);
+            let cache_key = (ctrl.game.game_gen, ctrl.tree_view_rev, ctrl.tree_analysis_rev);
             if state.modals.battle_card_cache.key != Some(cache_key)
                 || state.modals.battle_card_cache.snapshot.is_none()
             {

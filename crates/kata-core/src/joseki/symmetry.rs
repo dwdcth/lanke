@@ -186,6 +186,33 @@ pub fn canonicalize_local_stones(
     }
 }
 
+/// Extract only the `window × window` corner cells in quadrant-local coordinates
+/// (avoids scanning the full board and allocating `Vec<Move>`).
+pub fn extract_corner_local_stones(
+    board: &BoardState,
+    quadrant: CornerQuadrant,
+    window: u8,
+) -> Vec<(u8, u8, Color)> {
+    let w = window.min(board.size.x).min(board.size.y);
+    let mut local = Vec::new();
+    for dy in 0..w {
+        for dx in 0..w {
+            let coord = match quadrant {
+                CornerQuadrant::Sw => Coord::new(dx, dy),
+                CornerQuadrant::Nw => Coord::new(dx, board.size.y - 1 - dy),
+                CornerQuadrant::Se => Coord::new(board.size.x - 1 - dx, dy),
+                CornerQuadrant::Ne => {
+                    Coord::new(board.size.x - 1 - dx, board.size.y - 1 - dy)
+                }
+            };
+            if let Some(color) = board.at(coord) {
+                local.push((dx, dy, color));
+            }
+        }
+    }
+    local
+}
+
 /// Extract and canonicalize one board corner's `window × window` region.
 pub fn canonicalize_corner(
     board: &BoardState,
@@ -193,20 +220,7 @@ pub fn canonicalize_corner(
     window: u8,
     invert_colors: bool,
 ) -> (CornerCanonicalKey, CornerTransform) {
-    let base = CornerTransform {
-        quadrant,
-        swap_xy: false,
-        invert_colors,
-    };
-    let mut local_stones = Vec::new();
-    for mv in board.stones() {
-        let Some(coord) = mv.coords else {
-            continue;
-        };
-        if let Some((dx, dy)) = base.from_board(board.size, coord, window) {
-            local_stones.push((dx, dy, mv.player));
-        }
-    }
+    let local_stones = extract_corner_local_stones(board, quadrant, window);
     let (key, swap_xy) = canonicalize_local_stones(&local_stones, window, invert_colors);
     (
         key,

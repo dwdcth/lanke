@@ -856,6 +856,13 @@ fn analysis_options_menu(
         if item.clicked() {
             state.modals.request(ModalId::Tsumego);
         }
+        if ui
+            .menu_item(tr_ui(lang, "engine:terminal_score"))
+            .icon(IconName::Flag)
+            .clicked()
+        {
+            ctrl.dispatch(UserAction::RequestTerminalScore);
+        }
 
         // Emergency stop
         ui.menu_separator();
@@ -969,13 +976,6 @@ fn settings_menu(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiSta
         // 3. Engine control & logs
         ui.menu_separator();
         ui.menu_label(tr_ui(lang, "settings:grp_engine_ctrl"));
-        if ui
-            .menu_item(tr_ui(lang, "engine:terminal_score"))
-            .icon(IconName::Flag)
-            .clicked()
-        {
-            ctrl.dispatch(UserAction::RequestTerminalScore);
-        }
         if ui
             .menu_item(tr_ui(lang, "engine_log:menu"))
             .icon(IconName::Terminal)
@@ -1178,10 +1178,20 @@ pub fn status_bar(ui: &mut Ui<'_>, ctrl: &mut AppController) {
             ui.text(rate_text).selectable().text_sm().muted().truncate();
         }
         ui.text(rules).selectable().text_sm().muted().truncate();
+        if let Some(coord) = ctrl.hover_coord {
+            let gtp = kata_core::Move::play(kata_core::Color::Black, coord.x, coord.y).to_gtp();
+            badge_pill(ui, &gtp, t.accent, t.foreground);
+        }
         if !ctrl.status_message.is_empty() {
             ui.spacer();
             ui.text(ctrl.status_message.clone()).selectable()
                 .text_sm()
+                .muted()
+                .truncate();
+        } else if ui.window_size().0 >= 1180.0 {
+            ui.spacer();
+            ui.text(tr_ui(lang, "status:pv_hint"))
+                .text_size(11.0)
                 .muted()
                 .truncate();
         }

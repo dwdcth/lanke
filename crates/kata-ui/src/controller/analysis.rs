@@ -33,6 +33,14 @@ impl AppController {
     pub(crate) fn base_options(&self, fast: bool) -> QueryOptions {
         let mut opts = QueryOptions::standard();
         opts.analyze_fast = fast;
+        if self
+            .game
+            .players
+            .iter()
+            .any(|p| p.is_ai() && matches!(p.subtype.as_str(), "ai:simple" | "ai:settle"))
+        {
+            opts.include_moves_ownership = Some(true);
+        }
         opts
     }
 
@@ -379,6 +387,12 @@ impl AppController {
             && let Some(obj) = settings.as_object_mut()
         {
             obj.insert("kyu_rank".into(), serde_json::json!(kyu));
+        }
+        if strategy_key == "ai:human"
+            && let Some(profile) = &self.rating.campaign_human_profile_override
+            && let Some(obj) = settings.as_object_mut()
+        {
+            obj.insert("human_sl_profile".into(), serde_json::json!(profile));
         }
         // P0-6 preflight: a human-model strategy without a configured model
         // fails cleanly instead of deep inside the engine.

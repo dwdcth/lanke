@@ -698,6 +698,9 @@ pub fn coach_dialog(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUi
                 });
             });
         });
+    if ui.dialog_dismissed(DLG_COACH_SETTINGS) {
+        state.modals.coach.api_key.clear();
+    }
 }
 
 /// Dedicated spacious right slide-out AI Go Coach workspace (`DLG_COACH_PANEL`).
@@ -890,7 +893,7 @@ pub fn coach_panel_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                                     t.danger
                                 }
                             };
-                            badge_pill(ui, grade.label_zh(), color, t.foreground);
+                            badge_pill(ui, grade.label(lang), color, t.foreground);
                         }
                     });
                 }
@@ -948,7 +951,7 @@ pub fn coach_panel_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut 
                             ui.text(format!(
                                 "{}: {} ({})",
                                 tr_ui(lang, "coach:facts_pos"),
-                                facts.position_kind.label_zh(),
+                                facts.position_kind.label(lang),
                                 facts.gtp
                             )).selectable()
                             .text_sm();

@@ -42,6 +42,22 @@ where
     // picked, same effective behaviour as upstream's -inf key).
     // (`gen` is a reserved keyword in edition 2024, so we spell the uniform
     // draw as gen_range(0.0..1.0), which is the same [0,1) distribution.)
+    if pick_n == 0 || items.is_empty() {
+        return Vec::new();
+    }
+    // O(N) fast path for single-item draw: identical RNG sequence and tie-break.
+    if pick_n == 1 {
+        let mut best: Option<(f64, usize)> = None;
+        for (ix, item) in items.iter().enumerate() {
+            let w = weight_of(item);
+            let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
+            let key = rng.gen_range(0.0f64..1.0).ln() / (w + 1e-18);
+            if best.is_none_or(|(bk, bi)| key.total_cmp(&bk).is_gt() || (key.total_cmp(&bk).is_eq() && ix < bi)) {
+                best = Some((key, ix));
+            }
+        }
+        return best.into_iter().map(|(_, ix)| items[ix].clone()).collect();
+    }
     let mut keyed: Vec<(f64, usize)> = items
         .iter()
         .enumerate()

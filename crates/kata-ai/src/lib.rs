@@ -40,7 +40,9 @@ pub use coach::sanitize::{
 };
 pub use coach::service::{CoachPipeline, PipelineState};
 pub use coach::verdict::{VerdictGrade, best_point_note, hand_verdict, verdict_lead};
-pub use dojo_judge::{DojoVerdict, judge_from_analysis, judge_from_solution_tree};
+pub use dojo_judge::{
+    DojoVerdict, judge_from_analysis, judge_from_analysis_step, judge_from_solution_tree,
+};
 pub use error::AiError;
 pub use hint::{
     FocusBox, HintCandidate, HintTier, ProgressiveHint, compute_progressive_hint,

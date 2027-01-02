@@ -194,11 +194,13 @@ impl GameTree {
 
     pub fn ordered_children(&self, id: NodeId) -> Vec<NodeId> {
         let mut children = self.node(id).children.clone();
-        children.sort_by_key(|&cid| match self.node(cid).auto_undo {
-            Some(false) => 0u8,
-            None => 1u8,
-            Some(true) => 2u8,
-        });
+        if children.len() > 1 {
+            children.sort_by_key(|&cid| match self.node(cid).auto_undo {
+                Some(false) => 0u8,
+                None => 1u8,
+                Some(true) => 2u8,
+            });
+        }
         children
     }
 
@@ -588,14 +590,15 @@ impl GameTree {
         // subtree lose their back-reference, and every surviving shortcut
         // whose target (`m`) or via node fell inside it is dropped so it can
         // never resurrect a dead branch
+        let subtree_set: std::collections::HashSet<NodeId> = subtree.iter().copied().collect();
         for ix in 0..self.nodes.len() {
             let nid = NodeId(ix);
-            if subtree.contains(&nid) {
+            if subtree_set.contains(&nid) {
                 self.node_mut(nid).shortcut_from = None;
             } else {
                 self.node_mut(nid)
                     .shortcuts_to
-                    .retain(|&(m, v)| !subtree.contains(&m) && !subtree.contains(&v));
+                    .retain(|&(m, v)| !subtree_set.contains(&m) && !subtree_set.contains(&v));
             }
         }
         Some(parent)

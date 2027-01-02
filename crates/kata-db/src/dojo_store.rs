@@ -192,6 +192,48 @@ impl GoDatabase {
         Ok(out)
     }
 
+    /// Return up to `max_ids` matching dojo problem IDs for batch selection across pages.
+    pub fn list_matching_dojo_ids(
+        &self,
+        pack_id: Option<u32>,
+        topic: Option<DojoTopic>,
+        max_ids: usize,
+    ) -> DbResult<Vec<u64>> {
+        let cap = if max_ids == 0 { 10_000 } else { max_ids };
+        let prefix: Vec<u8> = match (topic, pack_id) {
+            (Some(t), Some(pid)) => {
+                let mut p = Vec::with_capacity(6);
+                p.push(SYS_DOJO_TOPIC_IDX);
+                p.push(topic_to_code(t));
+                p.extend_from_slice(&pid.to_be_bytes());
+                p
+            }
+            (Some(t), None) => vec![SYS_DOJO_TOPIC_IDX, topic_to_code(t)],
+            (None, _) => vec![SYS_DOJO_TOPIC_IDX],
+        };
+        let mut ids = Vec::new();
+        for guard in self.ks_sys.prefix(&prefix) {
+            let (k, _v) = guard.into_inner()?;
+            if k.len() != 14 {
+                continue;
+            }
+            if let Some(pid) = pack_id {
+                let mut pb = [0u8; 4];
+                pb.copy_from_slice(&k[2..6]);
+                if u32::from_be_bytes(pb) != pid {
+                    continue;
+                }
+            }
+            let mut db_id = [0u8; 8];
+            db_id.copy_from_slice(&k[6..14]);
+            ids.push(u64::from_be_bytes(db_id));
+            if ids.len() >= cap {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn update_dojo_srs(&self, dojo_id: u64, srs: SrsCard) -> DbResult<()> {
         let _g = self.lock_write();
         let mut item = self

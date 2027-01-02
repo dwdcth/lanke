@@ -117,6 +117,7 @@ pub enum UserAction {
     ClearCrossCheck,
     ToggleInsertMode,
     RotateBoard,
+    FlipBoard180,
     ToggleOverlay(OverlayKind),
     SetNote(String),
     NewGame(NewGameParams),
@@ -368,6 +369,7 @@ pub enum UserAction {
     OnboardingFinish,
     // --- Phase 1 `kata-db` (fjall 3.x) game database ---
     RefreshDb,
+    RefreshDbTrash,
     OpenDbGame {
         game_id: u64,
         edition_id: u16,
@@ -409,6 +411,99 @@ pub enum UserAction {
     BindDbPlayerAlias {
         alias: String,
         player_id: u32,
+    },
+    RemoveDbPlayerAlias {
+        player_id: u32,
+        alias: String,
+    },
+    CreateDbCollection(String),
+    RenameDbCollection {
+        id: u32,
+        name: String,
+    },
+    DeleteDbCollection(u32),
+    AddGameToDbCollection {
+        game_id: u64,
+        edition_id: u16,
+        collection_id: u32,
+    },
+    RemoveGameFromDbCollection {
+        game_id: u64,
+        collection_id: u32,
+    },
+    ExportDbCollectionZip {
+        collection_id: u32,
+        path: PathBuf,
+    },
+    CompactDb,
+    // --- Persistent cross-filter multi-select & batch SGF/ZIP export ---
+    ToggleDbGameSelection(u64),
+    SelectDbGameIds {
+        ids: Vec<u64>,
+        selected: bool,
+    },
+    SelectAllFilteredDbGames {
+        only_trashed: bool,
+    },
+    SelectPlayerFilteredDbGames(u32),
+    ClearDbGameSelection,
+    BatchExportDbGames {
+        game_ids: Vec<u64>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    ToggleDbCollectionSelection(u32),
+    ClearDbCollectionSelection,
+    BatchExportDbCollections {
+        collection_ids: Vec<u32>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    SelectLegacyRecordNames {
+        names: Vec<String>,
+        selected: bool,
+    },
+    ClearLegacyRecordSelection,
+    BatchExportLegacyRecords {
+        names: Vec<String>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    BatchExportFoxDownloaded {
+        chessids: Vec<String>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    SelectDojoProblemIds {
+        ids: Vec<String>,
+        selected: bool,
+    },
+    ClearDojoProblemSelection,
+    BatchExportLocalDojo {
+        ids: Vec<String>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    SelectDbDojoIds {
+        ids: Vec<u64>,
+        selected: bool,
+    },
+    SelectAllFilteredDbDojo,
+    ClearDbDojoSelection,
+    BatchExportDbDojo {
+        ids: Vec<u64>,
+        path: PathBuf,
+        as_zip: bool,
+    },
+    SelectJosekiCatalogKeys {
+        keys: Vec<String>,
+        selected: bool,
+    },
+    ClearJosekiCatalogSelection,
+    BatchExportJosekiCatalog {
+        keys: Vec<String>,
+        path: PathBuf,
+        as_zip: bool,
     },
     // --- Phase 3 on-demand LLM SGF translation ---
     TranslateCurrentGame,

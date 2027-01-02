@@ -24,9 +24,13 @@ pub const FD_DOJO_DB_IMPORT: &str = "dojo-db-import";
 #[derive(Debug, Clone, Default)]
 pub struct DojoDraft {
     pub topic_filter: usize,
+    pub search_query: String,
     pub coord_input: String,
     pub coord_error: Option<String>,
     pub selected_row: Option<usize>,
+    /// Cached filtered indices into `ctrl.dojo.problems` (avoids cloning 1,050+ SGF structs/frame).
+    cached_filter_key: Option<(usize, usize, usize, String)>,
+    cached_filtered_indices: Vec<usize>,
 }
 
 pub fn dojo_sheet(ui: &mut Ui<'_>, ctrl: &mut AppController, state: &mut AppUiState) {
@@ -217,10 +221,10 @@ fn dojo_sheet_body(
                         };
                         if ui.segmented(&mut topic_idx).small().w_fill().children(|g| {
                             g.item(0, tr_ui(lang, "dojo:filter_all"));
-                            g.item(1, DojoTopic::LifeDeath.label_zh());
-                            g.item(2, DojoTopic::Tesuji.label_zh());
-                            g.item(3, DojoTopic::Endgame.label_zh());
-                            g.item(4, DojoTopic::Ko.label_zh());
+                            g.item(1, DojoTopic::LifeDeath.label(lang));
+                            g.item(2, DojoTopic::Tesuji.label(lang));
+                            g.item(3, DojoTopic::Endgame.label(lang));
+                            g.item(4, DojoTopic::Ko.label(lang));
                         }) {
                             let next_topic = match topic_idx {
                                 1 => Some(DojoTopic::LifeDeath),
@@ -270,6 +274,7 @@ fn dojo_sheet_body(
                             let ai_badge = tr_ui(lang, "dojo:db_ai_judge");
                             let open_label = tr_ui(lang, "records:open");
                             let columns = [
+                                TableColumn::new("").w(30.0),
                                 TableColumn::new(&col_title),
                                 TableColumn::new(&col_topic).w(84.0),
                                 TableColumn::new(&col_rank).w(50.0),
@@ -279,6 +284,9 @@ fn dojo_sheet_body(
                             let row_h = 34.0;
                             let active_did = ctrl.dojo.active_db_dojo_id;
                             let mut pending_open_db: Option<u64> = None;
+                            let mut pending_toggle_db: Option<(u64, bool)> = None;
+                            let db_sel_set = &ctrl.dojo.selected_db_dojo_ids;
+                            let db_page_ids: Vec<u64> = items.iter().map(|it| it.dojo_id).collect();
                             let mut selected = state
                                 .modals
                                 .dojo
@@ -301,6 +309,16 @@ fn dojo_sheet_body(
                                     let p = &it.problem;
                                     let is_active = active_did == Some(it.dojo_id);
                                     row.cell(|ui| {
+                                        let is_checked = db_sel_set.contains(&it.dojo_id);
+                                        let mut checked = is_checked;
+                                        ui.key(format!("ddb-chk-{}", it.dojo_id), |ui| {
+                                            ui.checkbox(&mut checked, "");
+                                        });
+                                        if checked != is_checked {
+                                            pending_toggle_db = Some((it.dojo_id, checked));
+                                        }
+                                    });
+                                    row.cell(|ui| {
                                         ui.key(format!("ddb-t-{}", it.dojo_id), |ui| {
                                             let txt = ui.text(p.title.clone()).text_sm().truncate();
                                             if is_active {
@@ -309,7 +327,7 @@ fn dojo_sheet_body(
                                         });
                                     });
                                     row.cell(|ui| {
-                                        table_badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
+                                        table_badge_pill(ui, p.topic.label(lang), t.accent, t.foreground);
                                     });
                                     row.text(p.rank_label.clone()).text_sm().mono();
                                     row.cell(|ui| {
@@ -339,16 +357,83 @@ fn dojo_sheet_body(
                                 });
                             state.modals.dojo.selected_row = selected;
                             if pending_open_db.is_none()
+                                && pending_toggle_db.is_none()
                                 && let Some(idx) = table_resp.activated()
                                 && let Some(it) = items.get(idx)
                             {
                                 pending_open_db = Some(it.dojo_id);
+                            }
+                            if let Some((did, sel)) = pending_toggle_db {
+                                ctrl.dispatch(UserAction::SelectDbDojoIds {
+                                    ids: vec![did],
+                                    selected: sel,
+                                });
                             }
                             if let Some(did) = pending_open_db {
                                 ctrl.dispatch(UserAction::OpenDbDojoProblem(did));
                                 ctrl.dispatch(UserAction::SetDojoBoardMode(true));
                                 ui.close_dialog(DLG_DOJO);
                             }
+                            let dd_sel = ctrl.dojo.selected_db_dojo_ids.len();
+                            ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                                ui.text(tr_format(
+                                    lang,
+                                    "batch:selected_problems",
+                                    &[("count", FmtArg::Int(dd_sel as i64))],
+                                ))
+                                .text_size(11.5)
+                                .mono()
+                                .muted();
+                                if ui.button(tr_ui(lang, "batch:select_page")).small().ghost().clicked() {
+                                    ctrl.dispatch(UserAction::SelectDbDojoIds {
+                                        ids: db_page_ids.clone(),
+                                        selected: true,
+                                    });
+                                }
+                                if ui.button(tr_ui(lang, "batch:add_filtered")).small().ghost().clicked() {
+                                    ctrl.dispatch(UserAction::SelectAllFilteredDbDojo);
+                                }
+                                if dd_sel > 0 {
+                                    if ui.button(tr_ui(lang, "batch:unselect_page")).small().ghost().clicked() {
+                                        ctrl.dispatch(UserAction::SelectDbDojoIds {
+                                            ids: db_page_ids.clone(),
+                                            selected: false,
+                                        });
+                                    }
+                                    if ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+                                        ctrl.dispatch(UserAction::ClearDbDojoSelection);
+                                    }
+                                }
+                                ui.spacer();
+                                if ui
+                                    .button(tr_format(
+                                        lang,
+                                        "batch:export_zip_n",
+                                        &[("count", FmtArg::Int(dd_sel as i64))],
+                                    ))
+                                    .icon(IconName::Download)
+                                    .small()
+                                    .variant(if dd_sel > 0 { cpui::ButtonVariant::Primary } else { cpui::ButtonVariant::Secondary })
+                                    .disabled(dd_sel == 0)
+                                    .clicked()
+                                {
+                                    let ids: Vec<u64> = ctrl.dojo.selected_db_dojo_ids.iter().copied().collect();
+                                    state.file.batch_export_zip_request = Some((
+                                        crate::app::BatchExportKind::DbDojo(ids),
+                                        format!("lanke_dojo_db_{dd_sel}.zip"),
+                                    ));
+                                }
+                                if ui
+                                    .button(tr_ui(lang, "batch:export_folder"))
+                                    .icon(IconName::FolderOpen)
+                                    .small()
+                                    .disabled(dd_sel == 0)
+                                    .clicked()
+                                {
+                                    let ids: Vec<u64> = ctrl.dojo.selected_db_dojo_ids.iter().copied().collect();
+                                    state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::DbDojo(ids));
+                                }
+                            });
 
                             // Pagination footer.
                             let total = ctrl.dojo.db_total_matching;
@@ -550,6 +635,9 @@ fn dojo_sheet_body(
                             });
                             ui.close_dialog(DLG_DOJO);
                         }
+                        ui.text_input(&mut state.modals.dojo.search_query)
+                            .w(150.0)
+                            .placeholder(tr_ui(lang, "dojo:filter_placeholder"));
                         if ui
                             .button(tr_ui(lang, "records:refresh"))
                             .icon(IconName::Refresh)
@@ -577,11 +665,12 @@ fn dojo_sheet_body(
                             .muted();
                         ui.flow().w_fill().gap(6).items_center().children(|ui| {
                             for pack in kata_core::BUILTIN_CLASSIC_PACKS {
-                                let loaded = ctrl
-                                    .dojo
-                                    .problems
-                                    .iter()
-                                    .any(|p| p.id == format!("{}-001", pack.id));
+                                let prefix = pack.id;
+                                let loaded = ctrl.dojo.problems.iter().any(|p| {
+                                    p.id.len() == prefix.len() + 4
+                                        && p.id.starts_with(prefix)
+                                        && p.id.ends_with("-001")
+                                });
                                 ui.key(format!("dojo-pack-{}", pack.id), |ui| {
                                     let btn = ui
                                         .button(if loaded {
@@ -604,12 +693,12 @@ fn dojo_sheet_body(
                     let mut filter = state.modals.dojo.topic_filter;
                     let changed = ui.segmented(&mut filter).small().w_fill().children(|g| {
                         g.item(0, tr_ui(lang, "dojo:filter_all"));
-                        g.item(1, DojoTopic::Classroom.label_zh());
-                        g.item(2, DojoTopic::LifeDeath.label_zh());
-                        g.item(3, DojoTopic::Tesuji.label_zh());
-                        g.item(4, DojoTopic::Endgame.label_zh());
-                        g.item(5, DojoTopic::Ko.label_zh());
-                        g.item(6, DojoTopic::FromMistake.label_zh());
+                        g.item(1, DojoTopic::Classroom.label(lang));
+                        g.item(2, DojoTopic::LifeDeath.label(lang));
+                        g.item(3, DojoTopic::Tesuji.label(lang));
+                        g.item(4, DojoTopic::Endgame.label(lang));
+                        g.item(5, DojoTopic::Ko.label(lang));
+                        g.item(6, DojoTopic::FromMistake.label(lang));
                     });
                     if changed {
                         state.modals.dojo.topic_filter = filter;
@@ -636,26 +725,50 @@ fn dojo_sheet_body(
                         ui.text(err).selectable().text_sm().text_color(t.danger);
                     }
 
-                    let mut filtered: Vec<kata_core::DojoProblem> = ctrl
-                        .dojo
-                        .problems
-                        .iter()
-                        .filter(|p| match state.modals.dojo.topic_filter {
-                            1 => p.topic == DojoTopic::Classroom,
-                            2 => p.topic == DojoTopic::LifeDeath,
-                            3 => p.topic == DojoTopic::Tesuji,
-                            4 => p.topic == DojoTopic::Endgame,
-                            5 => p.topic == DojoTopic::Ko,
-                            6 => p.topic == DojoTopic::FromMistake,
-                            _ => true,
-                        })
-                        .cloned()
-                        .collect();
-                    if state.modals.dojo.topic_filter == 1 {
-                        filtered.sort_by(|a, b| a.id.cmp(&b.id));
+                    let dq = state.modals.dojo.search_query.trim().to_lowercase();
+                    let filter_key = (
+                        ctrl.dojo.problems.len(),
+                        ctrl.dojo.due_count,
+                        state.modals.dojo.topic_filter,
+                        dq.clone(),
+                    );
+                    if state.modals.dojo.cached_filter_key.as_ref() != Some(&filter_key) {
+                        let mut idxs: Vec<usize> = ctrl
+                            .dojo
+                            .problems
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, p)| {
+                                let topic_ok = match state.modals.dojo.topic_filter {
+                                    1 => p.topic == DojoTopic::Classroom,
+                                    2 => p.topic == DojoTopic::LifeDeath,
+                                    3 => p.topic == DojoTopic::Tesuji,
+                                    4 => p.topic == DojoTopic::Endgame,
+                                    5 => p.topic == DojoTopic::Ko,
+                                    6 => p.topic == DojoTopic::FromMistake,
+                                    _ => true,
+                                };
+                                let text_ok = dq.is_empty()
+                                    || p.title.to_lowercase().contains(&dq)
+                                    || p.id.to_lowercase().contains(&dq)
+                                    || p.rank_label.to_lowercase().contains(&dq);
+                                (topic_ok && text_ok).then_some(i)
+                            })
+                            .collect();
+                        if state.modals.dojo.topic_filter == 1 {
+                            idxs.sort_by(|&a, &b| {
+                                ctrl.dojo.problems[a].id.cmp(&ctrl.dojo.problems[b].id)
+                            });
+                        }
+                        state.modals.dojo.cached_filtered_indices = idxs;
+                        state.modals.dojo.cached_filter_key = Some(filter_key);
+                        state.modals.dojo.selected_row = None;
                     }
+                    let filtered_len = state.modals.dojo.cached_filtered_indices.len();
 
                     let mut pending_open: Option<String> = None;
+                    let mut pending_toggle_local: Option<(String, bool)> = None;
+                    let local_sel_set = &ctrl.dojo.selected_dojo_ids;
                     let col_title = tr_ui(lang, "dojo:col_title");
                     let col_topic = tr_ui(lang, "dojo:col_topic");
                     let col_rank = tr_ui(lang, "dojo:col_rank");
@@ -664,6 +777,7 @@ fn dojo_sheet_body(
                     let mastered_label = tr_ui(lang, "dojo:status_mastered");
                     let pending_label = tr_ui(lang, "dojo:status_due");
                     let columns = [
+                        TableColumn::new("").w(30.0),
                         TableColumn::new(&col_title),
                         TableColumn::new(&col_topic).w(96.0),
                         TableColumn::new(&col_rank).w(58.0),
@@ -678,22 +792,33 @@ fn dojo_sheet_body(
                         .modals
                         .dojo
                         .selected_row
-                        .filter(|&i| i < filtered.len());
+                        .filter(|&i| i < filtered_len);
                     let tbl = ui
-                        .table(&columns, filtered.len())
+                        .table(&columns, filtered_len)
                         .row_height(row_h)
                         .selected(&mut selected);
                     let tbl = if flex_table {
                         tbl.h_fill()
                     } else {
                         let max_h = (win_h - 460.0).clamp(180.0, 360.0);
-                        let table_h = ((filtered.len() as f32) * row_h + 36.0).clamp(150.0, max_h);
+                        let table_h = ((filtered_len as f32) * row_h + 36.0).clamp(150.0, max_h);
                         tbl.h(table_h)
                     };
+                    let filtered_indices = &state.modals.dojo.cached_filtered_indices;
                     let table_resp = tbl
                         .show(|row, idx| {
-                            let p = &filtered[idx];
+                            let p = &ctrl.dojo.problems[filtered_indices[idx]];
                             let is_active = active_id.as_deref() == Some(p.id.as_str());
+                            row.cell(|ui| {
+                                let is_checked = local_sel_set.contains(&p.id);
+                                let mut checked = is_checked;
+                                ui.key(format!("dojo-chk-{}", p.id), |ui| {
+                                    ui.checkbox(&mut checked, "");
+                                });
+                                if checked != is_checked {
+                                    pending_toggle_local = Some((p.id.clone(), checked));
+                                }
+                            });
                             row.cell(|ui| {
                                 ui.key(format!("dojo-t-{}", p.id), |ui| {
                                     let txt = ui.text(p.title.clone()).text_sm().truncate();
@@ -703,7 +828,7 @@ fn dojo_sheet_body(
                                 });
                             });
                             row.cell(|ui| {
-                                table_badge_pill(ui, p.topic.label_zh(), t.accent, t.foreground);
+                                table_badge_pill(ui, p.topic.label(lang), t.accent, t.foreground);
                             });
                             row.text(p.rank_label.clone()).text_sm().mono();
                             row.cell(|ui| {
@@ -727,12 +852,92 @@ fn dojo_sheet_body(
                             });
                         });
                     state.modals.dojo.selected_row = selected;
+                    let toggled_local = pending_toggle_local.is_some();
+                    if let Some((id, sel)) = pending_toggle_local {
+                        ctrl.dispatch(UserAction::SelectDojoProblemIds {
+                            ids: vec![id],
+                            selected: sel,
+                        });
+                    }
                     if pending_open.is_none()
+                        && !toggled_local
                         && let Some(idx) = table_resp.activated()
-                        && let Some(p) = filtered.get(idx)
+                        && let Some(&pi) = state.modals.dojo.cached_filtered_indices.get(idx)
+                        && let Some(p) = ctrl.dojo.problems.get(pi)
                     {
                         pending_open = Some(p.id.clone());
                     }
+                    let ld_sel = ctrl.dojo.selected_dojo_ids.len();
+                    ui.flow().w_fill().gap(4).items_center().children(|ui| {
+                        ui.text(tr_format(
+                            lang,
+                            "batch:selected_problems",
+                            &[("count", FmtArg::Int(ld_sel as i64))],
+                        ))
+                        .text_size(11.5)
+                        .mono()
+                        .muted();
+                        if ui.button(tr_ui(lang, "batch:add_visible")).small().ghost().clicked() {
+                            let ids: Vec<String> = state
+                                .modals
+                                .dojo
+                                .cached_filtered_indices
+                                .iter()
+                                .map(|&i| ctrl.dojo.problems[i].id.clone())
+                                .collect();
+                            ctrl.dispatch(UserAction::SelectDojoProblemIds {
+                                ids,
+                                selected: true,
+                            });
+                        }
+                        if ld_sel > 0 {
+                            if ui.button(tr_ui(lang, "batch:unselect_visible")).small().ghost().clicked() {
+                                let ids: Vec<String> = state
+                                    .modals
+                                    .dojo
+                                    .cached_filtered_indices
+                                    .iter()
+                                    .map(|&i| ctrl.dojo.problems[i].id.clone())
+                                    .collect();
+                                ctrl.dispatch(UserAction::SelectDojoProblemIds {
+                                    ids,
+                                    selected: false,
+                                });
+                            }
+                            if ui.button(tr_ui(lang, "batch:clear")).small().ghost().clicked() {
+                                ctrl.dispatch(UserAction::ClearDojoProblemSelection);
+                            }
+                        }
+                        ui.spacer();
+                        if ui
+                            .button(tr_format(
+                                lang,
+                                "batch:export_zip_n",
+                                &[("count", FmtArg::Int(ld_sel as i64))],
+                            ))
+                            .icon(IconName::Download)
+                            .small()
+                            .variant(if ld_sel > 0 { cpui::ButtonVariant::Primary } else { cpui::ButtonVariant::Secondary })
+                            .disabled(ld_sel == 0)
+                            .clicked()
+                        {
+                            let ids: Vec<String> = ctrl.dojo.selected_dojo_ids.iter().cloned().collect();
+                            state.file.batch_export_zip_request = Some((
+                                crate::app::BatchExportKind::LocalDojo(ids),
+                                format!("lanke_dojo_{ld_sel}.zip"),
+                            ));
+                        }
+                        if ui
+                            .button(tr_ui(lang, "batch:export_folder"))
+                            .icon(IconName::FolderOpen)
+                            .small()
+                            .disabled(ld_sel == 0)
+                            .clicked()
+                        {
+                            let ids: Vec<String> = ctrl.dojo.selected_dojo_ids.iter().cloned().collect();
+                            state.file.batch_export_dir_request = Some(crate::app::BatchExportKind::LocalDojo(ids));
+                        }
+                    });
 
                     if let Some(id) = pending_open {
                         ctrl.dispatch(UserAction::OpenDojoProblem(id));
@@ -777,7 +982,7 @@ fn dojo_sheet_body(
                         .children(|ui| {
                             ui.row().w_fill().gap(6).items_center().children(|ui| {
                                 ui.text(prob_title).selectable().text_sm().font_semibold();
-                                badge_pill(ui, prob_topic.label_zh(), t.accent, t.foreground);
+                                badge_pill(ui, prob_topic.label(lang), t.accent, t.foreground);
                                 ui.spacer();
                                 ui.text(format!(
                                     "{}×{} · {} {} · EF {:.2}",
@@ -1043,9 +1248,9 @@ fn dojo_sheet_body(
                                     ReviewRating::Good,
                                     ReviewRating::Easy,
                                 ] {
-                                    ui.key(format!("dojo-rate-{}", rating.label_zh()), |ui| {
+                                    ui.key(format!("dojo-rate-{rating:?}"), |ui| {
                                         if ui
-                                            .button(rating.label_zh())
+                                            .button(rating.label(lang))
                                             .small()
                                             .disabled(ctrl.dojo.rated_this_attempt)
                                             .clicked()

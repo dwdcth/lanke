@@ -534,6 +534,10 @@ impl AppController {
                 self.rotation = (self.rotation + 1) % 4;
                 self.bump_board();
             }
+            UserAction::FlipBoard180 => {
+                self.rotation = (self.rotation + 2) % 4;
+                self.bump_board();
+            }
             UserAction::ToggleOverlay(kind) => self.toggle_overlay(kind),
             UserAction::SetNote(note) => {
                 let node = self.game.current;
@@ -1182,7 +1186,14 @@ impl AppController {
                 }
             }
             UserAction::FoxCancelDownload => self.fox_cancel_download(),
-            UserAction::RefreshDb => self.refresh_db(),
+            UserAction::RefreshDb => {
+                if self.records.db_aux_dirty {
+                    self.refresh_db();
+                } else {
+                    self.refresh_db_games_only();
+                }
+            }
+            UserAction::RefreshDbTrash => self.refresh_db_trash_only(),
             UserAction::OpenDbGame {
                 game_id,
                 edition_id,
@@ -1239,6 +1250,134 @@ impl AppController {
             UserAction::BindDbPlayerAlias { alias, player_id } => {
                 self.bind_db_player_alias(&alias, player_id);
             }
+            UserAction::RemoveDbPlayerAlias { player_id, alias } => {
+                self.remove_db_player_alias(player_id, &alias);
+            }
+            UserAction::CreateDbCollection(name) => self.create_db_collection(&name),
+            UserAction::RenameDbCollection { id, name } => self.rename_db_collection(id, &name),
+            UserAction::DeleteDbCollection(id) => self.delete_db_collection(id),
+            UserAction::AddGameToDbCollection {
+                game_id,
+                edition_id,
+                collection_id,
+            } => self.add_game_to_db_collection(game_id, edition_id, collection_id),
+            UserAction::RemoveGameFromDbCollection {
+                game_id,
+                collection_id,
+            } => self.remove_game_from_db_collection(game_id, collection_id),
+            UserAction::ExportDbCollectionZip { collection_id, path } => {
+                self.export_db_collection_zip(collection_id, &path);
+            }
+            UserAction::CompactDb => self.compact_db(),
+            UserAction::ToggleDbGameSelection(gid) => {
+                if !self.records.selected_db_game_ids.remove(&gid) {
+                    self.records.selected_db_game_ids.insert(gid);
+                }
+            }
+            UserAction::SelectDbGameIds { ids, selected } => {
+                for id in ids {
+                    if selected {
+                        self.records.selected_db_game_ids.insert(id);
+                    } else {
+                        self.records.selected_db_game_ids.remove(&id);
+                    }
+                }
+            }
+            UserAction::SelectAllFilteredDbGames { only_trashed } => {
+                self.select_all_filtered_db_games(only_trashed);
+            }
+            UserAction::SelectPlayerFilteredDbGames(pid) => {
+                self.select_player_filtered_db_games(pid);
+            }
+            UserAction::ClearDbGameSelection => {
+                self.records.selected_db_game_ids.clear();
+            }
+            UserAction::BatchExportDbGames {
+                game_ids,
+                path,
+                as_zip,
+            } => self.batch_export_db_games(&game_ids, &path, as_zip),
+            UserAction::ToggleDbCollectionSelection(cid) => {
+                if !self.records.selected_db_collection_ids.remove(&cid) {
+                    self.records.selected_db_collection_ids.insert(cid);
+                }
+            }
+            UserAction::ClearDbCollectionSelection => {
+                self.records.selected_db_collection_ids.clear();
+            }
+            UserAction::BatchExportDbCollections {
+                collection_ids,
+                path,
+                as_zip,
+            } => self.batch_export_db_collections(&collection_ids, &path, as_zip),
+            UserAction::SelectLegacyRecordNames { names, selected } => {
+                for name in names {
+                    if selected {
+                        self.records.selected_legacy_names.insert(name);
+                    } else {
+                        self.records.selected_legacy_names.remove(&name);
+                    }
+                }
+            }
+            UserAction::ClearLegacyRecordSelection => {
+                self.records.selected_legacy_names.clear();
+            }
+            UserAction::BatchExportLegacyRecords {
+                names,
+                path,
+                as_zip,
+            } => self.batch_export_legacy_records(&names, &path, as_zip),
+            UserAction::BatchExportFoxDownloaded {
+                chessids,
+                path,
+                as_zip,
+            } => self.batch_export_fox_downloaded(&chessids, &path, as_zip),
+            UserAction::SelectDojoProblemIds { ids, selected } => {
+                for id in ids {
+                    if selected {
+                        self.dojo.selected_dojo_ids.insert(id);
+                    } else {
+                        self.dojo.selected_dojo_ids.remove(&id);
+                    }
+                }
+            }
+            UserAction::ClearDojoProblemSelection => {
+                self.dojo.selected_dojo_ids.clear();
+            }
+            UserAction::BatchExportLocalDojo { ids, path, as_zip } => {
+                self.batch_export_local_dojo(&ids, &path, as_zip);
+            }
+            UserAction::SelectDbDojoIds { ids, selected } => {
+                for id in ids {
+                    if selected {
+                        self.dojo.selected_db_dojo_ids.insert(id);
+                    } else {
+                        self.dojo.selected_db_dojo_ids.remove(&id);
+                    }
+                }
+            }
+            UserAction::SelectAllFilteredDbDojo => self.select_all_filtered_db_dojo(),
+            UserAction::ClearDbDojoSelection => {
+                self.dojo.selected_db_dojo_ids.clear();
+            }
+            UserAction::BatchExportDbDojo { ids, path, as_zip } => {
+                self.batch_export_db_dojo(&ids, &path, as_zip);
+            }
+            UserAction::SelectJosekiCatalogKeys { keys, selected } => {
+                for k in keys {
+                    if selected {
+                        self.joseki.selected_catalog_keys.insert(k);
+                    } else {
+                        self.joseki.selected_catalog_keys.remove(&k);
+                    }
+                }
+            }
+            UserAction::ClearJosekiCatalogSelection => {
+                self.joseki.selected_catalog_keys.clear();
+            }
+            UserAction::BatchExportJosekiCatalog { keys, path, as_zip } => {
+                self.batch_export_joseki_catalog(&keys, &path, as_zip);
+            }
             UserAction::TranslateCurrentGame => self.start_game_translation(),
             UserAction::CancelGameTranslation => {
                 self.cancel_game_translation();
@@ -1260,7 +1399,7 @@ impl AppController {
             UserAction::SetDbFilterOpening(op) => {
                 self.records.db_filter_opening = op;
                 self.records.db_page = 0;
-                self.refresh_db();
+                self.refresh_db_games_only();
             }
             UserAction::SetDbPlayerStyleFilters {
                 filter_white,
@@ -1787,6 +1926,7 @@ impl AppController {
         self.reset_clocks();
         self.force_overwrite_nodes.clear();
         self.rating.campaign_ai_kyu_override = None;
+        self.rating.campaign_human_profile_override = None;
         self.clear_progressive_hint();
         self.joseki.drill = None;
         self.joseki.drill_entered_draft = false;
@@ -2595,6 +2735,7 @@ fn allowed_during_contribute(action: &UserAction) -> bool {
             | UserAction::PrevMistake
             | UserAction::NextMistake
             | UserAction::RotateBoard
+            | UserAction::FlipBoard180
             | UserAction::TogglePvLock
             | UserAction::CycleCandidateMaxCount
             | UserAction::CycleCandidateLossFilter

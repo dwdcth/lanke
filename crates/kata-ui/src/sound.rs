@@ -14,6 +14,7 @@
 
 use rand::Rng;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -37,9 +38,10 @@ const EXCEEDED_NAME: &str = "boing.wav";
 
 const SAMPLE_RATE: u32 = 44_100;
 const MIN_STONE_INTERVAL: Duration = Duration::from_millis(50);
-const MAX_CONCURRENT_PLAYERS: usize = 4;
-
+#[cfg(test)]
 static ACTIVE_PLAYERS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+const MAX_CONCURRENT_PLAYERS: usize = 4;
 static LAST_STONE_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -153,31 +155,66 @@ fn ensure_sound_file_in(
 }
 
 #[cfg(not(test))]
-fn play_bytes(name: &str, bytes: &[u8]) {
-    let prev = ACTIVE_PLAYERS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    if prev >= MAX_CONCURRENT_PLAYERS {
-        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
-        return;
-    }
-    let cache_dir = std::env::temp_dir().join("lanke-sounds");
-    let user_dir = kata_engine::local::lanke_data_dir().join("sounds");
-    let Some(path) = ensure_sound_file_in(&cache_dir, &[&user_dir], name, bytes) else {
-        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
-        return;
-    };
-    let spawned = std::thread::Builder::new()
-        .name("kata-sound".into())
-        .spawn(move || {
-            play_file_os(&path);
-            ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
-        });
-    if spawned.is_err() {
-        ACTIVE_PLAYERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
-    }
+fn play_bytes(name: &'static str, bytes: &'static [u8]) {
+    let tx = audio_worker();
+    let _ = tx.try_send((name, bytes));
+}
+
+#[cfg(not(test))]
+fn audio_worker() -> &'static std::sync::mpsc::SyncSender<(&'static str, &'static [u8])> {
+    static TX: OnceLock<std::sync::mpsc::SyncSender<(&'static str, &'static [u8])>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(&'static str, &'static [u8])>(8);
+        let _ = std::thread::Builder::new()
+            .name("kata-sound-worker".into())
+            .spawn(move || {
+                let cache_dir = std::env::temp_dir().join("lanke-sounds");
+                let user_dir = kata_engine::local::lanke_data_dir().join("sounds");
+                let mut resolved: std::collections::HashMap<&'static str, Option<PathBuf>> =
+                    std::collections::HashMap::new();
+                while let Ok((name, bytes)) = rx.recv() {
+                    #[cfg(windows)]
+                    {
+                        let override_path = user_dir.join(name);
+                        if override_path.is_file() {
+                            play_file_os(&override_path);
+                        } else {
+                            play_memory_windows(bytes);
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let override_path = user_dir.join(name);
+                        if override_path.is_file() {
+                            play_file_os(&override_path);
+                            continue;
+                        }
+                        let cached = resolved.get(name).and_then(|p| p.as_ref()).filter(|p| p.is_file()).cloned();
+                        let path = match cached {
+                            Some(p) => Some(p),
+                            None => {
+                                let ensured = ensure_sound_file_in(&cache_dir, &[], name, bytes);
+                                if let Some(ref p) = ensured {
+                                    resolved.insert(name, Some(p.clone()));
+                                } else {
+                                    resolved.remove(name);
+                                }
+                                ensured
+                            }
+                        };
+                        if let Some(p) = path {
+                            play_file_os(&p);
+                        }
+                    }
+                    let _ = (&cache_dir, &user_dir, &mut resolved);
+                }
+            });
+        tx
+    })
 }
 
 #[cfg(test)]
-fn play_bytes(_name: &str, _bytes: &[u8]) {
+fn play_bytes(_name: &'static str, _bytes: &'static [u8]) {
     // Keep tests silent and side-effect free.
     let _ = (
         &ACTIVE_PLAYERS,
@@ -217,25 +254,49 @@ fn play_file_os(path: &Path) {
 }
 
 #[cfg(all(not(test), windows))]
+fn play_memory_windows(bytes: &'static [u8]) {
+    use core::ffi::c_void;
+    const SND_ASYNC: u32 = 0x0001;
+    const SND_NODEFAULT: u32 = 0x0002;
+    const SND_MEMORY: u32 = 0x0004;
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn PlaySoundW(psz_sound: *const u16, hmod: *mut c_void, fdw_sound: u32) -> i32;
+    }
+    // SAFETY: `bytes` is `'static` and remains valid for the lifetime of the async playback.
+    unsafe {
+        let _ = PlaySoundW(
+            bytes.as_ptr() as *const u16,
+            core::ptr::null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(all(not(test), windows))]
 fn play_file_os(path: &Path) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let escaped = path.to_string_lossy().replace('\'', "''");
-    let script = format!("(New-Object Media.SoundPlayer '{escaped}').PlaySync()");
-    let _ = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    use core::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    const SND_ASYNC: u32 = 0x0001;
+    const SND_NODEFAULT: u32 = 0x0002;
+    const SND_FILENAME: u32 = 0x0002_0000;
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn PlaySoundW(psz_sound: *const u16, hmod: *mut c_void, fdw_sound: u32) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16; use synchronous call only? No, keep async on
+    // a leaked static-lifetime? Copy buffer would leak on repeated overrides — use SND_SYNC
+    // because we are already on the dedicated background audio worker thread!
+    const SND_SYNC: u32 = 0x0000;
+    let _ = SND_ASYNC;
+    unsafe {
+        let _ = PlaySoundW(
+            wide.as_ptr(),
+            core::ptr::null_mut(),
+            SND_FILENAME | SND_SYNC | SND_NODEFAULT,
+        );
+    }
 }
 
 #[cfg(all(
